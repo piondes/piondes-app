@@ -69,6 +69,7 @@ async fn dab_play(
     State(state): State<AppState>,
     Json(request): Json<DabPlayRequest>,
 ) -> Result<Json<DabStatus>, ApiError> {
+    super::stop_other_sources(&state, crate::sources::SourceKind::Dab).await;
     Ok(Json(
         state
             .dab

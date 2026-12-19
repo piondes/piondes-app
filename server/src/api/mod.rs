@@ -137,6 +137,28 @@ async fn list_sources(State(state): State<AppState>) -> Json<Vec<sources::Source
     Json(sources::all_statuses(&state.dab, &state.spotify, &state.radio).await)
 }
 
+/// Une seule source « logique » ne joue à la fois : quand une source reçoit
+/// un ordre de démarrage ou de lecture, les autres sont coupées — Spotify
+/// est mis en pause (reprenable), les lecteurs radio (DAB+ et internet)
+/// sont arrêtés.
+pub(crate) async fn stop_other_sources(state: &AppState, active: sources::SourceKind) {
+    match active {
+        sources::SourceKind::Spotify => {
+            state.dab.stop_playback().await;
+            state.radio.stop_playback().await;
+        }
+        sources::SourceKind::Dab => {
+            state.spotify.pause_if_playing().await;
+            state.radio.stop_playback().await;
+        }
+        sources::SourceKind::Radio => {
+            state.spotify.pause_if_playing().await;
+            state.dab.stop_playback().await;
+        }
+        _ => {}
+    }
+}
+
 /// Erreurs API mappées sur des codes HTTP.
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
@@ -247,6 +269,21 @@ pub mod tests {
         let app = router(test_state());
         let response = app.oneshot_get("/api/health").await;
         assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn stop_other_sources_is_safe_on_idle_state() {
+        // Rien ne joue : couper les autres sources ne doit rien casser.
+        for kind in [
+            sources::SourceKind::Dab,
+            sources::SourceKind::Spotify,
+            sources::SourceKind::Radio,
+        ] {
+            let state = test_state();
+            stop_other_sources(&state, kind).await;
+            assert!(!state.spotify.status().await.running);
+            assert!(!state.radio.status().await.playing.is_some());
+        }
     }
 
     #[tokio::test]

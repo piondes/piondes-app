@@ -80,6 +80,26 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         radio,
     };
 
+    // Soloist démarre automatiquement s'il est installé : la configuration
+    // (nom d'appareil, clé d'API...) est persistée, l'appareil doit donc
+    // apparaître dans Spotify Connect dès le boot, sans passer par l'UI.
+    // Tâche détachée : le serveur HTTP écoute immédiatement, même si Soloist
+    // met plusieurs secondes à accepter sa connexion WebSocket.
+    let soloist_path = state.config.read().await.soloist_path.clone();
+    if std::path::Path::new(&soloist_path).exists() {
+        let spotify = state.spotify.clone();
+        tokio::spawn(async move {
+            match spotify.start().await {
+                Ok(_) => tracing::info!(path = %soloist_path, "Soloist démarré automatiquement"),
+                Err(err) => {
+                    tracing::warn!(error = %err, "démarrage automatique de Soloist échoué")
+                }
+            }
+        });
+    } else {
+        tracing::info!(path = %soloist_path, "Soloist absent : pas de démarrage automatique");
+    }
+
     let app = api::router(state.clone());
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
     let listener = tokio::net::TcpListener::bind(addr).await?;

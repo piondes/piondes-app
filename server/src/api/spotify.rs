@@ -32,6 +32,7 @@ async fn spotify_status(State(state): State<AppState>) -> Json<SpotifyState> {
 }
 
 async fn spotify_start(State(state): State<AppState>) -> Result<Json<SpotifyState>, ApiError> {
+    super::stop_other_sources(&state, crate::sources::SourceKind::Spotify).await;
     Ok(Json(state.spotify.start().await?))
 }
 
@@ -44,6 +45,7 @@ async fn spotify_play(
     State(state): State<AppState>,
     Json(request): Json<SpotifyPlayRequest>,
 ) -> Result<Json<SpotifyState>, ApiError> {
+    super::stop_other_sources(&state, crate::sources::SourceKind::Spotify).await;
     let fields = request.uri.map(|uri| serde_json::json!({ "uri": uri }));
     Ok(Json(state.spotify.command("play", fields).await?))
 }

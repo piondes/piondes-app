@@ -89,6 +89,7 @@ async fn radio_play(
     State(state): State<AppState>,
     Json(request): Json<RadioUrlRequest>,
 ) -> Result<Json<RadioStatus>, ApiError> {
+    super::stop_other_sources(&state, crate::sources::SourceKind::Radio).await;
     Ok(Json(state.radio.play(&request.url).await?))
 }
 

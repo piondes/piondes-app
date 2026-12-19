@@ -282,6 +282,16 @@ impl SpotifyManager {
         }
     }
 
+    /// Met Soloist en pause s'il est en cours de lecture (exclusivité des
+    /// sources : une radio qui démarre doit couper Spotify). Ne fait rien
+    /// s'il est arrêté ou déjà en pause. Retourne vrai si une pause fut envoyée.
+    pub async fn pause_if_playing(&self) -> bool {
+        if self.status().await.status.as_deref() != Some("playing") {
+            return false;
+        }
+        self.command("pause", None).await.is_ok()
+    }
+
     /// Tâche d'écoute persistante : consomme les événements Soloist et
     /// maintient l'état partagé. Se reconnecte tant que le processus vit.
     async fn spawn_listener(self: &Arc<Self>) {
@@ -347,6 +357,12 @@ mod tests {
         let state = manager().status().await;
         assert!(!state.running);
         assert!(!state.logged_in);
+    }
+
+    #[tokio::test]
+    async fn pause_if_playing_is_noop_when_not_running() {
+        // Soloist arrêté : rien à mettre en pause, aucune erreur.
+        assert!(!manager().pause_if_playing().await);
     }
 
     #[tokio::test]
