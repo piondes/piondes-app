@@ -46,10 +46,37 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         dab,
     };
 
-    let app = api::router(state);
+    let app = api::router(state.clone());
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(%addr, "serveur HTTP en écoute");
-    axum::serve(listener, app).await?;
+
+    let server = axum::serve(listener, app).with_graceful_shutdown(shutdown_signal());
+    let result = server.await;
+
+    // Arrêt propre : libère le dongle RTL-SDR et le lecteur, sinon les
+    // processus enfants survivent en orphelins (welle-cli garderait le dongle).
+    tracing::info!("arrêt : libération des processus enfants");
+    state.dab.stop().await;
+
+    result?;
     Ok(())
+}
+
+/// Attend SIGINT (Ctrl-C) ou SIGTERM pour déclencher l'arrêt gracieux.
+async fn shutdown_signal() {
+    let ctrl_c = tokio::signal::ctrl_c();
+    #[cfg(unix)]
+    {
+        let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("gestionnaire SIGTERM installable");
+        tokio::select! {
+            _ = ctrl_c => {}
+            _ = sigterm.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = ctrl_c.await;
+    }
 }

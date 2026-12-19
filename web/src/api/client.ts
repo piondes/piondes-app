@@ -107,10 +107,64 @@ export function fetchDabServices(): Promise<DabService[]> {
   return requestJson<DabService[]>('/api/dab/services')
 }
 
-export function playDabService(sid: string): Promise<DabStatus> {
-  return postJson<DabStatus>('/api/dab/play', { sid })
+export function playDabService(sid: string, channel?: string): Promise<DabStatus> {
+  return postJson<DabStatus>('/api/dab/play', { sid, channel: channel ?? null })
 }
 
 export function stopDabPlayback(): Promise<DabStatus> {
   return requestJson<DabStatus>('/api/dab/play', { method: 'DELETE' })
+}
+
+// --- Scan des canaux DAB ---
+
+export type ScanPhase = 'idle' | 'running' | 'done' | 'cancelled'
+
+export interface ScanHit {
+  channel: string
+  sid: string
+  label: string
+  pty: string | null
+}
+
+export interface ScanStatus {
+  phase: ScanPhase
+  current_channel: string | null
+  channels_done: number
+  channels_total: number
+  hits: ScanHit[]
+  error: string | null
+}
+
+export function fetchDabScan(): Promise<ScanStatus> {
+  return requestJson<ScanStatus>('/api/dab/scan')
+}
+
+export function startDabScan(channels?: string[]): Promise<ScanStatus> {
+  return postJson<ScanStatus>('/api/dab/scan', { channels: channels ?? null })
+}
+
+export function cancelDabScan(): Promise<ScanStatus> {
+  return requestJson<ScanStatus>('/api/dab/scan', { method: 'DELETE' })
+}
+
+// --- Favoris DAB ---
+
+export interface DabFavorite {
+  channel: string
+  sid: string
+  label: string
+}
+
+export function fetchDabFavorites(): Promise<DabFavorite[]> {
+  return requestJson<DabFavorite[]>('/api/dab/favorites')
+}
+
+export function addDabFavorite(favorite: DabFavorite): Promise<DabFavorite[]> {
+  return postJson<DabFavorite[]>('/api/dab/favorites', favorite)
+}
+
+export function removeDabFavorite(channel: string, sid: string): Promise<DabFavorite[]> {
+  return requestJson<DabFavorite[]>(`/api/dab/favorites/${encodeURIComponent(channel)}/${encodeURIComponent(sid)}`, {
+    method: 'DELETE',
+  })
 }

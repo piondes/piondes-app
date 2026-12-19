@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::sources::SourceKind;
+use crate::sources::{dab::DabFavorite, SourceKind};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -34,6 +34,9 @@ pub struct Config {
     pub welle_http_port: u16,
     /// Lecteur audio consommant le flux MP3 de welle-cli (sort vers PipeWire).
     pub dab_player_path: String,
+    /// Radios DAB+ favorites (persistées).
+    #[serde(default)]
+    pub dab_favorites: Vec<DabFavorite>,
 }
 
 impl Default for Config {
@@ -50,6 +53,7 @@ impl Default for Config {
             welle_cli_path: String::from("welle-cli"),
             welle_http_port: 7979,
             dab_player_path: String::from("mpv"),
+            dab_favorites: Vec::new(),
         }
     }
 }
@@ -94,6 +98,13 @@ impl Config {
             return Err(String::from(
                 "les chemins welle_cli_path et dab_player_path ne peuvent pas être vides",
             ));
+        }
+        for favorite in &self.dab_favorites {
+            if favorite.channel.trim().is_empty() || favorite.sid.trim().is_empty() {
+                return Err(String::from(
+                    "les favoris DAB+ doivent avoir un canal et un sid non vides",
+                ));
+            }
         }
         if self.volume > 100 {
             return Err(String::from("volume doit être entre 0 et 100"));

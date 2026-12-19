@@ -53,8 +53,14 @@ async fn put_config(
 
     let applied = {
         let mut config = state.config.write().await;
+        // Les favoris DAB+ ne se gèrent que via leurs routes dédiées :
+        // le PUT de configuration ne peut pas les écraser avec une copie périmée.
+        let favorites = config.dab_favorites.clone();
         *config = new_config;
-        config.save(&state.config_path)?;
+        config.dab_favorites = favorites;
+        if let Err(err) = config.save(&state.config_path) {
+            return Err(ApiError::Persist(err.to_string()));
+        }
         config.clone()
     };
 
@@ -72,7 +78,7 @@ pub enum ApiError {
     #[error("requête invalide : {0}")]
     Invalid(String),
     #[error("persistance de la configuration impossible : {0}")]
-    Persist(#[from] crate::config::ConfigError),
+    Persist(String),
     #[error("{0}")]
     Unavailable(String),
     #[error("{0}")]
