@@ -49,11 +49,6 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let port = config.http_port;
     let startup_volume = config.volume;
 
-    // Arrêt brutal précédent (SIGKILL) : les enfants survivent et bloqueraient
-    // le démarrage (data dir Soloist, dongle RTL-SDR, flux audio). On les tue
-    // avant toute chose.
-    stale::kill_stale_processes(&config);
-
     let (event_tx, _event_rx) = broadcast::channel(64);
     let config = Arc::new(RwLock::new(config));
     let dab = Arc::new(sources::dab::DabManager::new(
@@ -134,11 +129,23 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             .await;
     }
 
+    let app = api::router(state.clone());
+    let addr = SocketAddr::from(([0, 0, 0, 0], port));
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    tracing::info!(%addr, "serveur HTTP en écoute");
+
+    // Arrêt brutal précédent (SIGKILL) : les enfants survivent et bloqueraient
+    // le démarrage (data dir Soloist, dongle RTL-SDR, flux audio). On les tue
+    // maintenant, APRÈS le bind : si une autre instance tient déjà le port,
+    // on s'arrête avant d'avoir tué ses processus.
+    stale::kill_stale_processes(&state.config.read().await.clone());
+
     // Soloist démarre automatiquement s'il est installé : la configuration
     // (nom d'appareil, clé d'API...) est persistée, l'appareil doit donc
     // apparaître dans Spotify Connect dès le boot, sans passer par l'UI.
-    // Tâche détachée : le serveur HTTP écoute immédiatement, même si Soloist
-    // met plusieurs secondes à accepter sa connexion WebSocket.
+    // Après le bind : si le port est déjà pris (autre instance), le serveur
+    // s'arrête AVANT d'avoir spawné quoi que ce soit — pas d'orphelin.
+    // Tâche détachée : l'écoute HTTP ne bloque pas sur la connexion WebSocket.
     let soloist_path = state.config.read().await.soloist_path.clone();
     if std::path::Path::new(&soloist_path).exists() {
         let spotify = state.spotify.clone();
@@ -153,11 +160,6 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     } else {
         tracing::info!(path = %soloist_path, "Soloist absent : pas de démarrage automatique");
     }
-
-    let app = api::router(state.clone());
-    let addr = SocketAddr::from(([0, 0, 0, 0], port));
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    tracing::info!(%addr, "serveur HTTP en écoute");
 
     let server = axum::serve(listener, app).with_graceful_shutdown(shutdown_signal());
     let result = server.await;
