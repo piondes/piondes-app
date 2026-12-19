@@ -25,7 +25,7 @@ echo "=== Installation de PiOndes pour l'utilisateur ${INSTALL_USER} ==="
 # 1. Paquets système : pile audio, Bluetooth, snapclient.
 sudo apt-get update
 sudo apt-get install -y \
-  pipewire pipewire-audio wireplumber \
+  pipewire pipewire-audio wireplumber pulseaudio-utils \
   bluez \
   snapclient \
   libusb-1.0-0 usbutils

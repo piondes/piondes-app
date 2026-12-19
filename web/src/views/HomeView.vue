@@ -16,11 +16,6 @@ const statusesByKind = computed(() => {
   return map
 })
 
-const volume = computed({
-  get: () => store.config?.volume ?? 50,
-  set: (value: number) => void store.setVolume(value),
-})
-
 function selectSource(kind: SourceKind) {
   void store.setActiveSource(kind)
   if (kind === 'dab') void router.push('/dab')
@@ -62,27 +57,6 @@ function selectSource(kind: SourceKind) {
           {{ statusesByKind.get(kind)?.detail }}
         </p>
       </button>
-    </div>
-  </section>
-
-  <section
-    aria-label="Volume"
-    class="mt-6"
-  >
-    <label
-      for="volume"
-      class="text-sm text-slate-400"
-    >Volume global</label>
-    <div class="mt-2 flex items-center gap-3">
-      <input
-        id="volume"
-        v-model.number="volume"
-        type="range"
-        min="0"
-        max="100"
-        class="w-full accent-emerald-500"
-      >
-      <span class="w-10 text-right text-sm tabular-nums">{{ volume }} %</span>
     </div>
   </section>
 </template>

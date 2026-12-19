@@ -13,11 +13,15 @@ use super::AppState;
 
 /// Événements poussés vers le front. Le premier message envoyé à chaque client
 /// est un instantané de l'état (`init`), puis les événements au fil de l'eau.
+/// Les noms des variantes (suffixe `Changed`) sont le protocole WebSocket :
+/// le front les filtre sous la forme `*_changed`.
+#[allow(clippy::enum_variant_names)]
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
     ConfigChanged,
     SourceChanged,
+    VolumeChanged,
 }
 
 pub async fn handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {

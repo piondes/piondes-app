@@ -69,7 +69,18 @@ async fn put_config(
         config.clone()
     };
 
+    // Le volume global est appliqué au sink PipeWire par défaut.
+    // En cas d'échec (pactl absent), la valeur reste persistée et sera
+    // appliquée au prochain démarrage ; l'UI reçoit un retour honnête.
+    if let Err(err) = crate::audio::set_global_volume(applied.volume).await {
+        tracing::warn!(error = %err, volume = applied.volume, "volume global non appliqué");
+        return Err(ApiError::Unavailable(format!(
+            "volume enregistré mais non appliqué : {err}"
+        )));
+    }
+
     let _ = state.events.send(ws::Event::ConfigChanged);
+    let _ = state.events.send(ws::Event::VolumeChanged);
     Ok(Json(applied))
 }
 
