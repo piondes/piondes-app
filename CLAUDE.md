@@ -1,5 +1,7 @@
 # CLAUDE.md — PiOndes
 
+Dépôt : https://github.com/piondes/piondes-app
+
 ## Vue d'ensemble
 
 Application web à installer sur un Raspberry Pi sous Raspberry Pi OS (Bookworm, 64 bits) qui transforme le Pi en plateforme audio multi-sources :
