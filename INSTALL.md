@@ -26,6 +26,8 @@ est servie sur le port 8080.
 
    ```sh
    sudo apt update && sudo apt full-upgrade -y
+   sudo apt install --no-install-recommends pipewire pipewire-alsa pipewire-pulse wireplumber
+   sudo apt install libspa-0.2-bluetooth
    sudo reboot
    ```
 
