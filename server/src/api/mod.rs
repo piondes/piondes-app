@@ -1,3 +1,4 @@
+pub mod bluetooth;
 pub mod dab;
 pub mod radio;
 pub mod spotify;
@@ -17,7 +18,10 @@ use tokio::sync::{broadcast, RwLock};
 
 use crate::{
     config::Config,
-    sources::{self, dab::DabManager, radio::RadioManager, spotify::SpotifyManager},
+    sources::{
+        self, bluetooth::BluetoothManager, dab::DabManager, radio::RadioManager,
+        spotify::SpotifyManager,
+    },
 };
 
 #[derive(Clone)]
@@ -28,6 +32,7 @@ pub struct AppState {
     pub dab: Arc<DabManager>,
     pub spotify: Arc<SpotifyManager>,
     pub radio: Arc<RadioManager>,
+    pub bluetooth: Arc<BluetoothManager>,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -36,6 +41,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/config", get(get_config).put(put_config))
         .route("/api/sources", get(list_sources))
         .route("/api/ws", get(ws::handler))
+        .merge(bluetooth::routes())
         .merge(dab::routes())
         .merge(spotify::routes())
         .merge(radio::routes())
@@ -134,26 +140,35 @@ async fn put_config(
 }
 
 async fn list_sources(State(state): State<AppState>) -> Json<Vec<sources::SourceStatus>> {
-    Json(sources::all_statuses(&state.dab, &state.spotify, &state.radio).await)
+    Json(sources::all_statuses(&state.dab, &state.spotify, &state.bluetooth, &state.radio).await)
 }
 
 /// Une seule source « logique » ne joue à la fois : quand une source reçoit
 /// un ordre de démarrage ou de lecture, les autres sont coupées — Spotify
-/// est mis en pause (reprenable), les lecteurs radio (DAB+ et internet)
-/// sont arrêtés.
+/// est mis en pause (reprenable), le streaming Bluetooth est déconnecté
+/// (le téléphone se reconnecte d'un tap), les lecteurs radio (DAB+ et
+/// internet) sont arrêtés.
 pub(crate) async fn stop_other_sources(state: &AppState, active: sources::SourceKind) {
     match active {
         sources::SourceKind::Spotify => {
             state.dab.stop_playback().await;
             state.radio.stop_playback().await;
+            state.bluetooth.stop_playback().await;
         }
         sources::SourceKind::Dab => {
             state.spotify.pause_if_playing().await;
             state.radio.stop_playback().await;
+            state.bluetooth.stop_playback().await;
         }
         sources::SourceKind::Radio => {
             state.spotify.pause_if_playing().await;
             state.dab.stop_playback().await;
+            state.bluetooth.stop_playback().await;
+        }
+        sources::SourceKind::Bluetooth => {
+            state.spotify.pause_if_playing().await;
+            state.dab.stop_playback().await;
+            state.radio.stop_playback().await;
         }
         _ => {}
     }
@@ -254,6 +269,7 @@ pub mod tests {
             config_path.clone(),
             events.clone(),
         ));
+        let bluetooth = BluetoothManager::new(config.clone(), config_path.clone(), events.clone());
         AppState {
             config_path,
             config,
@@ -261,6 +277,7 @@ pub mod tests {
             dab,
             spotify,
             radio,
+            bluetooth,
         }
     }
 

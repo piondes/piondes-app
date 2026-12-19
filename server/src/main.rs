@@ -64,6 +64,11 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         config_path.clone(),
         event_tx.clone(),
     ));
+    let bluetooth = sources::bluetooth::BluetoothManager::new(
+        config.clone(),
+        config_path.clone(),
+        event_tx.clone(),
+    );
     // Les stations trouvées par le dernier scan sont conservées entre deux
     // démarrages du serveur.
     dab.restore_last_scan().await;
@@ -78,7 +83,30 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         dab,
         spotify,
         radio,
+        bluetooth,
     };
+
+    // Exclusivité des sources, côté Bluetooth : quand un téléphone démarre
+    // un streaming A2DP (transport « active »), les autres sources sont
+    // coupées. Symétrique du hook Spotify.
+    {
+        let spotify = state.spotify.clone();
+        let dab = state.dab.clone();
+        let radio = state.radio.clone();
+        state
+            .bluetooth
+            .set_streaming_started_hook(Arc::new(move || {
+                let spotify = spotify.clone();
+                let dab = dab.clone();
+                let radio = radio.clone();
+                tokio::spawn(async move {
+                    spotify.pause_if_playing().await;
+                    dab.stop_playback().await;
+                    radio.stop_playback().await;
+                });
+            }))
+            .await;
+    }
 
     // Exclusivité des sources, côté Spotify : quand Soloist passe en lecture
     // — le plus souvent depuis l'application Spotify (Connect), pas depuis

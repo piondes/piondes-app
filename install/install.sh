@@ -27,6 +27,7 @@ echo "=== Installation de PiOndes pour l'utilisateur ${INSTALL_USER} ==="
 sudo apt-get update
 sudo apt-get install -y \
   pipewire pipewire-audio wireplumber pulseaudio-utils \
+  libspa-0.2-bluetooth \
   bluez \
   snapclient \
   libusb-1.0-0 usbutils

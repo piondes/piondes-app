@@ -24,6 +24,11 @@ const router = createRouter({
       name: 'radio',
       component: () => import('../views/RadioView.vue'),
     },
+    {
+      path: '/bluetooth',
+      name: 'bluetooth',
+      component: () => import('../views/BluetoothView.vue'),
+    },
   ],
 })
 

@@ -318,3 +318,59 @@ export function playRadio(url: string): Promise<RadioStatus> {
 export function stopRadioPlayback(): Promise<RadioStatus> {
   return requestJson<RadioStatus>('/api/radio/play', { method: 'DELETE' })
 }
+
+// --- Source Bluetooth (enceinte A2DP via BlueZ) ---
+
+export interface BtDevice {
+  address: string
+  name: string
+  connected: boolean
+  paired: boolean
+  trusted: boolean
+}
+
+export interface BtStream {
+  address: string
+  name: string
+  codec: string | null
+}
+
+export interface BluetoothStatus {
+  adapter_present: boolean
+  address: string | null
+  alias: string
+  discoverable: boolean
+  pairable: boolean
+  devices: BtDevice[]
+  streaming: BtStream | null
+}
+
+export function fetchBluetoothStatus(): Promise<BluetoothStatus> {
+  return requestJson<BluetoothStatus>('/api/bluetooth')
+}
+
+/** Réglages de l'enceinte : au moins un champ, les autres restent inchangés. */
+export function updateBluetoothSettings(patch: {
+  name?: string
+  discoverable?: boolean
+  pairable?: boolean
+}): Promise<BluetoothStatus> {
+  return postJson<BluetoothStatus>('/api/bluetooth/settings', patch)
+}
+
+export function bluetoothDisconnect(address: string): Promise<BluetoothStatus> {
+  return postJson<BluetoothStatus>('/api/bluetooth/disconnect', { address })
+}
+
+export function bluetoothSetTrust(address: string, trusted: boolean): Promise<BluetoothStatus> {
+  return postJson<BluetoothStatus>('/api/bluetooth/trust', { address, trusted })
+}
+
+/** Oublie un appareil (appairage inclus). */
+export function bluetoothForgetDevice(address: string): Promise<BluetoothStatus> {
+  return requestJson<BluetoothStatus>('/api/bluetooth/settings', {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ address }),
+  })
+}

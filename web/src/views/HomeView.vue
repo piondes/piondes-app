@@ -21,6 +21,7 @@ function selectSource(kind: SourceKind) {
   if (kind === 'dab') void router.push('/dab')
   if (kind === 'spotify') void router.push('/spotify')
   if (kind === 'radio') void router.push('/radio')
+  if (kind === 'bluetooth') void router.push('/bluetooth')
 }
 </script>
 

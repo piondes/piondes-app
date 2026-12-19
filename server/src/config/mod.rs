@@ -44,6 +44,10 @@ pub struct Config {
     pub soloist_initial_volume: u8,
     /// Nom Bluetooth visible des téléphones.
     pub bluetooth_name: String,
+    /// Adaptateur visible par les téléphones (appairage possible).
+    pub bluetooth_discoverable: bool,
+    /// Appairage accepté sans confirmation (agent NoInputNoOutput).
+    pub bluetooth_pairable: bool,
     /// Chemin du binaire welle-cli (welle.io).
     pub welle_cli_path: String,
     /// Port du serveur HTTP embarqué de welle-cli (mux.json, flux mp3).
@@ -80,6 +84,8 @@ impl Default for Config {
             soloist_audio_device: None,
             soloist_initial_volume: 40,
             bluetooth_name: String::from("PiOndes"),
+            bluetooth_discoverable: true,
+            bluetooth_pairable: true,
             welle_cli_path: String::from("welle-cli"),
             welle_http_port: 7979,
             media_player_path: String::from("mpv"),
