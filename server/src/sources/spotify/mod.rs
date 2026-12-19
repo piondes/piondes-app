@@ -63,6 +63,10 @@ pub struct SpotifyManager {
     soloist: Mutex<Option<Child>>,
     state: Mutex<SpotifyState>,
     listener: Mutex<Option<JoinHandle<()>>>,
+    /// Sérialise les démarrages : l'attente de l'API WebSocket dure
+    /// jusqu'à 10 s, deux requêtes concurrentes ne doivent pas doubler
+    /// le spawn (« another session » côté Soloist, référence perdue).
+    starting: Mutex<()>,
     /// Appelé quand Soloist passe en lecture (le plus souvent depuis
     /// l'application Spotify, pas depuis notre API) : exclusivité des
     /// sources, les radios doivent être coupées. Défini par le wiring
@@ -79,6 +83,7 @@ impl SpotifyManager {
             state: Mutex::new(SpotifyState::stopped()),
             listener: Mutex::new(None),
             playback_started_hook: Mutex::new(None),
+            starting: Mutex::new(()),
         }
     }
 
@@ -144,6 +149,9 @@ impl SpotifyManager {
     /// Démarre Soloist avec les paramètres de la configuration et lui attache
     /// un listener d'événements WebSocket.
     pub async fn start(self: &Arc<Self>) -> Result<SpotifyState, SpotifyError> {
+        // Un seul démarrage à la fois : une requête concurrente attend la
+        // fin de celle-ci puis voit le processus et ne fait rien.
+        let _guard = self.starting.lock().await;
         if self.is_running().await {
             return Ok(self.status().await);
         }
@@ -182,6 +190,11 @@ impl SpotifyManager {
         })?;
 
         // Attend que l'API WebSocket de Soloist accepte les connexions.
+        // La référence est rangée immédiatement : le processus est visible
+        // comme « en cours de démarrage » et un redémarrage concurrent ne
+        // respawne pas.
+        *self.soloist.lock().await = Some(child);
+
         let connected = timeout(Duration::from_secs(10), async {
             loop {
                 if tokio_tungstenite::connect_async(self.ws_url(ws_port))
@@ -204,8 +217,6 @@ impl SpotifyManager {
             }
             return Err(SpotifyError::WsTimeout);
         }
-
-        *self.soloist.lock().await = Some(child);
 
         // Listener persistant : maintient l'état à partir des événements.
         self.spawn_listener().await;
