@@ -80,6 +80,26 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         radio,
     };
 
+    // Exclusivité des sources, côté Spotify : quand Soloist passe en lecture
+    // — le plus souvent depuis l'application Spotify (Connect), pas depuis
+    // notre API — les radios (DAB+ et internet) sont coupées. À enregistrer
+    // avant l'autostart : le listener d'événements l'appelle.
+    {
+        let dab = state.dab.clone();
+        let radio = state.radio.clone();
+        state
+            .spotify
+            .set_playback_started_hook(Arc::new(move || {
+                let dab = dab.clone();
+                let radio = radio.clone();
+                tokio::spawn(async move {
+                    dab.stop_playback().await;
+                    radio.stop_playback().await;
+                });
+            }))
+            .await;
+    }
+
     // Soloist démarre automatiquement s'il est installé : la configuration
     // (nom d'appareil, clé d'API...) est persistée, l'appareil doit donc
     // apparaître dans Spotify Connect dès le boot, sans passer par l'UI.

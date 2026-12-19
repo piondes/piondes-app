@@ -49,6 +49,12 @@ pub enum SpotifyError {
     CommandRejected(String),
 }
 
+/// La lecture vient-elle de démarrer ? Transition vers « playing » depuis
+/// n'importe quel autre état (idle, paused, buffering).
+fn entered_playing(before: Option<&str>, after: Option<&str>) -> bool {
+    after == Some("playing") && before != Some("playing")
+}
+
 /// Gestionnaire de la source Spotify : processus Soloist, listener
 /// WebSocket de ses événements et envoi des commandes.
 pub struct SpotifyManager {
@@ -57,6 +63,11 @@ pub struct SpotifyManager {
     soloist: Mutex<Option<Child>>,
     state: Mutex<SpotifyState>,
     listener: Mutex<Option<JoinHandle<()>>>,
+    /// Appelé quand Soloist passe en lecture (le plus souvent depuis
+    /// l'application Spotify, pas depuis notre API) : exclusivité des
+    /// sources, les radios doivent être coupées. Défini par le wiring
+    /// applicatif (main) qui connaît les autres managers.
+    playback_started_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl SpotifyManager {
@@ -67,7 +78,14 @@ impl SpotifyManager {
             soloist: Mutex::new(None),
             state: Mutex::new(SpotifyState::stopped()),
             listener: Mutex::new(None),
+            playback_started_hook: Mutex::new(None),
         }
+    }
+
+    /// Enregistre le callback déclenché quand Soloist passe en lecture.
+    /// À définir avant `start()` : le listener d'événements l'appelle.
+    pub async fn set_playback_started_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+        *self.playback_started_hook.lock().await = Some(hook);
     }
 
     fn ws_url(&self, port: u16) -> String {
@@ -317,10 +335,25 @@ impl SpotifyManager {
                         let Ok(value) = serde_json::from_str::<Value>(&text) else {
                             continue;
                         };
-                        let notify = {
+                        let (notify, started_playing) = {
                             let mut state = manager.state.lock().await;
-                            protocol::apply_event(&mut state, &value)
+                            let was = state.status.clone();
+                            let notify = protocol::apply_event(&mut state, &value);
+                            let started = entered_playing(was.as_deref(), state.status.as_deref());
+                            (notify, started)
                         };
+                        // Spotify passe en lecture — le plus souvent déclenché
+                        // depuis l'application Spotify (Connect), pas depuis
+                        // notre API : exclusivité des sources, on coupe les
+                        // radios. Le hook fait son travail dans une tâche
+                        // distincte pour ne pas bloquer le listener.
+                        if started_playing {
+                            let hook = manager.playback_started_hook.lock().await.clone();
+                            if let Some(hook) = hook {
+                                tracing::info!("lecture Spotify démarrée : coupure des radios");
+                                hook();
+                            }
+                        }
                         if notify {
                             let _ = manager.events.send(Event::SourceChanged);
                         }
@@ -363,6 +396,18 @@ mod tests {
     async fn pause_if_playing_is_noop_when_not_running() {
         // Soloist arrêté : rien à mettre en pause, aucune erreur.
         assert!(!manager().pause_if_playing().await);
+    }
+
+    #[test]
+    fn entered_playing_detects_only_transitions() {
+        assert!(entered_playing(None, Some("playing")));
+        assert!(entered_playing(Some("paused"), Some("playing")));
+        assert!(entered_playing(Some("buffering"), Some("playing")));
+        // Déjà en lecture, ou pas de lecture : pas de transition.
+        assert!(!entered_playing(Some("playing"), Some("playing")));
+        assert!(!entered_playing(Some("playing"), Some("paused")));
+        assert!(!entered_playing(None, Some("paused")));
+        assert!(!entered_playing(None, None));
     }
 
     #[tokio::test]
