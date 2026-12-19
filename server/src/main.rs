@@ -18,14 +18,29 @@ async fn main() {
         )
         .init();
 
-    let config_path = std::env::var("PIONDES_CONFIG_PATH")
+    let config_path = std::env::var_os("PIONDES_CONFIG_PATH")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("config.toml"));
+        .unwrap_or_else(default_config_path);
 
     if let Err(err) = run(config_path).await {
         tracing::error!(error = %err, "arrêt du serveur sur erreur");
         std::process::exit(1);
     }
+}
+
+/// Chemin de configuration par défaut : stable quel que soit le répertoire
+/// de lancement, pour que les réglages survivent aux redémarrages.
+fn default_config_path() -> PathBuf {
+    if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME") {
+        return PathBuf::from(dir).join("piondes").join("config.toml");
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        return PathBuf::from(home)
+            .join(".config")
+            .join("piondes")
+            .join("config.toml");
+    }
+    PathBuf::from("config.toml")
 }
 
 async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {

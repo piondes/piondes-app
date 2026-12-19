@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::sources::{dab::DabFavorite, dab::DabScanResult, SourceKind};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Config {
     /// Port HTTP d'écoute du serveur.
     pub http_port: u16,
@@ -209,6 +209,18 @@ mod tests {
         assert_eq!(reloaded.snapserver_host.as_deref(), Some("192.168.1.10"));
         assert!(reloaded.multiroom_sharing);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn config_tolerates_unknown_fields() {
+        // Un champ inconnu (autre version du serveur) ne doit pas réinitialiser
+        // toute la configuration : les champs connus sont chargés.
+        let config: Config = toml::from_str(
+            "http_port = 1234\nsoloist_device_name = \"Salon\"\nchamp_inconnu = 42\n",
+        )
+        .expect("champs inconnus tolérés");
+        assert_eq!(config.http_port, 1234);
+        assert_eq!(config.soloist_device_name, "Salon");
     }
 
     #[test]

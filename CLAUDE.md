@@ -115,7 +115,7 @@ Une seule source « logique » active à la fois dans l'UI (DAB+, Spotify ou Blu
 
 ## Configuration
 
-Persistée côté serveur (pas dans le localStorage du navigateur) — le Pi doit retrouver son état après redémarrage. Contient notamment : canal/ensemble DAB+ par défaut, station favorite, adresse du snapserver, mode de diffusion actif, volumes, réglages Bluetooth (nom, visibilité), port du WebSocket Soloist.
+Persistée côté serveur (pas dans le localStorage du navigateur) — le Pi doit retrouver son état après redémarrage. Emplacement : `PIONDES_CONFIG_PATH` si définie, sinon `$XDG_CONFIG_HOME/piondes/config.toml` (typiquement `~/.config/piondes/config.toml`). Le parsing est tolérant : un champ inconnu (autre version du serveur) ne réinitialise pas la configuration. Contient notamment : canal/ensemble DAB+ par défaut, favoris et dernier scan DAB+, adresse du snapserver, mode de diffusion actif, volumes (global et Soloist), réglages Bluetooth (nom, visibilité), réglages Soloist complets (chemin du binaire, nom d'appareil, clé d'API — stockée en clair dans ce fichier local, jamais renvoyée par l'API).
 
 Le backend expose l'état réel des services externes (soloist lancé ? dongle présent ? snapclient connecté ?) via l'API pour que l'UI affiche des diagnostics honnêtes.
 

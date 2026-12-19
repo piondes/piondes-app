@@ -88,14 +88,16 @@ async fn put_config(
         config.clone()
     };
 
-    // Le volume global est appliqué au sink PipeWire par défaut.
-    // En cas d'échec (pactl absent), la valeur reste persistée et sera
-    // appliquée au prochain démarrage ; l'UI reçoit un retour honnête.
+    // Le volume global est appliqué au sink PipeWire par défaut. En cas d'échec
+    // (pactl absent, session PipeWire indisponible), la configuration reste
+    // sauvegardée et le volume sera appliqué au démarrage : on ne fait pas
+    // échouer la sauvegarde des réglages pour autant.
     if let Err(err) = crate::audio::set_global_volume(applied.volume).await {
-        tracing::warn!(error = %err, volume = applied.volume, "volume global non appliqué");
-        return Err(ApiError::Unavailable(format!(
-            "volume enregistré mais non appliqué : {err}"
-        )));
+        tracing::warn!(
+            error = %err,
+            volume = applied.volume,
+            "volume global non appliqué (pactl/PipeWire indisponible ?)"
+        );
     }
 
     let _ = state.events.send(ws::Event::ConfigChanged);
@@ -183,9 +185,13 @@ pub mod tests {
     }
 
     pub fn test_state() -> AppState {
+        static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let instance = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (events, _rx) = broadcast::channel(16);
-        let config_path =
-            std::env::temp_dir().join(format!("piondes-api-test-{}.toml", std::process::id()));
+        let config_path = std::env::temp_dir().join(format!(
+            "piondes-api-test-{pid}-{instance}.toml",
+            pid = std::process::id()
+        ));
         let config = Arc::new(RwLock::new(test_config()));
         let dab = Arc::new(DabManager::new(
             config.clone(),
@@ -230,6 +236,29 @@ pub mod tests {
         };
         let response = app.oneshot_put_json("/api/config", &config).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn put_config_persists_soloist_settings() {
+        let state = test_state();
+        let config = Config {
+            soloist_device_name: String::from("Salon"),
+            soloist_api_key: Some(String::from("cle-test")),
+            soloist_initial_volume: 55,
+            ..Config::default()
+        };
+        let response = router(state.clone())
+            .oneshot_put_json("/api/config", &config)
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        // Les réglages Soloist doivent survivre à un redémarrage du serveur :
+        // ils sont relus depuis le fichier de configuration.
+        let reloaded = Config::load(&state.config_path).expect("rechargement du fichier");
+        assert_eq!(reloaded.soloist_device_name, "Salon");
+        assert_eq!(reloaded.soloist_api_key.as_deref(), Some("cle-test"));
+        assert_eq!(reloaded.soloist_initial_volume, 55);
+        let _ = std::fs::remove_file(&state.config_path);
     }
 
     #[tokio::test]
