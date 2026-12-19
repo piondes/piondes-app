@@ -2,6 +2,7 @@ mod api;
 mod audio;
 mod config;
 mod sources;
+mod stale;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
@@ -47,6 +48,11 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let config = config::Config::load_or_default(&config_path);
     let port = config.http_port;
     let startup_volume = config.volume;
+
+    // Arrêt brutal précédent (SIGKILL) : les enfants survivent et bloqueraient
+    // le démarrage (data dir Soloist, dongle RTL-SDR, flux audio). On les tue
+    // avant toute chose.
+    stale::kill_stale_processes(&config);
 
     let (event_tx, _event_rx) = broadcast::channel(64);
     let config = Arc::new(RwLock::new(config));
