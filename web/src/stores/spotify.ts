@@ -91,11 +91,16 @@ export const useSpotifyStore = defineStore('spotify', () => {
   }
 
   /** Enregistre les paramètres Soloist ; redémarre Soloist s'il tourne.
-   * Les champs texte vides deviennent null (Sinon Soloist recevrait des
-   * options vides) ; la clé d'API vide efface la clé existante. */
+   * N'envoie QUE les champs Soloist (patch partiel) : le serveur fusionne
+   * avec l'état courant. Les champs texte vides deviennent null (sinon
+   * Soloist recevrait des options vides) ; la clé d'API vide efface la clé
+   * existante, le masque la conserve. */
   async function saveSettings(raw: AppConfig) {
-    const config: AppConfig = {
-      ...raw,
+    const patch: Partial<AppConfig> = {
+      soloist_device_name: raw.soloist_device_name,
+      soloist_path: raw.soloist_path,
+      soloist_ws_port: raw.soloist_ws_port,
+      soloist_initial_volume: raw.soloist_initial_volume,
       soloist_data_dir: raw.soloist_data_dir || null,
       soloist_cache_dir: raw.soloist_cache_dir || null,
       soloist_audio_device: raw.soloist_audio_device || null,
@@ -108,7 +113,7 @@ export const useSpotifyStore = defineStore('spotify', () => {
     loading.value = true
     error.value = null
     try {
-      await updateConfig(config)
+      await updateConfig(patch)
       if (state.value?.running) {
         await stopSpotify()
         state.value = await startSpotify()

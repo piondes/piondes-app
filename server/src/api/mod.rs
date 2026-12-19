@@ -48,7 +48,12 @@ async fn health() -> Json<serde_json::Value> {
 pub const SOLOIST_API_KEY_MASK: &str = "***masqué***";
 
 async fn get_config(State(state): State<AppState>) -> Json<Config> {
-    let mut config = state.config.read().await.clone();
+    Json(masked_config(state.config.read().await.clone()))
+}
+
+/// Copie de configuration exposée par l'API : la clé d'API Soloist,
+/// secret stocké localement, n'est jamais renvoyée en clair.
+fn masked_config(mut config: Config) -> Config {
     if config
         .soloist_api_key
         .as_deref()
@@ -56,32 +61,52 @@ async fn get_config(State(state): State<AppState>) -> Json<Config> {
     {
         config.soloist_api_key = Some(SOLOIST_API_KEY_MASK.to_string());
     }
-    Json(config)
+    config
 }
 
+/// Applique une modification partielle de configuration : le corps est un
+/// objet JSON dont seuls les champs à changer sont présents. Le serveur
+/// fusionne avec l'état courant — le front n'envoie jamais une copie
+/// complète qui risquerait d'écraser des valeurs modifiées entre-temps.
 async fn put_config(
     State(state): State<AppState>,
-    Json(mut new_config): Json<Config>,
+    Json(patch): Json<serde_json::Value>,
 ) -> Result<Json<Config>, ApiError> {
-    new_config.validate()?;
-
     let applied = {
         let mut config = state.config.write().await;
-        // La clé d'API Soloist n'est pas renvoyée en clair par GET : le masque
-        // soumis signifie « inchangée ». Une chaîne vide efface la clé.
-        if new_config.soloist_api_key.as_deref() == Some(SOLOIST_API_KEY_MASK) {
-            new_config.soloist_api_key = config.soloist_api_key.clone();
+        let patch = match patch.as_object() {
+            Some(patch) => patch,
+            None => {
+                return Err(ApiError::Invalid(String::from(
+                    "le corps de la requête doit être un objet JSON",
+                )))
+            }
+        };
+
+        let mut merged = serde_json::to_value(config.clone())
+            .expect("la configuration est toujours sérialisable en JSON");
+        let merged = merged
+            .as_object_mut()
+            .expect("la configuration sérialise en objet JSON");
+
+        for (key, value) in patch {
+            match key.as_str() {
+                // La clé masquée signifie « inchangée » (elle n'est jamais
+                // renvoyée en clair) : on ignore le champ.
+                "soloist_api_key" if value.as_str() == Some(SOLOIST_API_KEY_MASK) => {}
+                // Champs pilotés par le serveur (routes dédiées) : ignorés.
+                "dab_favorites" | "dab_last_scan" | "dab_channel" => {}
+                _ => {
+                    merged.insert(key.clone(), value.clone());
+                }
+            }
         }
-        // Les champs pilotés par le serveur ne peuvent pas être écrasés par
-        // une copie périmée du front : favoris et dernier scan DAB+ (routes
-        // dédiées), canal DAB+ (modifié par la lecture d'un favori).
-        let favorites = config.dab_favorites.clone();
-        let last_scan = config.dab_last_scan.clone();
-        let dab_channel = config.dab_channel.clone();
+
+        let new_config: Config = serde_json::from_value(serde_json::Value::Object(merged.clone()))
+            .map_err(|err| ApiError::Invalid(err.to_string()))?;
+        new_config.validate().map_err(ApiError::Invalid)?;
+
         *config = new_config;
-        config.dab_favorites = favorites;
-        config.dab_last_scan = last_scan;
-        config.dab_channel = dab_channel;
         if let Err(err) = config.save(&state.config_path) {
             return Err(ApiError::Persist(err.to_string()));
         }
@@ -102,7 +127,7 @@ async fn put_config(
 
     let _ = state.events.send(ws::Event::ConfigChanged);
     let _ = state.events.send(ws::Event::VolumeChanged);
-    Ok(Json(applied))
+    Ok(Json(masked_config(applied)))
 }
 
 async fn list_sources(State(state): State<AppState>) -> Json<Vec<sources::SourceStatus>> {
@@ -235,6 +260,51 @@ pub mod tests {
             ..Config::default()
         };
         let response = app.oneshot_put_json("/api/config", &config).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn put_config_patch_only_changes_requested_fields() {
+        let state = test_state();
+        // Réglage préexistant (simule une valeur sauvegardée auparavant).
+        {
+            let mut config = state.config.write().await;
+            config.soloist_device_name = String::from("Salon");
+            config.volume = 70;
+            config.soloist_api_key = Some(String::from("cle-reelle"));
+        }
+        // Patch minimal : seul le volume change.
+        let response = router(state.clone())
+            .oneshot_put_json("/api/config", &serde_json::json!({ "volume": 42 }))
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        // Les autres champs sont conservés, pas réinitialisés.
+        let config = state.config.read().await;
+        assert_eq!(config.soloist_device_name, "Salon");
+        assert_eq!(config.volume, 42);
+        assert_eq!(config.soloist_api_key.as_deref(), Some("cle-reelle"));
+        drop(config);
+
+        // La réponse ne renvoie jamais la clé en clair.
+        let response = router(state.clone())
+            .oneshot_put_json("/api/config", &serde_json::json!({ "volume": 10 }))
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("corps de réponse");
+        let config: serde_json::Value = serde_json::from_slice(&body).expect("JSON valide");
+        assert_eq!(config["soloist_api_key"], SOLOIST_API_KEY_MASK);
+        let _ = std::fs::remove_file(&state.config_path);
+    }
+
+    #[tokio::test]
+    async fn put_config_rejects_non_object_patch() {
+        let state = test_state();
+        let response = router(state)
+            .oneshot_put_json("/api/config", &serde_json::json!([1, 2]))
+            .await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 

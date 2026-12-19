@@ -66,11 +66,16 @@ export function fetchConfig(): Promise<AppConfig> {
   return requestJson<AppConfig>('/api/config')
 }
 
-export function updateConfig(config: AppConfig): Promise<AppConfig> {
+/**
+ * Modification partielle de la configuration : n'envoie QUE les champs à
+ * changer — le serveur fusionne avec l'état courant. Ne jamais envoyer une
+ * copie complète : elle écraserait les valeurs modifiées entre-temps.
+ */
+export function updateConfig(patch: Partial<AppConfig>): Promise<AppConfig> {
   return requestJson<AppConfig>('/api/config', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(config),
+    body: JSON.stringify(patch),
   })
 }
 

@@ -15,14 +15,22 @@ let tickTimer: ReturnType<typeof setInterval> | null = null
 const now = ref(Date.now())
 
 // Copie locale de la configuration pour le formulaire de réglages.
+// Toujours recharger la configuration du serveur avant d'ouvrir le
+// formulaire : il doit montrer les valeurs réellement enregistrées.
 async function openSettings() {
-  if (!sources.config) await sources.load()
+  await sources.load()
   settings.value = sources.config ? { ...sources.config } : null
   settingsOpen.value = true
 }
 
-function saveSettings() {
-  if (settings.value) void spotify.saveSettings(settings.value)
+// Après enregistrement, rafraîchit la configuration partagée depuis le
+// serveur (clé d'API masquée, valeurs fusionnées) et met à jour le
+// formulaire : une sauvegarde suivante repart de valeurs à jour.
+async function saveSettings() {
+  if (!settings.value) return
+  await spotify.saveSettings(settings.value)
+  await sources.load()
+  settings.value = sources.config ? { ...sources.config } : null
   settingsOpen.value = false
 }
 

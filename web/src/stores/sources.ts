@@ -40,21 +40,19 @@ export const useSourcesStore = defineStore('sources', () => {
   }
 
   async function setActiveSource(kind: SourceKind) {
-    const current = config.value
-    if (!current || current.active_source === kind) return
-    await saveConfig({ ...current, active_source: kind })
+    if (config.value?.active_source === kind) return
+    await saveConfig({ active_source: kind })
   }
 
   async function setVolume(value: number) {
-    const current = config.value
-    if (!current || current.volume === value) return
-    await saveConfig({ ...current, volume: value })
+    if (config.value?.volume === value) return
+    await saveConfig({ volume: value })
   }
 
-  async function saveConfig(newConfig: AppConfig) {
+  async function saveConfig(patch: Partial<AppConfig>) {
     error.value = null
     try {
-      config.value = await updateConfig(newConfig)
+      config.value = await updateConfig(patch)
     } catch (err) {
       error.value = err instanceof Error ? err.message : String(err)
     }
