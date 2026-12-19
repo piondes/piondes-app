@@ -26,6 +26,8 @@ pub struct Config {
     pub snapserver_port: u16,
     /// Chemin du binaire snapclient (multiroom, mode « client »).
     pub snapclient_path: String,
+    /// Lecteur snapclient (pipewire recommandé, alsa par défaut snapclient).
+    pub snapclient_player: String,
     /// Latence du périphérique de sortie snapclient (0 = défaut serveur).
     pub snapclient_latency: u16,
     /// Port de la source TCP du snapserver (mode partage, défaut 4953).
@@ -83,6 +85,7 @@ impl Default for Config {
             snapserver_host: None,
             snapserver_port: 1704,
             snapclient_path: String::from("snapclient"),
+            snapclient_player: String::from("pipewire"),
             snapclient_latency: 0,
             snapserver_share_port: 4953,
             multiroom_sharing: false,

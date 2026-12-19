@@ -185,7 +185,7 @@ impl MultiroomManager {
         // Un POST redémarre avec les réglages courants.
         self.stop().await;
 
-        let (host, port, latency, path) = {
+        let (host, port, latency, path, player) = {
             let config = self.config.read().await;
             let host = config
                 .snapserver_host
@@ -198,7 +198,24 @@ impl MultiroomManager {
                 config.snapserver_port,
                 config.snapclient_latency,
                 config.snapclient_path.clone(),
+                config.snapclient_player.trim().to_string(),
             )
+        };
+        // Cible matérielle : le multiroom doit toujours sortir sur le DAC.
+        // Jamais sur le sink virtuel du mode partage (l'audio multiroom y
+        // serait re-capturé et rebouclerait vers le snapserver), et jamais
+        // en « follow default » qui suivrait le sink virtuel.
+        let target = {
+            let state = self.state.lock().await;
+            state.share_prev_sink.clone()
+        };
+        let target = match target {
+            Some(target) => Some(target),
+            None => match pactl(&["get-default-sink"]).await {
+                // Partage actif : le défaut EST le sink virtuel.
+                Ok(current) if current != SINK_NAME => Some(current),
+                _ => None,
+            },
         };
 
         let mut command = Command::new(&path);
@@ -206,8 +223,14 @@ impl MultiroomManager {
         // Logs forcés sur stderr : sans TTY, snapclient ne loggue rien et
         // l'état de connexion serait invisible.
         command.arg("--logsink").arg("stderr");
+        if !player.is_empty() {
+            command.arg("--player").arg(&player);
+        }
         if latency > 0 {
             command.arg("--latency").arg(latency.to_string());
+        }
+        if let Some(target) = &target {
+            command.env("PIPEWIRE_PROPS", format!("target.object={target}"));
         }
         command.stdout(Stdio::null()).stderr(Stdio::piped());
         let child = command.spawn().map_err(|err| match err.kind() {
@@ -353,6 +376,20 @@ impl MultiroomManager {
             manager.share_pump(stdout, &pump_host, port).await;
         });
         *self.pump.lock().await = Some(handle);
+
+        // Le snapclient suit le sink par défaut : s'il tourne, on le
+        // redémarre pour le re-cibler sur le DAC (sinon l'audio multiroom
+        // tomberait dans le sink virtuel et rebouclerait vers le snapserver).
+        let client_running = {
+            let mut state = self.state.lock().await;
+            self.child_alive(&mut state).await
+        };
+        if client_running {
+            tracing::info!("snapclient redémarré : sortie ciblée sur le DAC");
+            if let Err(err) = self.start().await {
+                tracing::warn!(error = %err, "redémarrage du snapclient impossible");
+            }
+        }
 
         tracing::info!(host = %host, port, "mode partage : sources locales poussées au snapserver");
         let _ = self.events.send(Event::SourceChanged);
