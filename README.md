@@ -84,4 +84,3 @@ cd web && npm run dev           # serveur de dev avec proxy vers le backend
 ```
 
 Les conventions de développement détaillées (style, exclusivité des sources, gestion des processus enfants, pièges connus) sont dans [`CLAUDE.md`](CLAUDE.md).
-# piondes.github.io
