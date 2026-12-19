@@ -68,7 +68,7 @@ export function updateConfig(config: AppConfig): Promise<AppConfig> {
 // --- Source DAB+ (welle-cli) ---
 
 export interface DabCurrent {
-  sid: number
+  sid: string
   label: string
   dls: string | null
 }
@@ -84,7 +84,7 @@ export interface DabStatus {
 }
 
 export interface DabService {
-  sid: number
+  sid: string
   label: string
   short_label: string | null
   pty: string | null
@@ -107,7 +107,7 @@ export function fetchDabServices(): Promise<DabService[]> {
   return requestJson<DabService[]>('/api/dab/services')
 }
 
-export function playDabService(sid: number): Promise<DabStatus> {
+export function playDabService(sid: string): Promise<DabStatus> {
   return postJson<DabStatus>('/api/dab/play', { sid })
 }
 

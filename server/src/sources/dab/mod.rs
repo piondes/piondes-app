@@ -50,7 +50,7 @@ pub struct DabStatus {
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct DabCurrent {
-    pub sid: u32,
+    pub sid: String,
     pub label: String,
     /// Texte dynamique (DLS) en cours.
     pub dls: Option<String>,
@@ -62,10 +62,12 @@ pub enum DabError {
     WelleMissing(String),
     #[error("impossible de lancer welle-cli : {0}")]
     WelleSpawn(String),
+    #[error("un welle-cli répond déjà sur le port {0} : arrêtez l'instance existante (ou changez welle_http_port) avant de démarrer la réception")]
+    WelleAlreadyRunning(u16),
     #[error("le serveur welle-cli ne répond pas sur le port configuré : {0}")]
     WelleTimeout(String),
-    #[error("service DAB+ inconnu (sid {0})")]
-    UnknownService(u32),
+    #[error("service DAB+ inconnu : {0}")]
+    UnknownService(String),
     #[error("erreur de communication avec welle-cli : {0}")]
     WelleHttp(String),
     #[error("impossible de lancer le lecteur audio : {0}")]
@@ -145,7 +147,10 @@ impl DabManager {
                 Ok(mux) => {
                     status.synced = mux.demodulator.synced;
                     status.snr = mux.demodulator.snr;
-                    status.ensemble = mux.ensemble.and_then(|e| e.label);
+                    status.ensemble = mux
+                        .ensemble
+                        .and_then(|e| e.label)
+                        .and_then(|label| label.label);
                     // Rafraîchit le DLS du programme en cours.
                     if let Some(current) = status.current.as_mut() {
                         current.dls = mux
@@ -205,6 +210,11 @@ impl DabManager {
             if running && self.config.read().await.dab_channel == channel {
                 // Déjà lancé sur ce canal.
                 return Ok(self.status().await);
+            }
+            // Un autre welle-cli (non géré par nous) répond sur le port ?
+            // Deux processus ne peuvent pas partager le dongle.
+            if !running && self.fetch_mux().await.is_ok() {
+                return Err(DabError::WelleAlreadyRunning(welle_port));
             }
             // Sinon, on remplace le processus (canal différent ou processus mort).
             if let Some(child) = welle.take() {
@@ -267,7 +277,7 @@ impl DabManager {
 
     /// Lance la lecture d'un service : un lecteur externe consomme le flux
     /// MP3 de welle-cli et sort vers PipeWire.
-    pub async fn play(&self, sid: u32) -> Result<DabStatus, DabError> {
+    pub async fn play(&self, sid: &str) -> Result<DabStatus, DabError> {
         let (player_path, welle_port) = {
             let config = self.config.read().await;
             (config.dab_player_path.clone(), config.welle_http_port)
@@ -277,7 +287,7 @@ impl DabManager {
         let service = services
             .iter()
             .find(|s| s.sid == sid)
-            .ok_or(DabError::UnknownService(sid))?;
+            .ok_or_else(|| DabError::UnknownService(sid.to_string()))?;
 
         {
             let mut player = self.player.lock().await;
@@ -304,7 +314,7 @@ impl DabManager {
         }
 
         *self.current.lock().await = Some(DabCurrent {
-            sid,
+            sid: sid.to_string(),
             label: service.label.clone(),
             dls: service.dls.clone(),
         });
@@ -380,7 +390,7 @@ mod tests {
     fn manager() -> DabManager {
         let (events, _rx) = broadcast::channel(16);
         DabManager::new(
-            Arc::new(RwLock::new(Config::default())),
+            Arc::new(RwLock::new(crate::api::tests::test_config())),
             std::env::temp_dir().join("piondes-dab-test.toml"),
             events,
         )
@@ -419,8 +429,8 @@ mod tests {
     fn source_status_reports_dab_kind() {
         // Test synchrone du libellé de la variante d'erreur.
         assert_eq!(
-            DabError::UnknownService(42).to_string(),
-            "service DAB+ inconnu (sid 42)"
+            DabError::UnknownService(String::from("0x2a")).to_string(),
+            "service DAB+ inconnu : 0x2a"
         );
     }
 }

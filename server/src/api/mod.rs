@@ -75,6 +75,8 @@ pub enum ApiError {
     Persist(#[from] crate::config::ConfigError),
     #[error("{0}")]
     Unavailable(String),
+    #[error("{0}")]
+    Conflict(String),
 }
 
 impl IntoResponse for ApiError {
@@ -83,6 +85,7 @@ impl IntoResponse for ApiError {
             ApiError::Invalid(_) => StatusCode::BAD_REQUEST,
             ApiError::Persist(_) => StatusCode::INTERNAL_SERVER_ERROR,
             ApiError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+            ApiError::Conflict(_) => StatusCode::CONFLICT,
         };
         (status, self.to_string()).into_response()
     }
@@ -127,11 +130,22 @@ fn asset_response(asset: rust_embed::EmbeddedFile, path: &str) -> Response {
 pub mod tests {
     use super::*;
 
+    /// Configuration isolée de l'environnement : ni welle-cli dans le PATH
+    /// (impossible à lancer), ni serveur sur le port (connexion refusée).
+    /// Ainsi les tests ne dépendent pas d'un welle-cli réellement installé.
+    pub fn test_config() -> Config {
+        Config {
+            welle_cli_path: String::from("/nonexistent/piondes-test-welle-cli"),
+            welle_http_port: 1,
+            ..Config::default()
+        }
+    }
+
     pub fn test_state() -> AppState {
         let (events, _rx) = broadcast::channel(16);
         let config_path =
             std::env::temp_dir().join(format!("piondes-api-test-{}.toml", std::process::id()));
-        let config = Arc::new(RwLock::new(Config::default()));
+        let config = Arc::new(RwLock::new(test_config()));
         let dab = Arc::new(DabManager::new(
             config.clone(),
             config_path.clone(),

@@ -45,14 +45,14 @@ async fn dab_services(
 
 #[derive(Deserialize)]
 pub struct DabPlayRequest {
-    pub sid: u32,
+    pub sid: String,
 }
 
 async fn dab_play(
     State(state): State<AppState>,
     Json(request): Json<DabPlayRequest>,
 ) -> Result<Json<DabStatus>, ApiError> {
-    Ok(Json(state.dab.play(request.sid).await?))
+    Ok(Json(state.dab.play(&request.sid).await?))
 }
 
 async fn dab_stop_playback(State(state): State<AppState>) -> Json<DabStatus> {
@@ -63,6 +63,7 @@ impl From<DabError> for ApiError {
     fn from(err: DabError) -> Self {
         match &err {
             DabError::UnknownService(_) => ApiError::Invalid(err.to_string()),
+            DabError::WelleAlreadyRunning(_) => ApiError::Conflict(err.to_string()),
             _ => ApiError::Unavailable(err.to_string()),
         }
     }

@@ -67,7 +67,7 @@ export const useDabStore = defineStore('dab', () => {
     }
   }
 
-  async function play(sid: number) {
+  async function play(sid: string) {
     if (currentSid.value === sid) return
     loading.value = true
     error.value = null

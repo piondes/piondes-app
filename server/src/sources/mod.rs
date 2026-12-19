@@ -83,7 +83,7 @@ mod tests {
         ];
         let (events, _rx) = tokio::sync::broadcast::channel(16);
         let manager = DabManager::new(
-            std::sync::Arc::new(tokio::sync::RwLock::new(crate::config::Config::default())),
+            std::sync::Arc::new(tokio::sync::RwLock::new(crate::api::tests::test_config())),
             std::env::temp_dir().join("piondes-sources-test.toml"),
             events,
         );

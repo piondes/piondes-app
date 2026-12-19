@@ -20,19 +20,20 @@ pub(crate) struct MuxJson {
 #[derive(Debug, Deserialize)]
 pub(crate) struct EnsembleJson {
     #[serde(default)]
-    pub(crate) label: Option<String>,
+    pub(crate) label: Option<LabelJson>,
 }
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct ServiceJson {
-    pub(crate) sid: u32,
+    /// Identifiant du service, chaîne hexadécimale (ex. « 0x1001 »).
+    pub(crate) sid: String,
     #[serde(default)]
     pub(crate) label: Option<LabelJson>,
     #[serde(default)]
     pub(crate) ptystring: Option<String>,
     #[serde(default)]
     pub(crate) dls: Option<DlsJson>,
-    /// URL du flux MP3 (ex. `/mp3/4097`) ; absente pour les services de données.
+    /// URL du flux MP3 ; absente pour les services de données.
     #[serde(default)]
     pub(crate) url_mp3: Option<String>,
 }
@@ -62,7 +63,8 @@ pub(crate) struct DemodulatorJson {
 /// Service DAB exposé à l'UI (audio uniquement).
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct DabService {
-    pub sid: u32,
+    /// Identifiant hexadécimal du service (ex. « 0x1001 »).
+    pub sid: String,
     pub label: String,
     pub short_label: Option<String>,
     pub pty: Option<String>,
@@ -77,7 +79,7 @@ pub(crate) fn to_services(mux: &MuxJson) -> Vec<DabService> {
         .iter()
         .filter(|s| s.url_mp3.is_some())
         .map(|s| DabService {
-            sid: s.sid,
+            sid: s.sid.clone(),
             label: s
                 .label
                 .as_ref()
@@ -95,17 +97,17 @@ mod tests {
     use super::*;
 
     const SAMPLE: &str = r#"{
-        "receiver": {"hardware": {"name": "rtl-sdr", "gain": 29.0}, "software": {"name": "welle-cli", "version": "1.0"}},
-        "ensemble": {"label": "MF II", "id": 4096, "ecc": 225},
+        "receiver": {"hardware": {"name": "rtl-sdr", "gain": 29.0}, "software": {"name": "welle-cli", "version": "1.0", "fftwindowplacement": "", "coarsecorrectorenabled": true, "freqsyncmethod": "", "lastchannelchange": 0}},
+        "ensemble": {"label": {"label": "MF II", "shortlabel": "MFII", "fig2label": "", "fig2rfu": 0, "fig2charset": "EBU Latin (not allowed in FIG 2)"}, "id": "0x1001", "ecc": "0xe1"},
         "services": [
             {
-                "sid": 4097,
+                "sid": "0x1002",
                 "programType": 2,
                 "ptystring": "Pop Music",
                 "language": 11,
                 "languagestring": "French",
                 "label": {"label": "FIP", "shortlabel": "FIP", "fig2label": "", "fig2rfu": 0, "fig2charset": "UTF-8"},
-                "components": [{"componentnr": 0, "primary": true, "caflag": false, "transportmode": "audio", "label": {}, "subchannel": {"subchid": 5, "bitrate": 112, "cu": 92, "sad": 688, "protection": "1,2", "language": 0, "languagestring": "Unknown"}, "scid": null, "ascty": 63, "dscty": null}],
+                "components": [{"componentnr": 0, "primary": true, "caflag": false, "transportmode": "audio", "label": {"label": "FIP", "shortlabel": "FIP", "fig2label": "", "fig2rfu": 0, "fig2charset": "UTF-8"}, "subchannel": {"subchid": 5, "bitrate": 112, "cu": 92, "sad": 688, "protection": "1,2", "language": 0, "languagestring": "Unknown"}, "scid": null, "ascty": "DAB+", "dscty": null}],
                 "channels": "12A",
                 "samplerate": "48000",
                 "mode": "aaic",
@@ -113,11 +115,11 @@ mod tests {
                 "dls": {"label": "FIP - tout irradie", "time": 1000, "lastchange": 1000},
                 "errorcounters": {"frameerrors": 0, "rserrors": 0, "aacerrors": 0, "time": 0},
                 "xpaderror": {"haserror": false},
-                "url_mp3": "/mp3/4097",
+                "url_mp3": "http://127.0.0.1:7979/mp3/0x1002",
                 "audiolevel": {"time": 1000, "left": -18.5, "right": -18.7}
             },
             {
-                "sid": 4100,
+                "sid": "0x1005",
                 "programType": 0,
                 "ptystring": "None",
                 "label": {"label": "TMC", "shortlabel": "TMC", "fig2label": "", "fig2rfu": 0, "fig2charset": "UTF-8"},
@@ -142,13 +144,13 @@ mod tests {
         assert!(mux.demodulator.synced);
         assert_eq!(mux.demodulator.snr, Some(21.5));
         assert_eq!(
-            mux.ensemble.as_ref().unwrap().label.as_deref(),
-            Some("MF II")
+            mux.ensemble.as_ref().unwrap().label.as_ref().unwrap().label,
+            Some(String::from("MF II"))
         );
 
         let services = to_services(&mux);
         assert_eq!(services.len(), 1, "le service de données doit être filtré");
-        assert_eq!(services[0].sid, 4097);
+        assert_eq!(services[0].sid, "0x1002");
         assert_eq!(services[0].label, "FIP");
         assert_eq!(services[0].dls.as_deref(), Some("FIP - tout irradie"));
         assert_eq!(services[0].pty.as_deref(), Some("Pop Music"));
