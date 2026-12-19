@@ -47,6 +47,14 @@ onUnmounted(() => {
           <h1 class="text-lg font-semibold tracking-wide">PiOndes</h1>
         </div>
         <div class="flex items-center gap-3">
+          <RouterLink
+            v-if="route.path !== '/settings'"
+            to="/settings"
+            class="text-sm text-slate-400 transition hover:text-slate-100"
+            aria-label="Réglages des outils"
+          >
+            Réglages
+          </RouterLink>
           <div
             v-if="store.config"
             class="flex w-44 items-center gap-2"

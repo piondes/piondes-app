@@ -205,7 +205,17 @@ impl DabManager {
 
     /// Statut condensé pour la liste générale des sources.
     /// Le canal DAB+ n'y apparaît pas : c'est un détail d'implémentation.
+    /// « Disponible » signifie : welle-cli installé — la source est
+    /// utilisable même arrêtée ; le détail porte l'état de la réception.
     pub async fn source_status(&self) -> SourceStatus {
+        let welle_path = self.config.read().await.welle_cli_path.clone();
+        if !crate::sources::binary_available(&welle_path) {
+            return SourceStatus {
+                kind: SourceKind::Dab,
+                available: false,
+                detail: Some(format!("welle-cli introuvable : {welle_path}")),
+            };
+        }
         let status = self.status().await;
         let detail = if status.scanning {
             String::from("recherche de stations…")
@@ -223,7 +233,7 @@ impl DabManager {
         };
         SourceStatus {
             kind: SourceKind::Dab,
-            available: !status.scanning && status.running && status.synced,
+            available: true,
             detail: Some(detail),
         }
     }

@@ -34,6 +34,11 @@ const router = createRouter({
       name: 'multiroom',
       component: () => import('../views/MultiroomView.vue'),
     },
+    {
+      path: '/settings',
+      name: 'settings',
+      component: () => import('../views/SettingsView.vue'),
+    },
   ],
 })
 

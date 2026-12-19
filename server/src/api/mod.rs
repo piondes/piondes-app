@@ -40,6 +40,7 @@ pub struct AppState {
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/api/health", get(health))
+        .route("/api/tools", get(get_tools))
         .route("/api/config", get(get_config).put(put_config))
         .route("/api/sources", get(list_sources))
         .route("/api/ws", get(ws::handler))
@@ -54,6 +55,62 @@ pub fn router(state: AppState) -> Router {
 
 async fn health() -> Json<serde_json::Value> {
     Json(json!({ "status": "ok" }))
+}
+
+/// Outil externe piloté par piondes, tel qu'affiché par les réglages.
+#[derive(Debug, serde::Serialize)]
+pub struct ToolStatus {
+    /// Identifiant stable (clé de configuration associée).
+    pub id: &'static str,
+    /// Nom affiché dans l'UI.
+    pub name: &'static str,
+    /// Chemin configuré.
+    pub path: String,
+    /// Binaire trouvé et exécutable.
+    pub available: bool,
+}
+
+/// Disponibilité des outils externes : guide le réglage des chemins et
+/// l'installation (un outil introuvable grise sa source dans l'UI).
+async fn get_tools(State(state): State<AppState>) -> Json<Vec<ToolStatus>> {
+    let config = state.config.read().await;
+    let tools = [
+        (
+            "welle_cli",
+            "welle-cli (radio DAB+)",
+            config.welle_cli_path.clone(),
+        ),
+        ("soloist", "soloist (Spotify)", config.soloist_path.clone()),
+        (
+            "snapclient",
+            "snapclient (multiroom, client)",
+            config.snapclient_path.clone(),
+        ),
+        (
+            "snapserver",
+            "snapserver (multiroom, serveur local)",
+            config.snapserver_path.clone(),
+        ),
+        (
+            "mpv",
+            "mpv (lecteur, radios internet et DAB+)",
+            config.media_player_path.clone(),
+        ),
+    ];
+    Json(
+        tools
+            .into_iter()
+            .map(|(id, name, path)| {
+                let available = crate::sources::binary_available(&path);
+                ToolStatus {
+                    id,
+                    name,
+                    path,
+                    available,
+                }
+            })
+            .collect(),
+    )
 }
 
 /// Valeur renvoyée par l'API à la place de la clé d'API Soloist.
@@ -300,6 +357,27 @@ pub mod tests {
         let app = router(test_state());
         let response = app.oneshot_get("/api/health").await;
         assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn tools_report_all_five_with_availability() {
+        let app = router(test_state());
+        let response = app.oneshot_get("/api/tools").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("corps de réponse");
+        let tools: serde_json::Value = serde_json::from_slice(&body).expect("JSON valide");
+        let tools = tools.as_array().expect("liste d'outils");
+        assert_eq!(tools.len(), 5);
+        // Le welle-cli de la configuration de test n'existe pas :
+        // l'outil est correctement signalé introuvable.
+        let welle = tools
+            .iter()
+            .find(|tool| tool["id"] == "welle_cli")
+            .expect("welle-cli dans la liste");
+        assert_eq!(welle["available"], false);
+        assert!(welle["path"].as_str().unwrap().contains("nonexistent"));
     }
 
     #[tokio::test]

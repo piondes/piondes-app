@@ -17,6 +17,37 @@ use radio::RadioManager;
 use snapcast::MultiroomManager;
 use spotify::SpotifyManager;
 
+/// Le binaire existe-t-il et est-il exécutable ?
+///
+/// Chemin avec séparateur (absolu ou relatif) : vérification directe.
+/// Nom nu (ex. « welle-cli ») : recherche dans les répertoires du PATH.
+/// Sert à marquer une source « disponible » dès que son outil est
+/// installé, même arrêtée, et à guider le réglage des chemins.
+pub fn binary_available(program: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+
+    let program = program.trim();
+    let executable = |path: &std::path::Path| {
+        path.is_file()
+            && std::fs::metadata(path)
+                .map(|meta| meta.permissions().mode() & 0o111 != 0)
+                .unwrap_or(false)
+    };
+    if program.is_empty() {
+        return false;
+    }
+    if program.contains('/') {
+        return executable(std::path::Path::new(program));
+    }
+    std::env::var("PATH")
+        .map(|paths| {
+            paths
+                .split(':')
+                .any(|dir| executable(&std::path::Path::new(dir).join(program)))
+        })
+        .unwrap_or(false)
+}
+
 /// Source « logique » active dans l'UI. Une seule à la fois.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

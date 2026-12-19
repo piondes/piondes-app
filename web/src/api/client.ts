@@ -17,7 +17,12 @@ export interface AppConfig {
   volume: number
   dab_channel: string
   snapserver_host: string | null
-  multiroom_sharing: boolean
+  snapserver_port: number
+  snapclient_path: string
+  snapclient_player: string
+  snapclient_latency: number
+  snapserver_share_port: number
+  snapserver_path: string
   soloist_ws_port: number
   soloist_path: string
   soloist_device_name: string
@@ -29,6 +34,20 @@ export interface AppConfig {
   soloist_audio_device: string | null
   soloist_initial_volume: number
   bluetooth_name: string
+  welle_cli_path: string
+  media_player_path: string
+}
+
+/** Outil externe piloté par piondes (disponibilité affichée dans l'UI). */
+export interface ToolStatus {
+  id: string
+  name: string
+  path: string
+  available: boolean
+}
+
+export function fetchTools(): Promise<ToolStatus[]> {
+  return requestJson<ToolStatus[]>('/api/tools')
 }
 
 /** Libellés affichés dans l'UI (interface en français). */

@@ -183,8 +183,29 @@ impl MultiroomManager {
     }
 
     /// Statut condensé pour la liste générale des sources.
+    /// « Disponible » signifie : au moins un binaire snapcast installé
+    /// (client ou serveur) — le mode correspondant est utilisable même
+    /// arrêté ; le détail porte l'état de connexion.
     pub async fn source_status(&self) -> SourceStatus {
         let status = self.status().await;
+        let (client_path, server_path) = {
+            let config = self.config.read().await;
+            (
+                config.snapclient_path.clone(),
+                config.snapserver_path.clone(),
+            )
+        };
+        let client_ok = crate::sources::binary_available(&client_path);
+        let server_ok = crate::sources::binary_available(&server_path);
+        if !client_ok && !server_ok {
+            return SourceStatus {
+                kind: SourceKind::Multiroom,
+                available: false,
+                detail: Some(format!(
+                    "snapclient et snapserver introuvables ({client_path}, {server_path})"
+                )),
+            };
+        }
         let detail = if !status.running {
             match &status.host {
                 Some(host) => format!("non démarré (snapserver {host})"),
@@ -200,7 +221,7 @@ impl MultiroomManager {
         };
         SourceStatus {
             kind: SourceKind::Multiroom,
-            available: status.running && status.connected,
+            available: true,
             detail: Some(detail),
         }
     }
