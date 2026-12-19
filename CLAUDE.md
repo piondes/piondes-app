@@ -60,6 +60,8 @@ Client : application web **Vue 3 + TypeScript + Tailwind CSS** (Vite).
 
 Une seule source « logique » active à la fois dans l'UI (DAB+, Spotify ou Bluetooth), même si techniquement PipeWire autorise le mixage. L'état des sources doit refléter ce qui est réellement joué, obtenu en interrogeant les processus et API sous-jacents, jamais seulement l'état interne de l'application.
 
+**UX DAB+** : le canal DAB+ est un détail d'implémentation, jamais exposé dans l'UI. L'utilisateur choisit une station (favoris + résultats du dernier scan, une seule liste) ; l'accord du canal et sa commutation lors d'un changement de station sont transparents, gérés par le backend (`POST /api/dab/play` avec le canal cible).
+
 ## Stack technique
 
 ### Backend (Rust)

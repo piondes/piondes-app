@@ -204,23 +204,27 @@ impl DabManager {
     }
 
     /// Statut condensé pour la liste générale des sources.
+    /// Le canal DAB+ n'y apparaît pas : c'est un détail d'implémentation.
     pub async fn source_status(&self) -> SourceStatus {
         let status = self.status().await;
+        let detail = if status.scanning {
+            String::from("recherche de stations…")
+        } else if let Some(current) = &status.current {
+            format!("en lecture : {}", current.label)
+        } else if status.running && status.synced {
+            match status.snr {
+                Some(snr) => format!("SNR {snr:.0} dB"),
+                None => String::from("réception synchronisée"),
+            }
+        } else if status.running {
+            String::from("réception non synchronisée")
+        } else {
+            String::from("réception DAB+ arrêtée")
+        };
         SourceStatus {
             kind: SourceKind::Dab,
-            available: status.running && status.synced,
-            detail: Some(if status.running {
-                if status.synced {
-                    match status.snr {
-                        Some(snr) => format!("canal {} · SNR {snr:.0} dB", status.channel),
-                        None => format!("canal {}", status.channel),
-                    }
-                } else {
-                    String::from("réception non synchronisée")
-                }
-            } else {
-                String::from("réception DAB+ arrêtée")
-            }),
+            available: !status.scanning && status.running && status.synced,
+            detail: Some(detail),
         }
     }
 
