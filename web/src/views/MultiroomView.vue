@@ -150,8 +150,8 @@ function leave() {
       </button>
     </form>
     <p class="mt-2 text-xs text-slate-500">
-      Le Pi rejoint le snapserver automatiquement au démarrage du serveur quand une adresse est
-      configurée. Latence 0 = défaut du serveur ; augmentez-la si le son sature sur le réseau Wi-Fi.
+      Rien ne démarre tout seul : le client snapcast et le partage se lancent uniquement depuis
+      cette page. Latence 0 = défaut du serveur ; augmentez-la si le son sature sur le réseau Wi-Fi.
     </p>
   </section>
 
@@ -186,7 +186,6 @@ function leave() {
     <p class="mt-2 text-xs text-slate-500">
       Prérequis côté snapserver : une source TCP en mode serveur, p.ex.
       <code class="rounded bg-slate-800 px-1">tcp://0.0.0.0:{{ mr.status?.sharing.port ?? 4953 }}?name=PiOndes&amp;mode=server&amp;sampleformat=48000:16:2&amp;codec=pcm</code>.
-      Le réglage est persisté : le partage se réactive au démarrage du serveur.
     </p>
   </section>
 </template>

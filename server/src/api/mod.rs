@@ -282,7 +282,7 @@ pub mod tests {
             events.clone(),
         ));
         let bluetooth = BluetoothManager::new(config.clone(), config_path.clone(), events.clone());
-        let multiroom = MultiroomManager::new(config.clone(), config_path.clone(), events.clone());
+        let multiroom = MultiroomManager::new(config.clone(), events.clone());
         AppState {
             config_path,
             config,

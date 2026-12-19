@@ -70,11 +70,7 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         config_path.clone(),
         event_tx.clone(),
     );
-    let multiroom = sources::snapcast::MultiroomManager::new(
-        config.clone(),
-        config_path.clone(),
-        event_tx.clone(),
-    );
+    let multiroom = sources::snapcast::MultiroomManager::new(config.clone(), event_tx.clone());
     // Les stations trouvées par le dernier scan sont conservées entre deux
     // démarrages du serveur.
     dab.restore_last_scan().await;
@@ -165,51 +161,6 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         });
     } else {
         tracing::info!(path = %soloist_path, "Soloist absent : pas de démarrage automatique");
-    }
-
-    // Multiroom : si un snapserver est configuré, le Pi le rejoint
-    // automatiquement (même principe que Soloist).
-    {
-        let host = state.config.read().await.snapserver_host.clone();
-        let configured = host
-            .as_deref()
-            .map(str::trim)
-            .is_some_and(|host| !host.is_empty());
-        if configured {
-            let multiroom = state.multiroom.clone();
-            tokio::spawn(async move {
-                if let Err(err) = multiroom.start().await {
-                    tracing::warn!(error = %err, "rejoindre le multiroom a échoué");
-                }
-            });
-        } else {
-            tracing::info!("multiroom : aucun snapserver configuré");
-        }
-    }
-
-    // Mode « partage » : si configuré (et un snapserver présent), les
-    // sources locales sont routées vers le sink virtuel et poussées au
-    // snapserver dès le boot.
-    {
-        let (sharing, host) = {
-            let config = state.config.read().await;
-            (
-                config.multiroom_sharing,
-                config
-                    .snapserver_host
-                    .as_deref()
-                    .map(str::trim)
-                    .is_some_and(|h| !h.is_empty()),
-            )
-        };
-        if sharing && host {
-            let multiroom = state.multiroom.clone();
-            tokio::spawn(async move {
-                if let Err(err) = multiroom.set_sharing(true).await {
-                    tracing::warn!(error = %err, "mode partage non activé au démarrage");
-                }
-            });
-        }
     }
 
     let server = axum::serve(listener, app).with_graceful_shutdown(shutdown_signal());

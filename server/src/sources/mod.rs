@@ -118,7 +118,6 @@ mod tests {
         );
         let multiroom = MultiroomManager::new(
             std::sync::Arc::new(tokio::sync::RwLock::new(crate::config::Config::default())),
-            std::env::temp_dir().join("piondes-multiroom-sources-test.toml"),
             events.clone(),
         );
         let statuses = all_statuses(&dab, &spotify, &bluetooth, &multiroom, &radio).await;

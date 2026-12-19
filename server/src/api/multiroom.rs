@@ -54,7 +54,6 @@ impl From<MultiroomError> for ApiError {
     fn from(err: MultiroomError) -> Self {
         match &err {
             MultiroomError::NoHost => ApiError::Invalid(err.to_string()),
-            MultiroomError::Persist(_) => ApiError::Persist(err.to_string()),
             _ => ApiError::Unavailable(err.to_string()),
         }
     }

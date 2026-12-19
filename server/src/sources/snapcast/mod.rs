@@ -35,8 +35,6 @@ pub enum MultiroomError {
     Spawn(String),
     #[error("PipeWire/pactl indisponible : {0}")]
     Pactl(String),
-    #[error("impossible de sauvegarder la configuration : {0}")]
-    Persist(String),
 }
 
 /// Nom du sink virtuel qui reçoit les sources locales en mode partage.
@@ -91,7 +89,6 @@ struct MultiroomState {
 
 pub struct MultiroomManager {
     config: Arc<RwLock<Config>>,
-    config_path: std::path::PathBuf,
     events: broadcast::Sender<Event>,
     state: Mutex<MultiroomState>,
     /// Sérialise les (re)démarrages (même principe que Soloist).
@@ -101,14 +98,9 @@ pub struct MultiroomManager {
 }
 
 impl MultiroomManager {
-    pub fn new(
-        config: Arc<RwLock<Config>>,
-        config_path: std::path::PathBuf,
-        events: broadcast::Sender<Event>,
-    ) -> Arc<Self> {
+    pub fn new(config: Arc<RwLock<Config>>, events: broadcast::Sender<Event>) -> Arc<Self> {
         Arc::new(Self {
             config,
-            config_path,
             events,
             state: Mutex::new(MultiroomState::default()),
             starting: Mutex::new(()),
@@ -121,12 +113,9 @@ impl MultiroomManager {
         let (running, connected, detail, sharing) = {
             let mut state = self.state.lock().await;
             let share_running = self.parec_alive(&mut state).await;
-            let (enabled, share_port) = {
-                let config = self.config.read().await;
-                (config.multiroom_sharing, config.snapserver_share_port)
-            };
+            let share_port = self.config.read().await.snapserver_share_port;
             let sharing = ShareStatus {
-                enabled,
+                enabled: share_running,
                 running: share_running,
                 connected: state.share_connected,
                 port: share_port,
@@ -277,26 +266,17 @@ impl MultiroomManager {
 
     // --- Mode « partage » : sources locales -> snapserver ---
 
-    /// Active ou désactive le partage des sources locales, et persiste le
-    /// réglage (autostart au boot suivant).
+    /// Active ou désactive le partage des sources locales. État purement
+    /// runtime : rien ne se relance tout seul au démarrage du serveur,
+    /// c'est l'IHM qui pilote.
     pub async fn set_sharing(
         self: &Arc<Self>,
         enabled: bool,
     ) -> Result<MultiroomStatus, MultiroomError> {
         if enabled {
             self.enable_sharing().await?;
-            let mut config = self.config.write().await;
-            config.multiroom_sharing = true;
-            if let Err(err) = config.save(&self.config_path) {
-                return Err(MultiroomError::Persist(err.to_string()));
-            }
         } else {
             self.disable_sharing().await;
-            let mut config = self.config.write().await;
-            config.multiroom_sharing = false;
-            if let Err(err) = config.save(&self.config_path) {
-                return Err(MultiroomError::Persist(err.to_string()));
-            }
         }
         let _ = self.events.send(Event::SourceChanged);
         Ok(self.status().await)
@@ -574,7 +554,6 @@ mod tests {
         let (events, _rx) = broadcast::channel(16);
         MultiroomManager::new(
             Arc::new(RwLock::new(crate::api::tests::test_config())),
-            std::env::temp_dir().join("piondes-multiroom-test.toml"),
             events,
         )
     }

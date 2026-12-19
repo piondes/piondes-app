@@ -32,8 +32,6 @@ pub struct Config {
     pub snapclient_latency: u16,
     /// Port de la source TCP du snapserver (mode partage, défaut 4953).
     pub snapserver_share_port: u16,
-    /// Partage des sources locales vers le multiroom (mode « partage »).
-    pub multiroom_sharing: bool,
     /// Port de l'API WebSocket locale de Soloist (cf. sa documentation).
     pub soloist_ws_port: u16,
     /// Chemin du binaire Soloist (téléchargé depuis Spotify for Developers).
@@ -88,7 +86,6 @@ impl Default for Config {
             snapclient_player: String::from("pipewire"),
             snapclient_latency: 0,
             snapserver_share_port: 4953,
-            multiroom_sharing: false,
             soloist_ws_port: 8300,
             soloist_path: String::from("/usr/local/bin/soloist"),
             soloist_device_name: String::from("PiOndes"),
@@ -240,11 +237,6 @@ impl Config {
         if self.dab_channel.trim().is_empty() {
             return Err(String::from("dab_channel ne peut pas être vide"));
         }
-        if self.multiroom_sharing && self.snapserver_host.is_none() {
-            return Err(String::from(
-                "snapserver_host est requis quand multiroom_sharing est activé",
-            ));
-        }
         Ok(())
     }
 }
@@ -282,7 +274,7 @@ mod tests {
             active_source: SourceKind::Spotify,
             volume: 80,
             snapserver_host: Some(String::from("192.168.1.10")),
-            multiroom_sharing: true,
+            snapclient_latency: 120,
             ..Config::default()
         };
         config.save(&path).expect("sauvegarde");
@@ -290,7 +282,7 @@ mod tests {
         assert_eq!(reloaded.active_source, SourceKind::Spotify);
         assert_eq!(reloaded.volume, 80);
         assert_eq!(reloaded.snapserver_host.as_deref(), Some("192.168.1.10"));
-        assert!(reloaded.multiroom_sharing);
+        assert_eq!(reloaded.snapclient_latency, 120);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -366,7 +358,7 @@ mod tests {
         assert!(config.validate().is_err());
 
         let config = Config {
-            multiroom_sharing: true,
+            snapserver_port: 0,
             ..Config::default()
         };
         assert!(config.validate().is_err());
