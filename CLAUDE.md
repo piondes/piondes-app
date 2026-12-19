@@ -4,7 +4,7 @@ Dépôt : https://github.com/piondes/piondes-app
 
 ## Vue d'ensemble
 
-Application web à installer sur un Raspberry Pi sous Raspberry Pi OS (Bookworm, 64 bits) qui transforme le Pi en plateforme audio multi-sources :
+Application web à installer sur un Raspberry Pi sous Raspberry Pi OS (Trixie, 64 bits) qui transforme le Pi en plateforme audio multi-sources :
 
 - **Radio DAB+** via un dongle RTL-SDR (RTL2832U) et `welle-cli` (welle.io) ;
 - **Radio internet** : import de playlists VLC (XSPF) ou M3U depuis une URL, favoris persistés, lecture des flux par mpv ;
@@ -17,10 +17,10 @@ Client : application web **Vue 3 + TypeScript + Tailwind CSS** (Vite).
 
 ## Matériel et OS cibles
 
-- Raspberry Pi 4 ou 5 (aarch64), Raspberry Pi OS Bookworm.
+- Raspberry Pi 4 ou 5 (aarch64), Raspberry Pi OS Trixie (Debian 13).
 - Dongle RTL-SDR RTL2832U pour le DAB+.
 - DAC I2S de type HAT (HiFiBerry DAC+/DAC2, IQaudio, etc.), activé via overlay device-tree.
-- Pile audio : **PipeWire + WirePlumber** (défaut sur Bookworm). Tous les flux audio passent par PipeWire ; l'ALSA du DAC est exposé via `pipewire-alsa`.
+- Pile audio : **PipeWire + WirePlumber** (défaut sur Trixie). Tous les flux audio passent par PipeWire ; l'ALSA du DAC est exposé via `pipewire-alsa`.
 - Nécessite `welle-cli`, `soloist`, `snapclient`, `bluez`, `mpv` (installés par le script d'installation, voir plus bas).
 
 ## Architecture

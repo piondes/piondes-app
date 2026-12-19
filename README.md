@@ -34,7 +34,7 @@ Navigateur ──── HTTP/WS ────> piondes (Rust)
 
 ## Matériel et pré-requis
 
-- Raspberry Pi 4 ou 5 (aarch64), Raspberry Pi OS Bookworm.
+- Raspberry Pi 4 ou 5 (aarch64), Raspberry Pi OS Trixie (Debian 13).
 - Dongle RTL-SDR RTL2832U pour la radio DAB+.
 - DAC I2S ou sortie audio du Pi (PipeWire).
 - Pour Spotify : compte Spotify Premium et binaire **Soloist** téléchargé depuis [Spotify for Developers](https://developer.spotify.com) (non redistribuable, à déposer dans `/usr/local/bin/`).

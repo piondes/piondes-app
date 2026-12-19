@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installation de PiOndes sur Raspberry Pi OS (Bookworm, 64 bits).
+# Installation de PiOndes sur Raspberry Pi OS (Trixie, 64 bits).
 #
 # À exécuter sur le Pi, dans le dépôt : install/install.sh
 #
