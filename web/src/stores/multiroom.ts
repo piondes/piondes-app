@@ -3,6 +3,7 @@ import { defineStore } from 'pinia'
 
 import {
   fetchMultiroomStatus,
+  setMultiroomSharing,
   startMultiroom,
   stopMultiroom,
   updateConfig,
@@ -65,6 +66,19 @@ export const useMultiroomStore = defineStore('multiroom', () => {
     }
   }
 
+  /** Mode « partage » : sources locales poussées vers le snapserver. */
+  async function setSharing(enabled: boolean) {
+    loading.value = true
+    error.value = null
+    try {
+      status.value = await setMultiroomSharing(enabled)
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+    } finally {
+      loading.value = false
+    }
+  }
+
   return {
     status,
     loading,
@@ -73,5 +87,6 @@ export const useMultiroomStore = defineStore('multiroom', () => {
     saveAndJoin,
     join,
     leave,
+    setSharing,
   }
 })

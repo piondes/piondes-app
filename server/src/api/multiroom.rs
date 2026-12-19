@@ -1,17 +1,25 @@
-//! Routes REST de la source multiroom Snapcast (mode « client »).
+//! Routes REST de la source multiroom Snapcast (modes « client » et
+//! « partage »).
 
-use axum::{extract::State, routing::get, Json, Router};
+use axum::{
+    extract::State,
+    routing::{get, post},
+    Json, Router,
+};
+use serde::Deserialize;
 
 use super::{ApiError, AppState};
 use crate::sources::snapcast::{MultiroomError, MultiroomStatus};
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route(
-        "/api/multiroom",
-        get(multiroom_status)
-            .post(multiroom_start)
-            .delete(multiroom_stop),
-    )
+    Router::new()
+        .route(
+            "/api/multiroom",
+            get(multiroom_status)
+                .post(multiroom_start)
+                .delete(multiroom_stop),
+        )
+        .route("/api/multiroom/sharing", post(multiroom_sharing))
 }
 
 async fn multiroom_status(State(state): State<AppState>) -> Json<MultiroomStatus> {
@@ -29,10 +37,24 @@ async fn multiroom_stop(State(state): State<AppState>) -> Json<MultiroomStatus> 
     Json(state.multiroom.stop().await)
 }
 
+#[derive(Deserialize)]
+pub struct MultiroomSharingRequest {
+    pub enabled: bool,
+}
+
+/// Active ou désactive le mode « partage » (sources locales -> snapserver).
+async fn multiroom_sharing(
+    State(state): State<AppState>,
+    Json(request): Json<MultiroomSharingRequest>,
+) -> Result<Json<MultiroomStatus>, ApiError> {
+    Ok(Json(state.multiroom.set_sharing(request.enabled).await?))
+}
+
 impl From<MultiroomError> for ApiError {
     fn from(err: MultiroomError) -> Self {
         match &err {
             MultiroomError::NoHost => ApiError::Invalid(err.to_string()),
+            MultiroomError::Persist(_) => ApiError::Persist(err.to_string()),
             _ => ApiError::Unavailable(err.to_string()),
         }
     }
@@ -55,12 +77,24 @@ mod tests {
         assert_eq!(status["running"], false);
         assert_eq!(status["connected"], false);
         assert_eq!(status["host"], serde_json::Value::Null);
+        assert_eq!(status["sharing"]["enabled"], false);
     }
 
     #[tokio::test]
     async fn multiroom_start_without_host_returns_400() {
         let response = crate::api::router(test_state())
             .oneshot_post_json("/api/multiroom", &serde_json::json!({}))
+            .await;
+        assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn multiroom_sharing_without_host_returns_400() {
+        let response = crate::api::router(test_state())
+            .oneshot_post_json(
+                "/api/multiroom/sharing",
+                &serde_json::json!({ "enabled": true }),
+            )
             .await;
         assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
     }

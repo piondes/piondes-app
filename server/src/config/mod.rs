@@ -28,6 +28,8 @@ pub struct Config {
     pub snapclient_path: String,
     /// Latence du périphérique de sortie snapclient (0 = défaut serveur).
     pub snapclient_latency: u16,
+    /// Port de la source TCP du snapserver (mode partage, défaut 4953).
+    pub snapserver_share_port: u16,
     /// Partage des sources locales vers le multiroom (mode « partage »).
     pub multiroom_sharing: bool,
     /// Port de l'API WebSocket locale de Soloist (cf. sa documentation).
@@ -82,6 +84,7 @@ impl Default for Config {
             snapserver_port: 1704,
             snapclient_path: String::from("snapclient"),
             snapclient_latency: 0,
+            snapserver_share_port: 4953,
             multiroom_sharing: false,
             soloist_ws_port: 8300,
             soloist_path: String::from("/usr/local/bin/soloist"),

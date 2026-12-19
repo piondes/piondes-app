@@ -70,7 +70,11 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         config_path.clone(),
         event_tx.clone(),
     );
-    let multiroom = sources::snapcast::MultiroomManager::new(config.clone(), event_tx.clone());
+    let multiroom = sources::snapcast::MultiroomManager::new(
+        config.clone(),
+        config_path.clone(),
+        event_tx.clone(),
+    );
     // Les stations trouvées par le dernier scan sont conservées entre deux
     // démarrages du serveur.
     dab.restore_last_scan().await;
@@ -183,6 +187,31 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    // Mode « partage » : si configuré (et un snapserver présent), les
+    // sources locales sont routées vers le sink virtuel et poussées au
+    // snapserver dès le boot.
+    {
+        let (sharing, host) = {
+            let config = state.config.read().await;
+            (
+                config.multiroom_sharing,
+                config
+                    .snapserver_host
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|h| !h.is_empty()),
+            )
+        };
+        if sharing && host {
+            let multiroom = state.multiroom.clone();
+            tokio::spawn(async move {
+                if let Err(err) = multiroom.set_sharing(true).await {
+                    tracing::warn!(error = %err, "mode partage non activé au démarrage");
+                }
+            });
+        }
+    }
+
     let server = axum::serve(listener, app).with_graceful_shutdown(shutdown_signal());
     let result = server.await;
 
@@ -192,6 +221,9 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     state.dab.stop().await;
     state.spotify.stop().await;
     state.radio.stop_playback().await;
+    // Le partage coupe AVANT le client : le sink virtuel est déchargé et
+    // le sink matériel restauré.
+    state.multiroom.disable_sharing().await;
     state.multiroom.stop().await;
 
     result?;

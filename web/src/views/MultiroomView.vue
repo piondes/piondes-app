@@ -140,4 +140,39 @@ function leave() {
       configurée. Latence 0 = défaut du serveur ; augmentez-la si le son sature sur le réseau Wi-Fi.
     </p>
   </section>
+
+  <!-- Mode partage : sources locales vers le snapserver -->
+  <section aria-label="Partage des sources locales" class="mt-4 rounded-lg border border-slate-800 p-4">
+    <div class="flex items-center justify-between gap-4">
+      <div class="min-w-0">
+        <h2 class="text-base font-medium text-slate-200">Partager les sources du Pi</h2>
+        <p class="mt-1 text-xs text-slate-400">
+          Les sources locales (DAB+, Spotify, Bluetooth, radio internet) sont routées vers un sink
+          virtuel et poussées au snapserver : la diffusion passe dans toutes les pièces.
+        </p>
+        <p
+          v-if="mr.status?.sharing.detail"
+          class="mt-1 truncate text-xs"
+          :class="mr.status?.sharing.connected ? 'text-emerald-400' : 'text-slate-500'"
+        >
+          {{ mr.status.sharing.detail }}
+        </p>
+      </div>
+      <label class="flex shrink-0 cursor-pointer items-center gap-2 text-sm text-slate-300">
+        <input
+          type="checkbox"
+          class="h-4 w-4 accent-emerald-600"
+          :checked="mr.status?.sharing.enabled"
+          :disabled="mr.loading"
+          @change="mr.setSharing(($event.target as HTMLInputElement).checked)"
+        />
+        Partage
+      </label>
+    </div>
+    <p class="mt-2 text-xs text-slate-500">
+      Prérequis côté snapserver : une source TCP en mode serveur, p.ex.
+      <code class="rounded bg-slate-800 px-1">tcp://0.0.0.0:{{ mr.status?.sharing.port ?? 4953 }}?name=PiOndes&amp;mode=server&amp;sampleformat=48000:16:2&amp;codec=pcm</code>.
+      Le réglage est persisté : le partage se réactive au démarrage du serveur.
+    </p>
+  </section>
 </template>
