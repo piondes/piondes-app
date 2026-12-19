@@ -82,8 +82,15 @@ fn is_stale_child(argv: &[String], config: &Config) -> bool {
     if argv0 == &config.welle_cli_path {
         return true;
     }
-    // snapclient : binaire configuré (multiroom).
-    if argv0 == &config.snapclient_path {
+    // snapclient : binaire configuré (multiroom). Un orphelin d'une
+    // exécution précédente peut avoir été lancé avec le chemin nu
+    // (« snapclient ») alors que la configuration pointe désormais le
+    // chemin complet (ou l'inverse) : les deux formes sont reconnues.
+    if snap_binary_matches(argv0, &config.snapclient_path) {
+        return true;
+    }
+    // snapserver local : même reconnaissance (multiroom, serveur).
+    if snap_binary_matches(argv0, &config.snapserver_path) {
         return true;
     }
     // Lecteur (mpv) : binaire configuré ET arguments exacts de piondes
@@ -96,6 +103,19 @@ fn is_stale_child(argv: &[String], config: &Config) -> bool {
         return true;
     }
     false
+}
+
+/// Le binaire d'un processus correspond-il à un binaire snapcast
+/// configuré, par chemin exact ou par nom nu ?
+fn snap_binary_matches(argv0: &str, configured: &str) -> bool {
+    if argv0 == configured {
+        return true;
+    }
+    let name = std::path::Path::new(configured)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    !argv0.contains('/') && argv0 == name
 }
 
 /// Le processus vit-il encore (kill 0) ?
@@ -146,6 +166,48 @@ mod tests {
             String::from("film.mkv"),
         ];
         assert!(!is_stale_child(&user_video, &config));
+    }
+
+    #[test]
+    fn matches_snap_binaries_by_path_or_bare_name() {
+        let config = config();
+        // Chemin exact de la configuration (défauts nus).
+        assert!(is_stale_child(
+            &[String::from("snapclient"), String::from("tcp://h:1704")],
+            &config
+        ));
+        assert!(is_stale_child(
+            &[
+                String::from("snapserver"),
+                String::from("-c"),
+                String::from("/tmp/s.conf")
+            ],
+            &config
+        ));
+        // Configuration en chemin complet, orphelin lancé avec le nom nu.
+        let mut configured = config;
+        configured.snapserver_path = String::from("/usr/bin/snapserver");
+        assert!(is_stale_child(
+            &[
+                String::from("snapserver"),
+                String::from("-c"),
+                String::from("/tmp/s.conf")
+            ],
+            &configured
+        ));
+        assert!(is_stale_child(
+            &[
+                String::from("/usr/bin/snapserver"),
+                String::from("-c"),
+                String::from("/tmp/s.conf")
+            ],
+            &configured
+        ));
+        // Un chemin d'un autre répertoire n'est jamais confondu.
+        assert!(!is_stale_child(
+            &[String::from("/opt/other/snapserver")],
+            &configured
+        ));
     }
 
     #[test]

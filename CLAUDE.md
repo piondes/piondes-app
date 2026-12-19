@@ -10,7 +10,7 @@ Application web à installer sur un Raspberry Pi sous Raspberry Pi OS (Trixie, 6
 - **Radio internet** : import de playlists VLC (XSPF) ou M3U depuis une URL, favoris persistés, lecture des flux par mpv ;
 - **Spotify Connect** via **Soloist**, le client headless officiel de Spotify ;
 - **Point d'accès Bluetooth** : le Pi se comporte comme une enceinte A2DP (téléphones qui s'y connectent et streament leur audio) ;
-- **Multiroom Snapcast** : le Pi rejoint un snapserver existant (snapclient) et peut partager ses propres sources (DAB+, Spotify, Bluetooth, radio internet) dans le multiroom ; les deux modes se pilotent uniquement depuis l'UI (aucun démarrage automatique).
+- **Multiroom Snapcast** : le Pi rejoint un snapserver existant (snapclient), peut partager ses propres sources (DAB+, Spotify, Bluetooth, radio internet) dans le multiroom et peut aussi lancer son propre snapserver local (les autres pièces s'y raccordent) ; tout se pilote uniquement depuis l'UI (aucun démarrage automatique).
 
 Serveur : une seule application **Rust** (axum) qui sert l'API, orchestre les sources audio et délivre le front.
 Client : application web **Vue 3 + TypeScript + Tailwind CSS** (Vite).
@@ -21,7 +21,7 @@ Client : application web **Vue 3 + TypeScript + Tailwind CSS** (Vite).
 - Dongle RTL-SDR RTL2832U pour le DAB+.
 - DAC I2S de type HAT (HiFiBerry DAC+/DAC2, IQaudio, etc.), activé via overlay device-tree.
 - Pile audio : **PipeWire + WirePlumber** (défaut sur Trixie). Tous les flux audio passent par PipeWire ; l'ALSA du DAC est exposé via `pipewire-alsa`.
-- Nécessite `welle-cli`, `soloist`, `snapclient`, `bluez`, `mpv` (installés par le script d'installation, voir plus bas).
+- Nécessite `welle-cli`, `soloist`, `snapclient`, `snapserver`, `bluez`, `mpv` (installés par le script d'installation, voir plus bas).
 
 ## Architecture
 
@@ -36,7 +36,8 @@ Client : application web **Vue 3 + TypeScript + Tailwind CSS** (Vite).
 |                  A2DP est capté par PipeWire directement                          |
 |   - Snapcast    : gestion de snapclient (config + restart) ; en mode « partage », |
 |                  le monitor d'un sink virtuel PipeWire est poussé vers la source   |
-|                  TCP du snapserver distant                                        |
+|                  TCP du snapserver distant ; snapserver local lancé par piondes    |
+|                  (config générée à côté de celle de piondes)                      |
 |  Volume : par source et global, via PipeWire (pw-cli/pactl)                        |
 +-------------------------------------|----------------------------------------------+
                                       | sert les assets statiques du front
@@ -57,7 +58,8 @@ Client : application web **Vue 3 + TypeScript + Tailwind CSS** (Vite).
 
 1. **Local** : toutes les sources jouent sur le DAC du Pi. Le snapclient peut tourner en parallèle pour écouter le multiroom existant.
 2. **Multiroom — client** : le Pi joint un snapserver distant ; l'audio du multiroom sort sur le DAC.
-3. **Multiroom — partage** : les sources du Pi sont routées vers le sink virtuel « multiroom » dont le monitor est poussé (PCM sur TCP) vers la source TCP du snapserver distant, pour diffusion dans toutes les pièces.
+3. **Multiroom — partage** : les sources du Pi sont routées vers le sink virtuel « multiroom » dont le monitor est poussé (PCM sur TCP) vers la source TCP du snapserver (distant ou local), pour diffusion dans toutes les pièces.
+4. **Multiroom — serveur local** : piondes lance le snapserver du Pi (`/api/multiroom/server`) avec une configuration générée (source TCP du partage + flux sur le port snapserver) ; les snapclients des autres pièces s'y raccordent. Sans adresse configurée, le partage se branche automatiquement au serveur local.
 
 Une seule source « logique » active à la fois dans l'UI (DAB+, radio internet, Spotify ou Bluetooth), même si techniquement PipeWire autorise le mixage. **C'est appliqué par le backend** (`api::stop_other_sources`, appelé par les handlers de démarrage/lecture de chaque source) : un ordre de lecture Spotify arrête les lecteurs radio (DAB+ et internet) ; une lecture radio met Spotify **en pause** (reprisable) et arrête l'autre radio. **Côté Spotify, le déclencheur principal n'est pas notre API** : c'est Spotify Connect (lance une lecture depuis l'app Spotify). Le listener WebSocket de Soloist détecte la transition vers « playing » (`SpotifyManager::set_playback_started_hook`, câblé dans `main.rs` avant l'autostart) et coupe les radios de la même façon. L'état des sources doit refléter ce qui est réellement joué, obtenu en interrogeant les processus et API sous-jacents, jamais seulement l'état interne de l'application.
 

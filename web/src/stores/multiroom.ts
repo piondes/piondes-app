@@ -5,7 +5,9 @@ import {
   fetchMultiroomStatus,
   setMultiroomSharing,
   startMultiroom,
+  startMultiroomServer,
   stopMultiroom,
+  stopMultiroomServer,
   updateConfig,
   type MultiroomStatus,
 } from '@/api/client'
@@ -80,6 +82,31 @@ export const useMultiroomStore = defineStore('multiroom', () => {
     }
   }
 
+  /** Serveur Snapcast local : c'est le Pi qui diffuse aux autres pièces. */
+  async function startServer() {
+    loading.value = true
+    error.value = null
+    try {
+      status.value = await startMultiroomServer()
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+    } finally {
+      loading.value = false
+    }
+  }
+
+  async function stopServer() {
+    loading.value = true
+    error.value = null
+    try {
+      status.value = await stopMultiroomServer()
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+    } finally {
+      loading.value = false
+    }
+  }
+
   return {
     status,
     loading,
@@ -89,5 +116,7 @@ export const useMultiroomStore = defineStore('multiroom', () => {
     join,
     leave,
     setSharing,
+    startServer,
+    stopServer,
   }
 })

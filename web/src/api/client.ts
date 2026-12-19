@@ -377,6 +377,11 @@ export function bluetoothForgetDevice(address: string): Promise<BluetoothStatus>
 
 // --- Multiroom Snapcast (snapclient) ---
 
+export interface ServerStatus {
+  running: boolean
+  detail: string | null
+}
+
 export interface ShareStatus {
   enabled: boolean
   running: boolean
@@ -392,6 +397,7 @@ export interface MultiroomStatus {
   port: number
   latency: number
   detail: string | null
+  server: ServerStatus
   sharing: ShareStatus
 }
 
@@ -412,4 +418,14 @@ export function stopMultiroom(): Promise<MultiroomStatus> {
 /** Active ou désactive le mode « partage » des sources locales. */
 export function setMultiroomSharing(enabled: boolean): Promise<MultiroomStatus> {
   return postJson<MultiroomStatus>('/api/multiroom/sharing', { enabled })
+}
+
+/** Lance le snapserver local (redémarre s'il tournait : applique les réglages). */
+export function startMultiroomServer(): Promise<MultiroomStatus> {
+  return postJson<MultiroomStatus>('/api/multiroom/server', {})
+}
+
+/** Arrête le snapserver local. */
+export function stopMultiroomServer(): Promise<MultiroomStatus> {
+  return requestJson<MultiroomStatus>('/api/multiroom/server', { method: 'DELETE' })
 }

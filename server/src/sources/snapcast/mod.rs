@@ -4,13 +4,17 @@
 //! Le backend gère le processus `snapclient` (chemin configurable) qui se
 //! connecte au snapserver distant (`tcp://<hôte>:<port>`). L'état réel est
 //! observé depuis ses logs : « Connected to » / « Failed to connect ».
-//! Le mode « partage » (pousser les sources locales vers le snapserver)
-//! reste à venir.
+//!
+//! Le mode « serveur local » lance un snapserver sur le Pi lui-même : sa
+//! configuration est générée (source TCP `mode=server` sur le port de
+//! partage, flux sur le port snapserver) et les autres pièces de la maison
+//! s'y raccordent avec leur propre snapclient. Combiné au mode « partage »,
+//! le Pi diffuse ses sources locales vers tout le multiroom.
 //!
 //! Le multiroom n'est pas exclusif : il peut jouer en parallèle des
 //! sources locales (l'audio est mixé par PipeWire).
 
-use std::{process::Stdio, sync::Arc};
+use std::{path::PathBuf, process::Stdio, sync::Arc};
 
 use serde::Serialize;
 use tokio::{
@@ -31,14 +35,29 @@ pub enum MultiroomError {
     NoHost,
     #[error("snapclient introuvable : {0} (installé par le script d'installation ?)")]
     Missing(String),
+    #[error("snapserver introuvable : {0} (installé par le script d'installation ?)")]
+    MissingServer(String),
     #[error("impossible de lancer snapclient : {0}")]
     Spawn(String),
+    #[error("impossible de lancer snapserver : {0}")]
+    SpawnServer(String),
+    #[error("génération de la configuration snapserver impossible : {0}")]
+    ServerConfig(String),
     #[error("PipeWire/pactl indisponible : {0}")]
     Pactl(String),
 }
 
 /// Nom du sink virtuel qui reçoit les sources locales en mode partage.
 const SINK_NAME: &str = "piondes_multiroom";
+
+/// État du snapserver local lancé par piondes.
+#[derive(Debug, Clone, Serialize)]
+pub struct ServerStatus {
+    /// Le processus snapserver vit.
+    pub running: bool,
+    /// Dernier évènement informatif (ex. écoute, erreur).
+    pub detail: Option<String>,
+}
 
 /// État du mode « partage » (sources locales poussées au snapserver).
 #[derive(Debug, Clone, Serialize)]
@@ -69,6 +88,8 @@ pub struct MultiroomStatus {
     pub latency: u16,
     /// Dernier évènement de connexion informatif.
     pub detail: Option<String>,
+    /// Snapserver local lancé par piondes (mode « serveur »).
+    pub server: ServerStatus,
     /// Mode partage (sources locales -> snapserver).
     pub sharing: ShareStatus,
 }
@@ -79,6 +100,9 @@ struct MultiroomState {
     child: Option<Child>,
     connected: bool,
     detail: Option<String>,
+    // Serveur local
+    server_child: Option<Child>,
+    server_detail: Option<String>,
     // Mode partage
     share_module: Option<String>,
     share_prev_sink: Option<String>,
@@ -89,6 +113,9 @@ struct MultiroomState {
 
 pub struct MultiroomManager {
     config: Arc<RwLock<Config>>,
+    /// Chemin du fichier de configuration piondes : la configuration
+    /// générée du snapserver est écrite à côté.
+    config_path: PathBuf,
     events: broadcast::Sender<Event>,
     state: Mutex<MultiroomState>,
     /// Sérialise les (re)démarrages (même principe que Soloist).
@@ -98,9 +125,14 @@ pub struct MultiroomManager {
 }
 
 impl MultiroomManager {
-    pub fn new(config: Arc<RwLock<Config>>, events: broadcast::Sender<Event>) -> Arc<Self> {
+    pub fn new(
+        config: Arc<RwLock<Config>>,
+        config_path: PathBuf,
+        events: broadcast::Sender<Event>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             config,
+            config_path,
             events,
             state: Mutex::new(MultiroomState::default()),
             starting: Mutex::new(()),
@@ -110,7 +142,7 @@ impl MultiroomManager {
 
     /// État complet.
     pub async fn status(&self) -> MultiroomStatus {
-        let (running, connected, detail, sharing) = {
+        let (running, connected, detail, server, sharing) = {
             let mut state = self.state.lock().await;
             let share_running = self.parec_alive(&mut state).await;
             let share_port = self.config.read().await.snapserver_share_port;
@@ -121,10 +153,15 @@ impl MultiroomManager {
                 port: share_port,
                 detail: state.share_detail.clone(),
             };
+            let server = ServerStatus {
+                running: self.server_alive(&mut state).await,
+                detail: state.server_detail.clone(),
+            };
             (
                 self.child_alive(&mut state).await,
                 state.connected,
                 state.detail.clone(),
+                server,
                 sharing,
             )
         };
@@ -140,6 +177,7 @@ impl MultiroomManager {
             port: config.snapserver_port,
             latency: config.snapclient_latency,
             detail,
+            server,
             sharing,
         }
     }
@@ -264,6 +302,111 @@ impl MultiroomManager {
         self.status().await
     }
 
+    // --- Mode « serveur local » : snapserver lancé par piondes ---
+
+    /// Lance le snapserver local. Un POST redémarre avec les réglages
+    /// courants (ports), comme pour le client.
+    pub async fn start_server(self: &Arc<Self>) -> Result<MultiroomStatus, MultiroomError> {
+        let _guard = self.starting.lock().await;
+        self.stop_server().await;
+
+        let (path, stream_port, share_port) = {
+            let config = self.config.read().await;
+            (
+                config.snapserver_path.trim().to_string(),
+                config.snapserver_port,
+                config.snapserver_share_port,
+            )
+        };
+
+        // Configuration générée à côté de celle de piondes : source TCP
+        // « server » (le mode partage s'y branche) + flux pour les
+        // snapclients des autres pièces de la maison.
+        let conf_path = self.config_path.with_file_name("snapserver.conf");
+        let conf = format!(
+            "[server]\n\
+             [tcp-streaming]\n\
+             bind_to_address = 0.0.0.0\n\
+             port = {stream_port}\n\
+             [tcp-control]\n\
+             [stream]\n\
+             stream = tcp://0.0.0.0:{share_port}?name=PiOndes&mode=server&sampleformat=48000:16:2&codec=pcm\n\
+             [http]\n\
+             doc_root = /usr/share/snapserver/snapweb\n"
+        );
+        std::fs::write(&conf_path, conf).map_err(|err| {
+            MultiroomError::ServerConfig(format!("{} : {err}", conf_path.display()))
+        })?;
+
+        let mut command = Command::new(&path);
+        command.arg("-c").arg(&conf_path);
+        // snapserver loggue sur sa sortie standard (pas d'option logsink).
+        command.stdout(Stdio::piped()).stderr(Stdio::null());
+        let child = command.spawn().map_err(|err| match err.kind() {
+            std::io::ErrorKind::NotFound => MultiroomError::MissingServer(path.clone()),
+            _ => MultiroomError::SpawnServer(err.to_string()),
+        })?;
+        let mut child = child;
+        let stdout = child.stdout.take();
+
+        {
+            let mut state = self.state.lock().await;
+            state.server_child = Some(child);
+            state.server_detail = Some(format!(
+                "démarrage : flux {stream_port}, source TCP {share_port}"
+            ));
+        }
+        tracing::info!(stream_port, share_port, "snapserver local lancé");
+
+        if let Some(stdout) = stdout {
+            // Consomme les logs (sinon le processus se bloquerait sur le
+            // tuyau plein) et maintient l'état « en écoute » / erreurs.
+            let manager = Arc::clone(self);
+            tokio::spawn(async move {
+                manager.watch_server_logs(stdout).await;
+            });
+        }
+        let _ = self.events.send(Event::SourceChanged);
+        Ok(self.status().await)
+    }
+
+    /// Arrête le snapserver local.
+    pub async fn stop_server(&self) -> MultiroomStatus {
+        {
+            let mut state = self.state.lock().await;
+            if let Some(mut child) = state.server_child.take() {
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+                tracing::info!("snapserver local arrêté");
+            }
+            state.server_detail = None;
+        }
+        let _ = self.events.send(Event::SourceChanged);
+        self.status().await
+    }
+
+    /// Consomme les logs du snapserver local : « acceptor » = écoute
+    /// effective, « [Error] » = dernière erreur visible dans l'IHM.
+    async fn watch_server_logs(&self, stdout: tokio::process::ChildStdout) {
+        let mut reader = BufReader::new(stdout).lines();
+        while let Ok(Some(line)) = reader.next_line().await {
+            let detail = if line.contains("Creating TCP stream acceptor") {
+                let port = line.rsplit("port: ").next().map(|p| p.trim().to_string());
+                port.map(|p| format!("en écoute, flux sur le port {p}"))
+            } else if line.contains("[Error]") {
+                line.split_once("] ").map(|(_, rest)| rest.to_string())
+            } else {
+                None
+            };
+            if let Some(detail) = detail {
+                let mut state = self.state.lock().await;
+                state.server_detail = Some(detail);
+                drop(state);
+                let _ = self.events.send(Event::SourceChanged);
+            }
+        }
+    }
+
     // --- Mode « partage » : sources locales -> snapserver ---
 
     /// Active ou désactive le partage des sources locales. État purement
@@ -291,9 +434,20 @@ impl MultiroomManager {
                 .snapserver_host
                 .clone()
                 .map(|h| h.trim().to_string())
-                .filter(|h| !h.is_empty())
-                .ok_or(MultiroomError::NoHost)?;
+                .filter(|h| !h.is_empty());
             (host, config.snapserver_share_port)
+        };
+        let host = match host {
+            Some(host) => host,
+            // Serveur local actif : le partage s'y branche par défaut.
+            None => {
+                let mut state = self.state.lock().await;
+                if self.server_alive(&mut state).await {
+                    String::from("127.0.0.1")
+                } else {
+                    return Err(MultiroomError::NoHost);
+                }
+            }
         };
         {
             let mut state = self.state.lock().await;
@@ -529,6 +683,21 @@ impl MultiroomManager {
             None => false,
         }
     }
+
+    /// Le snapserver local vit-il encore ? Nettoie la référence s'il est
+    /// mort (ex. port déjà occupé par un snapserver système).
+    async fn server_alive(&self, state: &mut MultiroomState) -> bool {
+        match state.server_child.as_mut() {
+            Some(child) => match child.try_wait() {
+                Ok(None) => true,
+                Ok(Some(_)) | Err(_) => {
+                    state.server_child.take();
+                    false
+                }
+            },
+            None => false,
+        }
+    }
 }
 
 /// Exécute pactl et retourne sa sortie standard trimée.
@@ -554,6 +723,7 @@ mod tests {
         let (events, _rx) = broadcast::channel(16);
         MultiroomManager::new(
             Arc::new(RwLock::new(crate::api::tests::test_config())),
+            std::env::temp_dir().join("piondes-snapcast-test.toml"),
             events,
         )
     }
@@ -564,6 +734,7 @@ mod tests {
         assert!(!status.running);
         assert!(!status.connected);
         assert!(status.host.is_none());
+        assert!(!status.server.running);
     }
 
     #[tokio::test]
@@ -584,5 +755,39 @@ mod tests {
         assert!(matches!(result, Err(MultiroomError::Missing(_))));
         // L'état reste propre après l'échec.
         assert!(!manager.status().await.running);
+    }
+
+    #[tokio::test]
+    async fn start_server_with_missing_binary_is_rejected() {
+        let manager = manager();
+        {
+            let mut config = manager.config.write().await;
+            config.snapserver_path = String::from("/chemin/inexistant/snapserver");
+        }
+        let result = manager.start_server().await;
+        assert!(matches!(result, Err(MultiroomError::MissingServer(_))));
+        // L'état reste propre après l'échec.
+        assert!(!manager.status().await.server.running);
+    }
+
+    #[tokio::test]
+    async fn start_server_generates_config() {
+        let manager = manager();
+        let result = manager.start_server().await;
+        if let Err(err) = &result {
+            // Machine de test sans snapserver : seul l'échec de spawn est
+            // acceptable, pas un problème de génération de configuration.
+            assert!(matches!(
+                err,
+                MultiroomError::MissingServer(_) | MultiroomError::SpawnServer(_)
+            ));
+        }
+        let conf_path = manager.config_path.with_file_name("snapserver.conf");
+        let content = std::fs::read_to_string(&conf_path).expect("configuration générée");
+        assert!(content.contains("[tcp-streaming]"));
+        assert!(content.contains("port = 1704"));
+        assert!(content.contains("mode=server"));
+        let _ = manager.stop_server().await;
+        let _ = std::fs::remove_file(&conf_path);
     }
 }

@@ -70,7 +70,11 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         config_path.clone(),
         event_tx.clone(),
     );
-    let multiroom = sources::snapcast::MultiroomManager::new(config.clone(), event_tx.clone());
+    let multiroom = sources::snapcast::MultiroomManager::new(
+        config.clone(),
+        config_path.clone(),
+        event_tx.clone(),
+    );
     // Les stations trouvées par le dernier scan sont conservées entre deux
     // démarrages du serveur.
     dab.restore_last_scan().await;
@@ -176,6 +180,7 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     // le sink matériel restauré.
     state.multiroom.disable_sharing().await;
     state.multiroom.stop().await;
+    state.multiroom.stop_server().await;
 
     result?;
     Ok(())

@@ -32,6 +32,8 @@ pub struct Config {
     pub snapclient_latency: u16,
     /// Port de la source TCP du snapserver (mode partage, défaut 4953).
     pub snapserver_share_port: u16,
+    /// Chemin du binaire snapserver (multiroom, serveur local).
+    pub snapserver_path: String,
     /// Port de l'API WebSocket locale de Soloist (cf. sa documentation).
     pub soloist_ws_port: u16,
     /// Chemin du binaire Soloist (téléchargé depuis Spotify for Developers).
@@ -86,6 +88,7 @@ impl Default for Config {
             snapclient_player: String::from("pipewire"),
             snapclient_latency: 0,
             snapserver_share_port: 4953,
+            snapserver_path: String::from("snapserver"),
             soloist_ws_port: 8300,
             soloist_path: String::from("/usr/local/bin/soloist"),
             soloist_device_name: String::from("PiOndes"),

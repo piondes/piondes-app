@@ -20,6 +20,10 @@ pub fn routes() -> Router<AppState> {
                 .delete(multiroom_stop),
         )
         .route("/api/multiroom/sharing", post(multiroom_sharing))
+        .route(
+            "/api/multiroom/server",
+            post(multiroom_server_start).delete(multiroom_server_stop),
+        )
 }
 
 async fn multiroom_status(State(state): State<AppState>) -> Json<MultiroomStatus> {
@@ -50,6 +54,19 @@ async fn multiroom_sharing(
     Ok(Json(state.multiroom.set_sharing(request.enabled).await?))
 }
 
+/// Lance le snapserver local (redémarre s'il tournait : applique les
+/// réglages courants).
+async fn multiroom_server_start(
+    State(state): State<AppState>,
+) -> Result<Json<MultiroomStatus>, ApiError> {
+    Ok(Json(state.multiroom.start_server().await?))
+}
+
+/// Arrête le snapserver local.
+async fn multiroom_server_stop(State(state): State<AppState>) -> Json<MultiroomStatus> {
+    Json(state.multiroom.stop_server().await)
+}
+
 impl From<MultiroomError> for ApiError {
     fn from(err: MultiroomError) -> Self {
         match &err {
@@ -77,6 +94,7 @@ mod tests {
         assert_eq!(status["connected"], false);
         assert_eq!(status["host"], serde_json::Value::Null);
         assert_eq!(status["sharing"]["enabled"], false);
+        assert_eq!(status["server"]["running"], false);
     }
 
     #[tokio::test]
