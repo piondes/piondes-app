@@ -733,10 +733,17 @@ mod tests {
     use super::*;
 
     fn manager() -> Arc<DabManager> {
+        // Chemin unique par appel : les tests tournent en parallèle et chaque
+        // instance persiste la configuration entière — pas de fichier partagé.
+        static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let instance = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (events, _rx) = broadcast::channel(16);
         Arc::new(DabManager::new(
             Arc::new(RwLock::new(crate::api::tests::test_config())),
-            std::env::temp_dir().join("piondes-dab-test.toml"),
+            std::env::temp_dir().join(format!(
+                "piondes-dab-test-{}-{instance}.toml",
+                std::process::id()
+            )),
             events,
         ))
     }

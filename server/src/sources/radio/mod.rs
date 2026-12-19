@@ -280,10 +280,16 @@ mod tests {
     use super::*;
 
     fn manager() -> RadioManager {
+        // Chemin unique par appel : les tests tournent en parallèle.
+        static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let instance = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (events, _rx) = broadcast::channel(16);
         RadioManager::new(
             Arc::new(RwLock::new(crate::api::tests::test_config())),
-            std::env::temp_dir().join("piondes-radio-test.toml"),
+            std::env::temp_dir().join(format!(
+                "piondes-radio-test-{}-{instance}.toml",
+                std::process::id()
+            )),
             events,
         )
     }

@@ -154,7 +154,13 @@ impl Config {
                 );
             }
         }
-        let tmp = path.with_extension("toml.tmp");
+        // Nom temporaire unique : deux save concurrents (tests parallèles
+        // partageant un chemin, multi-writers) ne s'écrasent pas la
+        // transition.
+        static SAVE_COUNTER: std::sync::atomic::AtomicUsize =
+            std::sync::atomic::AtomicUsize::new(0);
+        let unique = SAVE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = path.with_extension(format!("toml.{unique}.tmp"));
         std::fs::write(&tmp, toml::to_string_pretty(self)?)?;
         std::fs::rename(&tmp, path)?;
         Ok(())
