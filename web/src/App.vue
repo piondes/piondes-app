@@ -4,7 +4,7 @@ import { useRoute, RouterLink, RouterView } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 
 import { connectRealtime } from '@/composables/useEvents'
-import { LOCALES, persistLocale, type Locale } from '@/i18n'
+import { LOCALES, LOCALE_FLAGS, persistLocale, type Locale } from '@/i18n'
 import { useSourcesStore } from '@/stores/sources'
 
 const store = useSourcesStore()
@@ -65,7 +65,7 @@ onUnmounted(() => {
             @change="switchLocale(($event.target as HTMLSelectElement).value)"
           >
             <option v-for="option in LOCALES" :key="option" :value="option">
-              {{ option.toUpperCase() }}
+              {{ LOCALE_FLAGS[option] }} {{ option.toUpperCase() }}
             </option>
           </select>
           <RouterLink

@@ -13,6 +13,12 @@ import fr from './fr'
 export const LOCALES = ['fr', 'en'] as const
 export type Locale = (typeof LOCALES)[number]
 
+/** Drapeau affiché dans le sélecteur de langue. */
+export const LOCALE_FLAGS: Record<Locale, string> = {
+  fr: '🇫🇷',
+  en: '🇬🇧',
+}
+
 const STORAGE_KEY = 'piondes.locale'
 
 /** Langue enregistrée par l'utilisateur, sinon celle du navigateur. */
