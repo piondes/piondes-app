@@ -32,12 +32,21 @@ export const SOURCE_LABELS: Record<SourceKind, string> = {
 
 export const SOURCE_ORDER: SourceKind[] = ['dab', 'spotify', 'bluetooth', 'multiroom']
 
-async function requestJson<T>(path: string): Promise<T> {
-  const response = await fetch(path)
+async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, init)
   if (!response.ok) {
-    throw new Error(`GET ${path} a échoué (${response.status})`)
+    const detail = await response.text()
+    throw new Error(`${init?.method ?? 'GET'} ${path} a échoué (${response.status}) : ${detail}`)
   }
   return (await response.json()) as T
+}
+
+function postJson<T>(path: string, body: unknown): Promise<T> {
+  return requestJson<T>(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
 }
 
 export function fetchSources(): Promise<SourceStatus[]> {
@@ -48,15 +57,60 @@ export function fetchConfig(): Promise<AppConfig> {
   return requestJson<AppConfig>('/api/config')
 }
 
-export async function updateConfig(config: AppConfig): Promise<AppConfig> {
-  const response = await fetch('/api/config', {
+export function updateConfig(config: AppConfig): Promise<AppConfig> {
+  return requestJson<AppConfig>('/api/config', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(config),
   })
-  if (!response.ok) {
-    const detail = await response.text()
-    throw new Error(`PUT /api/config a échoué (${response.status}) : ${detail}`)
-  }
-  return (await response.json()) as AppConfig
+}
+
+// --- Source DAB+ (welle-cli) ---
+
+export interface DabCurrent {
+  sid: number
+  label: string
+  dls: string | null
+}
+
+export interface DabStatus {
+  running: boolean
+  synced: boolean
+  channel: string
+  snr: number | null
+  ensemble: string | null
+  current: DabCurrent | null
+  error: string | null
+}
+
+export interface DabService {
+  sid: number
+  label: string
+  short_label: string | null
+  pty: string | null
+  dls: string | null
+}
+
+export function fetchDabStatus(): Promise<DabStatus> {
+  return requestJson<DabStatus>('/api/dab')
+}
+
+export function startDab(channel?: string): Promise<DabStatus> {
+  return postJson<DabStatus>('/api/dab', { channel: channel ?? null })
+}
+
+export function stopDab(): Promise<DabStatus> {
+  return requestJson<DabStatus>('/api/dab', { method: 'DELETE' })
+}
+
+export function fetchDabServices(): Promise<DabService[]> {
+  return requestJson<DabService[]>('/api/dab/services')
+}
+
+export function playDabService(sid: number): Promise<DabStatus> {
+  return postJson<DabStatus>('/api/dab/play', { sid })
+}
+
+export function stopDabPlayback(): Promise<DabStatus> {
+  return requestJson<DabStatus>('/api/dab/play', { method: 'DELETE' })
 }

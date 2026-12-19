@@ -13,12 +13,11 @@ use super::AppState;
 
 /// Événements poussés vers le front. Le premier message envoyé à chaque client
 /// est un instantané de l'état (`init`), puis les événements au fil de l'eau.
-/// De nouvelles variantes (source, volume) seront ajoutées quand les sources
-/// seront pilotées réellement.
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
     ConfigChanged,
+    SourceChanged,
 }
 
 pub async fn handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {
@@ -32,7 +31,7 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
         json!({
             "type": "init",
             "config": config,
-            "sources": crate::sources::all_statuses(),
+            "sources": crate::sources::all_statuses(&state.dab).await,
         })
     };
     if socket

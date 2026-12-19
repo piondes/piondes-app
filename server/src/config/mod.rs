@@ -28,6 +28,12 @@ pub struct Config {
     pub soloist_ws_port: u16,
     /// Nom Bluetooth visible des téléphones.
     pub bluetooth_name: String,
+    /// Chemin du binaire welle-cli (welle.io).
+    pub welle_cli_path: String,
+    /// Port du serveur HTTP embarqué de welle-cli (mux.json, flux mp3).
+    pub welle_http_port: u16,
+    /// Lecteur audio consommant le flux MP3 de welle-cli (sort vers PipeWire).
+    pub dab_player_path: String,
 }
 
 impl Default for Config {
@@ -41,6 +47,9 @@ impl Default for Config {
             multiroom_sharing: false,
             soloist_ws_port: 8300,
             bluetooth_name: String::from("PiOndes"),
+            welle_cli_path: String::from("welle-cli"),
+            welle_http_port: 7979,
+            dab_player_path: String::from("mpv"),
         }
     }
 }
@@ -77,6 +86,14 @@ impl Config {
     pub fn validate(&self) -> Result<(), String> {
         if self.http_port == 0 {
             return Err(String::from("http_port doit être différent de zéro"));
+        }
+        if self.welle_http_port == 0 {
+            return Err(String::from("welle_http_port doit être différent de zéro"));
+        }
+        if self.welle_cli_path.trim().is_empty() || self.dab_player_path.trim().is_empty() {
+            return Err(String::from(
+                "les chemins welle_cli_path et dab_player_path ne peuvent pas être vides",
+            ));
         }
         if self.volume > 100 {
             return Err(String::from("volume doit être entre 0 et 100"));

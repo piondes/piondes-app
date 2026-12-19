@@ -1,3 +1,4 @@
+pub mod dab;
 pub mod ws;
 
 use std::{path::PathBuf, sync::Arc};
@@ -12,13 +13,17 @@ use axum::{
 use serde_json::json;
 use tokio::sync::{broadcast, RwLock};
 
-use crate::{config::Config, sources};
+use crate::{
+    config::Config,
+    sources::{self, dab::DabManager},
+};
 
 #[derive(Clone)]
 pub struct AppState {
     pub config_path: PathBuf,
     pub config: Arc<RwLock<Config>>,
     pub events: broadcast::Sender<ws::Event>,
+    pub dab: Arc<DabManager>,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -27,6 +32,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/config", get(get_config).put(put_config))
         .route("/api/sources", get(list_sources))
         .route("/api/ws", get(ws::handler))
+        .merge(dab::routes())
         .fallback(static_handler)
         .with_state(state)
 }
@@ -56,8 +62,8 @@ async fn put_config(
     Ok(Json(applied))
 }
 
-async fn list_sources() -> Json<Vec<sources::SourceStatus>> {
-    Json(sources::all_statuses())
+async fn list_sources(State(state): State<AppState>) -> Json<Vec<sources::SourceStatus>> {
+    Json(sources::all_statuses(&state.dab).await)
 }
 
 /// Erreurs API mappées sur des codes HTTP.
@@ -67,6 +73,8 @@ pub enum ApiError {
     Invalid(String),
     #[error("persistance de la configuration impossible : {0}")]
     Persist(#[from] crate::config::ConfigError),
+    #[error("{0}")]
+    Unavailable(String),
 }
 
 impl IntoResponse for ApiError {
@@ -74,6 +82,7 @@ impl IntoResponse for ApiError {
         let status = match &self {
             ApiError::Invalid(_) => StatusCode::BAD_REQUEST,
             ApiError::Persist(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            ApiError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
         };
         (status, self.to_string()).into_response()
     }
@@ -115,16 +124,24 @@ fn asset_response(asset: rust_embed::EmbeddedFile, path: &str) -> Response {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
-    fn test_state() -> AppState {
+    pub fn test_state() -> AppState {
         let (events, _rx) = broadcast::channel(16);
+        let config_path =
+            std::env::temp_dir().join(format!("piondes-api-test-{}.toml", std::process::id()));
+        let config = Arc::new(RwLock::new(Config::default()));
+        let dab = Arc::new(DabManager::new(
+            config.clone(),
+            config_path.clone(),
+            events.clone(),
+        ));
         AppState {
-            config_path: std::env::temp_dir()
-                .join(format!("piondes-api-test-{}.toml", std::process::id())),
-            config: Arc::new(RwLock::new(Config::default())),
+            config_path,
+            config,
             events,
+            dab,
         }
     }
 
@@ -174,12 +191,23 @@ mod tests {
     }
 
     /// Petits utilitaires de test pour éviter le boilerplate tower.
-    trait OneShotExt {
+    pub trait OneShotExt {
         async fn oneshot_get(self, uri: &str) -> axum::response::Response;
-        async fn oneshot_put_json(
+        async fn oneshot_json<S: serde::Serialize + Sync>(
+            self,
+            method: axum::http::Method,
+            uri: &str,
+            body: &S,
+        ) -> axum::response::Response;
+        async fn oneshot_put_json<S: serde::Serialize + Sync>(
             self,
             uri: &str,
-            body: &impl serde::Serialize,
+            body: &S,
+        ) -> axum::response::Response;
+        async fn oneshot_post_json<S: serde::Serialize + Sync>(
+            self,
+            uri: &str,
+            body: &S,
         ) -> axum::response::Response;
     }
 
@@ -194,14 +222,15 @@ mod tests {
             self.oneshot(request).await.expect("appel du routeur")
         }
 
-        async fn oneshot_put_json(
+        async fn oneshot_json<S: serde::Serialize + Sync>(
             self,
+            method: axum::http::Method,
             uri: &str,
-            body: &impl serde::Serialize,
+            body: &S,
         ) -> axum::response::Response {
             use tower::util::ServiceExt;
             let request = axum::http::Request::builder()
-                .method(axum::http::Method::PUT)
+                .method(method)
                 .uri(uri)
                 .header(axum::http::header::CONTENT_TYPE, "application/json")
                 .body(axum::body::Body::from(
@@ -209,6 +238,22 @@ mod tests {
                 ))
                 .expect("requête bien formée");
             self.oneshot(request).await.expect("appel du routeur")
+        }
+
+        async fn oneshot_put_json<S: serde::Serialize + Sync>(
+            self,
+            uri: &str,
+            body: &S,
+        ) -> axum::response::Response {
+            self.oneshot_json(axum::http::Method::PUT, uri, body).await
+        }
+
+        async fn oneshot_post_json<S: serde::Serialize + Sync>(
+            self,
+            uri: &str,
+            body: &S,
+        ) -> axum::response::Response {
+            self.oneshot_json(axum::http::Method::POST, uri, body).await
         }
     }
 }

@@ -9,6 +9,11 @@ const router = createRouter({
       name: 'home',
       component: HomeView,
     },
+    {
+      path: '/dab',
+      name: 'dab',
+      component: () => import('../views/DabView.vue'),
+    },
   ],
 })
 

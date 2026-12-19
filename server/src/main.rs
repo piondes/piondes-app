@@ -33,10 +33,17 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let port = config.http_port;
 
     let (event_tx, _event_rx) = broadcast::channel(64);
+    let config = Arc::new(RwLock::new(config));
+    let dab = Arc::new(sources::dab::DabManager::new(
+        config.clone(),
+        config_path.clone(),
+        event_tx.clone(),
+    ));
     let state = AppState {
         config_path,
-        config: Arc::new(RwLock::new(config)),
+        config,
         events: event_tx,
+        dab,
     };
 
     let app = api::router(state);

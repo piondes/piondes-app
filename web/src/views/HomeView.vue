@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { useRouter } from 'vue-router'
 
 import { SOURCE_LABELS, SOURCE_ORDER, type SourceKind } from '@/api/client'
 import { useSourcesStore } from '@/stores/sources'
 
 const store = useSourcesStore()
+const router = useRouter()
 
 const statusesByKind = computed(() => {
   const map = new Map<SourceKind, { available: boolean; detail: string | null }>()
@@ -21,6 +23,7 @@ const volume = computed({
 
 function selectSource(kind: SourceKind) {
   void store.setActiveSource(kind)
+  if (kind === 'dab') void router.push('/dab')
 }
 </script>
 
