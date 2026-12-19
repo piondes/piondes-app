@@ -98,23 +98,65 @@ impl Config {
 
     /// Charge la configuration ; en cas d'absence ou d'erreur, retourne la
     /// valeur par défaut (premier démarrage ou fichier corrompu).
+    ///
+    /// ATTENTION : si le fallback se déclenche alors que le fichier existe,
+    /// la prochaine sauvegarde l'écrasera avec des valeurs par défaut. Le
+    /// niveau ERROR et la copie `.bak` faite par `save` permettent de s'en
+    /// apercevoir et de récupérer l'ancien fichier.
     pub fn load_or_default(path: &Path) -> Self {
         match Self::load(path) {
             Ok(config) => config,
             Err(err) => {
-                tracing::warn!(path = %path.display(), error = %err, "configuration non chargée, valeurs par défaut");
+                if path.exists() {
+                    tracing::error!(
+                        path = %path.display(),
+                        error = %err,
+                        "fichier de configuration illisible : valeurs par défaut chargées. \
+                         L'ancien fichier est recopié en .bak à la prochaine sauvegarde."
+                    );
+                } else {
+                    tracing::info!(path = %path.display(), "aucune configuration : premier démarrage");
+                }
                 Self::default()
             }
         }
     }
 
+    /// Chemin de la sauvegarde de la génération précédente.
+    fn backup_path(path: &Path) -> std::path::PathBuf {
+        let mut name = path
+            .file_name()
+            .map(|n| n.to_os_string())
+            .unwrap_or_else(|| std::ffi::OsString::from("config.toml"));
+        name.push(".bak");
+        path.with_file_name(name)
+    }
+
+    /// Persiste la configuration :
+    /// 1. recopie le fichier existant en `<chemin>.bak` (récupération : un
+    ///    binaire ancien qui ignore des champs récents, ou une corruption,
+    ///    ne détruit plus définitivement les données) ;
+    /// 2. écrit dans un fichier temporaire puis renomme (écriture atomique :
+    ///    jamais de fichier tronqué si le processus meurt au milieu).
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)?;
             }
         }
-        std::fs::write(path, toml::to_string_pretty(self)?)?;
+        if path.exists() {
+            let backup = Self::backup_path(path);
+            if let Err(err) = std::fs::copy(path, &backup) {
+                tracing::warn!(
+                    backup = %backup.display(),
+                    error = %err,
+                    "impossible de recopier la configuration en .bak"
+                );
+            }
+        }
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(&tmp, toml::to_string_pretty(self)?)?;
+        std::fs::rename(&tmp, path)?;
         Ok(())
     }
 
@@ -232,6 +274,51 @@ mod tests {
         .expect("champs inconnus tolérés");
         assert_eq!(config.http_port, 1234);
         assert_eq!(config.soloist_device_name, "Salon");
+    }
+
+    #[test]
+    fn old_schema_load_preserves_dab_favorites() {
+        // Fichier écrit par une version antérieure : champ renommé depuis
+        // (dab_player_path), champs récents absents, favoris DAB présents.
+        // Le chargement doit réussir et conserver les favoris.
+        let config: Config = toml::from_str(
+            "http_port = 8080\n\
+             volume = 53\n\
+             dab_player_path = \"mpv\"\n\
+             dab_favorites = [{ channel = \"12A\", sid = \"1\", label = \"France Info\" }]\n",
+        )
+        .expect("schéma ancien chargé");
+        assert_eq!(config.media_player_path, "mpv");
+        assert!(config.radio_stations.is_empty());
+        assert_eq!(config.dab_favorites.len(), 1);
+        assert_eq!(config.dab_favorites[0].label, "France Info");
+    }
+
+    #[test]
+    fn save_keeps_previous_generation_as_backup() {
+        let path = temp_config_path("backup");
+        let backup = Config::backup_path(&path);
+
+        let old = Config {
+            volume: 42,
+            ..Config::default()
+        };
+        old.save(&path).expect("première sauvegarde");
+        let new = Config {
+            volume: 50,
+            ..Config::default()
+        };
+        new.save(&path).expect("seconde sauvegarde");
+
+        // Le fichier courant contient la nouvelle génération...
+        let current = Config::load(&path).expect("rechargement");
+        assert_eq!(current.volume, 50);
+        // ...et le .bak la précédente : récupérable après écrasement accidentel.
+        let previous = Config::load(&backup).expect("rechargement du .bak");
+        assert_eq!(previous.volume, 42);
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&backup);
     }
 
     #[test]
