@@ -7,7 +7,8 @@ web/dist/
 web/*.local
 
 # Configuration locale (peut contenir des identifiants d'appareil)
-config.toml
+/config.toml
+server/config.toml
 
 # IDE / OS
 .idea/

@@ -158,6 +158,16 @@ cd web && npm run lint
 
 Déploiement sur le Pi : `install/` contient le script d'installation (paquets système, build/install du backend, build du front, unités systemd, overlay DT pour le DAC, règle udev RTL-SDR, téléchargement de Soloist interactif). Développement croisé : compiler pour `aarch64-unknown-linux-gnu` ou build natif sur le Pi.
 
+Cross-compilation depuis un PC x86_64 (guide complet : `INSTALL.md` §5) — `server/.cargo/config.toml` câble le linker `aarch64-linux-gnu-gcc` (paquet `gcc-aarch64-linux-gnu`, cible rustup `aarch64-unknown-linux-gnu`) :
+
+```sh
+cd web && npm install && npm run build && cd ..   # front embarqué AVANT le backend
+cd server && cargo build --release --target aarch64-unknown-linux-gnu
+# binaire : target/aarch64-unknown-linux-gnu/release/piondes
+```
+
+Piège glibc : un binaire cross-compilé peut refuser de démarrer sur le Pi si la glibc du PC est plus récente que celle du Trixie (« version `GLIBC_2.xx' not found ») — repli : l'outil `cross` (Docker).
+
 ## Hors périmètre (pour l'instant)
 
 - Pas de streaming vers des enceintes AirPlay/Chromecast.

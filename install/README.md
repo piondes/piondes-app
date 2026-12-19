@@ -15,6 +15,8 @@ sudo install -m 0755 server/target/release/piondes /usr/local/bin/
 
 `install.sh` automatise l'ensemble (paquets, udev, config, service).
 
+Plus rapide : compiler le binaire aarch64 depuis un PC (cross-compilation) — voir `INSTALL.md` §5 à la racine ; `server/.cargo/config.toml` fournit le linker, il reste à installer `gcc-aarch64-linux-gnu` et la cible rustup `aarch64-unknown-linux-gnu`, puis `cargo build --release --target aarch64-unknown-linux-gnu`. Le reste de `install.sh` (paquets, service, helper sudo, udev) se fait toujours sur le Pi.
+
 ## Points manuels, hors périmètre du script
 
 1. **DAC I2S** : réglable depuis l'interface (page Réglages, section

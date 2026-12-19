@@ -93,7 +93,52 @@ journalctl --user -u piondes -f      # suivi des logs
 
 L'interface est disponible sur `http://<ip-du-pi>:8080/`.
 
-## 5. Outils hors périmètre du script
+## 5. Cross-compilation depuis un PC (optionnel, plus rapide)
+
+Compiler sur le Pi est lent : un PC x86_64 peut produire le binaire
+aarch64 en quelques minutes. Le projet n'a que des dépendances Rust
+pures (rustls, zbus — pas d'openssl ni de lib C), la
+cross-compilation ne demande que le linker.
+
+Sur le PC (une seule fois) :
+
+```sh
+rustup target add aarch64-unknown-linux-gnu
+sudo apt install -y gcc-aarch64-linux-gnu
+```
+
+Le dépôt fournit `server/.cargo/config.toml` qui câble le bon
+linker. Ensuite, front d'abord (embarqué dans le binaire par
+rust-embed), puis backend :
+
+```sh
+cd web && npm install && npm run build && cd ..
+cd server && cargo build --release --target aarch64-unknown-linux-gnu
+```
+
+Le binaire est dans
+`server/target/aarch64-unknown-linux-gnu/release/piondes`. Déploiement
+sur le Pi :
+
+```sh
+scp server/target/aarch64-unknown-linux-gnu/release/piondes pi@<ip>:/tmp/
+# puis sur le Pi :
+sudo install -m 0755 /tmp/piondes /usr/local/bin/piondes
+systemctl --user restart piondes
+```
+
+**Attention glibc** : le binaire est lié aux libs aarch64 du PC ; si
+le PC a une glibc plus récente que le Trixie du Pi, il refusera de
+démarrer (« version `GLIBC_2.xx' not found »). L'alternative fiable
+est [cross](https://github.com/rust-embedded/cross) (build dans
+Docker, environnement contrôlé) :
+
+```sh
+cargo install cross
+cd server && cross build --release --target aarch64-unknown-linux-gnu
+```
+
+## 6. Outils hors périmètre du script
 
 ### 5.1 Soloist (Spotify Connect)
 
@@ -147,7 +192,7 @@ la disponibilité de chaque outil.
 Les serveurs Snapcast d'autres machines restent utilisables tel quels :
 renseignez simplement leur adresse dans la page Multiroom.
 
-## 6. Vérification
+## 7. Vérification
 
 1. Ouvrez `http://<ip-du-pi>:8080/`.
 2. Page Réglages : tous les outils installés doivent afficher
@@ -158,7 +203,7 @@ renseignez simplement leur adresse dans la page Multiroom.
 5. Page Multiroom : démarrez le serveur local, activez le partage —
    l'audio du Pi est poussé vers les autres pièces.
 
-## 7. Mise à jour
+## 8. Mise à jour
 
 ```sh
 cd piondes-app
@@ -169,7 +214,7 @@ sudo install -m 0755 target/release/piondes /usr/local/bin/piondes
 systemctl --user restart piondes
 ```
 
-## 8. Dépannage
+## 9. Dépannage
 
 | Symptôme | Piste |
 |---|---|
