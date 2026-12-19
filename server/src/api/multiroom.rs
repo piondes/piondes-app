@@ -1,0 +1,67 @@
+//! Routes REST de la source multiroom Snapcast (mode « client »).
+
+use axum::{extract::State, routing::get, Json, Router};
+
+use super::{ApiError, AppState};
+use crate::sources::snapcast::{MultiroomError, MultiroomStatus};
+
+pub fn routes() -> Router<AppState> {
+    Router::new().route(
+        "/api/multiroom",
+        get(multiroom_status)
+            .post(multiroom_start)
+            .delete(multiroom_stop),
+    )
+}
+
+async fn multiroom_status(State(state): State<AppState>) -> Json<MultiroomStatus> {
+    Json(state.multiroom.status().await)
+}
+
+/// Rejoint le snapserver configuré (redémarre le client s'il tournait :
+/// applique les réglages courants).
+async fn multiroom_start(State(state): State<AppState>) -> Result<Json<MultiroomStatus>, ApiError> {
+    Ok(Json(state.multiroom.start().await?))
+}
+
+/// Quitte le multiroom.
+async fn multiroom_stop(State(state): State<AppState>) -> Json<MultiroomStatus> {
+    Json(state.multiroom.stop().await)
+}
+
+impl From<MultiroomError> for ApiError {
+    fn from(err: MultiroomError) -> Self {
+        match &err {
+            MultiroomError::NoHost => ApiError::Invalid(err.to_string()),
+            _ => ApiError::Unavailable(err.to_string()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::api::tests::{test_state, OneShotExt};
+
+    #[tokio::test]
+    async fn multiroom_status_stopped_by_default() {
+        let response = crate::api::router(test_state())
+            .oneshot_get("/api/multiroom")
+            .await;
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("corps de réponse");
+        let status: serde_json::Value = serde_json::from_slice(&body).expect("JSON valide");
+        assert_eq!(status["running"], false);
+        assert_eq!(status["connected"], false);
+        assert_eq!(status["host"], serde_json::Value::Null);
+    }
+
+    #[tokio::test]
+    async fn multiroom_start_without_host_returns_400() {
+        let response = crate::api::router(test_state())
+            .oneshot_post_json("/api/multiroom", &serde_json::json!({}))
+            .await;
+        assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+    }
+}

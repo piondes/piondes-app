@@ -29,6 +29,11 @@ const router = createRouter({
       name: 'bluetooth',
       component: () => import('../views/BluetoothView.vue'),
     },
+    {
+      path: '/multiroom',
+      name: 'multiroom',
+      component: () => import('../views/MultiroomView.vue'),
+    },
   ],
 })
 

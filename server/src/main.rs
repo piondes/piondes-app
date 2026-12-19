@@ -70,6 +70,7 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         config_path.clone(),
         event_tx.clone(),
     );
+    let multiroom = sources::snapcast::MultiroomManager::new(config.clone(), event_tx.clone());
     // Les stations trouvées par le dernier scan sont conservées entre deux
     // démarrages du serveur.
     dab.restore_last_scan().await;
@@ -85,6 +86,7 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         spotify,
         radio,
         bluetooth,
+        multiroom,
     };
 
     // Exclusivité des sources, côté Bluetooth : quand un téléphone démarre
@@ -161,6 +163,26 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         tracing::info!(path = %soloist_path, "Soloist absent : pas de démarrage automatique");
     }
 
+    // Multiroom : si un snapserver est configuré, le Pi le rejoint
+    // automatiquement (même principe que Soloist).
+    {
+        let host = state.config.read().await.snapserver_host.clone();
+        let configured = host
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|host| !host.is_empty());
+        if configured {
+            let multiroom = state.multiroom.clone();
+            tokio::spawn(async move {
+                if let Err(err) = multiroom.start().await {
+                    tracing::warn!(error = %err, "rejoindre le multiroom a échoué");
+                }
+            });
+        } else {
+            tracing::info!("multiroom : aucun snapserver configuré");
+        }
+    }
+
     let server = axum::serve(listener, app).with_graceful_shutdown(shutdown_signal());
     let result = server.await;
 
@@ -170,6 +192,7 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     state.dab.stop().await;
     state.spotify.stop().await;
     state.radio.stop_playback().await;
+    state.multiroom.stop().await;
 
     result?;
     Ok(())

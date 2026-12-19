@@ -374,3 +374,28 @@ export function bluetoothForgetDevice(address: string): Promise<BluetoothStatus>
     body: JSON.stringify({ address }),
   })
 }
+
+// --- Multiroom Snapcast (snapclient) ---
+
+export interface MultiroomStatus {
+  running: boolean
+  connected: boolean
+  host: string | null
+  port: number
+  latency: number
+  detail: string | null
+}
+
+export function fetchMultiroomStatus(): Promise<MultiroomStatus> {
+  return requestJson<MultiroomStatus>('/api/multiroom')
+}
+
+/** Rejoint le snapserver configuré (redémarre le client : applique les réglages). */
+export function startMultiroom(): Promise<MultiroomStatus> {
+  return postJson<MultiroomStatus>('/api/multiroom', {})
+}
+
+/** Quitte le multiroom. */
+export function stopMultiroom(): Promise<MultiroomStatus> {
+  return requestJson<MultiroomStatus>('/api/multiroom', { method: 'DELETE' })
+}

@@ -22,6 +22,12 @@ pub struct Config {
     pub dab_channel: String,
     /// Hôte du snapserver distant pour le multiroom.
     pub snapserver_host: Option<String>,
+    /// Port du snapserver distant (contrôle et flux, défaut 1704).
+    pub snapserver_port: u16,
+    /// Chemin du binaire snapclient (multiroom, mode « client »).
+    pub snapclient_path: String,
+    /// Latence du périphérique de sortie snapclient (0 = défaut serveur).
+    pub snapclient_latency: u16,
     /// Partage des sources locales vers le multiroom (mode « partage »).
     pub multiroom_sharing: bool,
     /// Port de l'API WebSocket locale de Soloist (cf. sa documentation).
@@ -73,6 +79,9 @@ impl Default for Config {
             volume: 50,
             dab_channel: String::from("12A"),
             snapserver_host: None,
+            snapserver_port: 1704,
+            snapclient_path: String::from("snapclient"),
+            snapclient_latency: 0,
             multiroom_sharing: false,
             soloist_ws_port: 8300,
             soloist_path: String::from("/usr/local/bin/soloist"),
@@ -179,6 +188,9 @@ impl Config {
         }
         if self.welle_http_port == 0 {
             return Err(String::from("welle_http_port doit être différent de zéro"));
+        }
+        if self.snapserver_port == 0 {
+            return Err(String::from("snapserver_port doit être différent de zéro"));
         }
         if self.welle_cli_path.trim().is_empty() || self.media_player_path.trim().is_empty() {
             return Err(String::from(

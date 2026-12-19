@@ -82,6 +82,10 @@ fn is_stale_child(argv: &[String], config: &Config) -> bool {
     if argv0 == &config.welle_cli_path {
         return true;
     }
+    // snapclient : binaire configuré (multiroom).
+    if argv0 == &config.snapclient_path {
+        return true;
+    }
     // Lecteur (mpv) : binaire configuré ET arguments exacts de piondes
     // (--no-video --really-quiet), pour ne jamais tuer le lecteur d'une
     // autre utilisation de la machine.

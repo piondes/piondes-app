@@ -1,5 +1,6 @@
 pub mod bluetooth;
 pub mod dab;
+pub mod multiroom;
 pub mod radio;
 pub mod spotify;
 pub mod ws;
@@ -20,7 +21,7 @@ use crate::{
     config::Config,
     sources::{
         self, bluetooth::BluetoothManager, dab::DabManager, radio::RadioManager,
-        spotify::SpotifyManager,
+        snapcast::MultiroomManager, spotify::SpotifyManager,
     },
 };
 
@@ -33,6 +34,7 @@ pub struct AppState {
     pub spotify: Arc<SpotifyManager>,
     pub radio: Arc<RadioManager>,
     pub bluetooth: Arc<BluetoothManager>,
+    pub multiroom: Arc<MultiroomManager>,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -43,6 +45,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/ws", get(ws::handler))
         .merge(bluetooth::routes())
         .merge(dab::routes())
+        .merge(multiroom::routes())
         .merge(spotify::routes())
         .merge(radio::routes())
         .fallback(static_handler)
@@ -140,7 +143,16 @@ async fn put_config(
 }
 
 async fn list_sources(State(state): State<AppState>) -> Json<Vec<sources::SourceStatus>> {
-    Json(sources::all_statuses(&state.dab, &state.spotify, &state.bluetooth, &state.radio).await)
+    Json(
+        sources::all_statuses(
+            &state.dab,
+            &state.spotify,
+            &state.bluetooth,
+            &state.multiroom,
+            &state.radio,
+        )
+        .await,
+    )
 }
 
 /// Une seule source « logique » ne joue à la fois : quand une source reçoit
@@ -270,6 +282,7 @@ pub mod tests {
             events.clone(),
         ));
         let bluetooth = BluetoothManager::new(config.clone(), config_path.clone(), events.clone());
+        let multiroom = MultiroomManager::new(config.clone(), events.clone());
         AppState {
             config_path,
             config,
@@ -278,6 +291,7 @@ pub mod tests {
             spotify,
             radio,
             bluetooth,
+            multiroom,
         }
     }
 

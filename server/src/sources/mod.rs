@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use bluetooth::BluetoothManager;
 use dab::DabManager;
 use radio::RadioManager;
+use snapcast::MultiroomManager;
 use spotify::SpotifyManager;
 
 /// Source « logique » active dans l'UI. Une seule à la fois.
@@ -45,13 +46,14 @@ pub async fn all_statuses(
     dab: &DabManager,
     spotify: &SpotifyManager,
     bluetooth: &BluetoothManager,
+    multiroom: &MultiroomManager,
     radio: &RadioManager,
 ) -> Vec<SourceStatus> {
     vec![
         dab.source_status().await,
         spotify.source_status().await,
         bluetooth.source_status().await,
-        snapcast::SnapcastSource.status(),
+        multiroom.source_status().await,
         radio.source_status().await,
     ]
 }
@@ -114,7 +116,11 @@ mod tests {
             std::env::temp_dir().join("piondes-bluetooth-sources-test.toml"),
             events.clone(),
         );
-        let statuses = all_statuses(&dab, &spotify, &bluetooth, &radio).await;
+        let multiroom = MultiroomManager::new(
+            std::sync::Arc::new(tokio::sync::RwLock::new(crate::config::Config::default())),
+            events.clone(),
+        );
+        let statuses = all_statuses(&dab, &spotify, &bluetooth, &multiroom, &radio).await;
         assert_eq!(statuses.len(), kinds.len());
         for (status, kind) in statuses.iter().zip(kinds) {
             assert_eq!(status.kind, kind);
