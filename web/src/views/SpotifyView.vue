@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 
 import type { AppConfig } from '@/api/client'
 import { useSpotifyStore } from '@/stores/spotify'
@@ -7,6 +8,7 @@ import { useSourcesStore } from '@/stores/sources'
 
 const spotify = useSpotifyStore()
 const sources = useSourcesStore()
+const { t } = useI18n({ useScope: 'global' })
 
 const settings = ref<AppConfig | null>(null)
 const settingsOpen = ref(false)
@@ -82,7 +84,7 @@ function onSeek(event: Event) {
   </div>
 
   <!-- État de la source -->
-  <section aria-label="État Spotify" class="rounded-lg border border-slate-800 bg-slate-900 p-4">
+  <section :aria-label="t('spotify.statusAria')" class="rounded-lg border border-slate-800 bg-slate-900 p-4">
     <div class="flex flex-wrap items-center gap-3">
       <button
         v-if="!spotify.state?.running"
@@ -91,7 +93,7 @@ function onSeek(event: Event) {
         :disabled="spotify.loading"
         @click="spotify.start()"
       >
-        Démarrer Soloist
+        {{ t('spotify.startSoloist') }}
       </button>
       <button
         v-else
@@ -100,31 +102,31 @@ function onSeek(event: Event) {
         :disabled="spotify.loading"
         @click="spotify.stop()"
       >
-        Arrêter Soloist
+        {{ t('spotify.stopSoloist') }}
       </button>
       <span class="ml-auto text-sm">
         <template v-if="!spotify.state?.running">
-          <span class="text-slate-500">Soloist arrêté</span>
+          <span class="text-slate-500">{{ t('spotify.stopped') }}</span>
         </template>
         <template v-else-if="!spotify.state.logged_in">
-          <span class="text-amber-400">Lancé, Spotify non connecté — lancez Spotify et choisissez « {{ spotify.state.device_name ?? 'PiOndes' }} »</span>
+          <span class="text-amber-400">{{ t('spotify.notLoggedIn', { device: spotify.state.device_name ?? 'PiOndes' }) }}</span>
         </template>
         <template v-else-if="!spotify.state.is_active">
-          <span class="text-slate-400">Connecté, en attente —
+          <span class="text-slate-400">{{ t('spotify.connectedWaiting') }}
             <button type="button" class="underline hover:text-slate-100" @click="spotify.activate()">
-              devenir l'appareil actif
+              {{ t('spotify.activate') }}
             </button>
           </span>
         </template>
         <template v-else>
-          <span class="text-emerald-400">Appareil Spotify Connect actif</span>
+          <span class="text-emerald-400">{{ t('spotify.activeDevice') }}</span>
         </template>
       </span>
     </div>
   </section>
 
   <!-- Lecture en cours -->
-  <section v-if="spotify.state?.track" aria-label="Lecture en cours" class="mt-4 rounded-lg border border-emerald-500/50 bg-emerald-500/10 p-4">
+  <section v-if="spotify.state?.track" :aria-label="t('spotify.nowPlaying')" class="mt-4 rounded-lg border border-emerald-500/50 bg-emerald-500/10 p-4">
     <div class="flex gap-4">
       <img
         v-if="spotify.state.track.cover_url"
@@ -134,7 +136,7 @@ function onSeek(event: Event) {
       >
       <div class="min-w-0 flex-1">
         <h2 class="truncate text-base font-medium text-emerald-200">
-          {{ spotify.state.track.name ?? 'Morceau inconnu' }}
+          {{ spotify.state.track.name ?? t('spotify.unknownTrack') }}
         </h2>
         <p class="mt-1 truncate text-sm text-slate-300">
           {{ spotify.state.track.artists.join(', ') }}
@@ -149,7 +151,7 @@ function onSeek(event: Event) {
             max="100"
             step="0.1"
             :value="progressPercent"
-            aria-label="Position dans le morceau"
+            :aria-label="t('spotify.seekAria')"
             class="w-full accent-emerald-500"
             @input="onSeek"
           >
@@ -170,7 +172,7 @@ function onSeek(event: Event) {
           :disabled="spotify.loading"
           @click="spotify.prev()"
         >
-          Préc.
+          {{ t('spotify.prev') }}
         </button>
         <button
           type="button"
@@ -178,7 +180,7 @@ function onSeek(event: Event) {
           :disabled="spotify.loading || !spotify.state.logged_in"
           @click="spotify.isPlaying ? spotify.pause() : spotify.play()"
         >
-          {{ spotify.isPlaying ? 'Pause' : 'Lecture' }}
+          {{ spotify.isPlaying ? t('spotify.pause') : t('spotify.play') }}
         </button>
         <button
           type="button"
@@ -186,7 +188,7 @@ function onSeek(event: Event) {
           :disabled="spotify.loading"
           @click="spotify.next()"
         >
-          Suiv.
+          {{ t('spotify.next') }}
         </button>
       </div>
       <div class="flex items-center gap-2 text-sm">
@@ -197,19 +199,19 @@ function onSeek(event: Event) {
           :disabled="spotify.loading"
           @click="spotify.setShuffle(!spotify.state.shuffle)"
         >
-          Aléatoire
+          {{ t('spotify.shuffle') }}
         </button>
         <button
           type="button"
           class="rounded px-2 py-1"
           :class="spotify.state.repeat !== 'off' ? 'bg-emerald-500/20 text-emerald-300' : 'text-slate-500 hover:text-slate-300'"
           :disabled="spotify.loading"
-          :title="isLastRepeat ? 'Répète le morceau' : 'Répète le contexte'"
+          :title="isLastRepeat ? t('spotify.repeatTrackTitle') : t('spotify.repeatContextTitle')"
           @click="spotify.setRepeat(isLastRepeat ? 'off' : 'context')"
         >
-          {{ isLastRepeat ? 'Répéter 1' : 'Répéter' }}
+          {{ isLastRepeat ? t('spotify.repeatOne') : t('spotify.repeat') }}
         </button>
-        <div class="flex w-32 items-center gap-2" aria-label="Volume Spotify">
+        <div class="flex w-32 items-center gap-2" :aria-label="t('spotify.volumeAria')">
           <input
             type="range"
             min="0"
@@ -224,34 +226,34 @@ function onSeek(event: Event) {
   </section>
 
   <!-- Configuration Soloist -->
-  <section aria-label="Configuration Soloist" class="mt-4 rounded-lg border border-slate-800 bg-slate-900 p-4">
+  <section :aria-label="t('spotify.configTitle')" class="mt-4 rounded-lg border border-slate-800 bg-slate-900 p-4">
     <div class="flex items-center justify-between">
-      <h2 class="text-sm text-slate-400">Configuration Soloist</h2>
+      <h2 class="text-sm text-slate-400">{{ t('spotify.configTitle') }}</h2>
       <button
         type="button"
         class="rounded border border-slate-600 px-2 py-1 text-xs text-slate-200 hover:border-slate-400"
         @click="settingsOpen ? (settingsOpen = false) : openSettings()"
       >
-        {{ settingsOpen ? 'Fermer' : 'Modifier' }}
+        {{ settingsOpen ? t('spotify.close') : t('spotify.modify') }}
       </button>
     </div>
     <p v-if="!settingsOpen" class="mt-2 text-sm text-slate-500">
-      Clé d'API, nom d'appareil, chemins et options de Soloist.
+      {{ t('spotify.configSummary') }}
     </p>
 
     <form v-else-if="settings" class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2" @submit.prevent="saveSettings">
       <label class="text-sm text-slate-400">
-        Clé d'API Soloist
+        {{ t('spotify.apiKeyLabel') }}
         <input
           v-model="settings.soloist_api_key"
           type="password"
           autocomplete="off"
           class="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
         >
-        <span class="mt-1 block text-xs text-slate-600">Laisser masqué pour conserver la clé actuelle ; vider pour l'effacer.</span>
+        <span class="mt-1 block text-xs text-slate-600">{{ t('spotify.apiKeyHint') }}</span>
       </label>
       <label class="text-sm text-slate-400">
-        Nom d'appareil Spotify Connect
+        {{ t('spotify.deviceNameLabel') }}
         <input
           v-model="settings.soloist_device_name"
           type="text"
@@ -260,7 +262,7 @@ function onSeek(event: Event) {
         >
       </label>
       <label class="text-sm text-slate-400">
-        Chemin du binaire Soloist
+        {{ t('spotify.pathLabel') }}
         <input
           v-model="settings.soloist_path"
           type="text"
@@ -269,7 +271,7 @@ function onSeek(event: Event) {
         >
       </label>
       <label class="text-sm text-slate-400">
-        Port de l'API WebSocket Soloist
+        {{ t('spotify.wsPortLabel') }}
         <input
           v-model.number="settings.soloist_ws_port"
           type="number"
@@ -280,7 +282,7 @@ function onSeek(event: Event) {
         >
       </label>
       <label class="text-sm text-slate-400">
-        Répertoire de données (vide = défaut)
+        {{ t('spotify.dataDirLabel') }}
         <input
           v-model="settings.soloist_data_dir"
           type="text"
@@ -288,7 +290,7 @@ function onSeek(event: Event) {
         >
       </label>
       <label class="text-sm text-slate-400">
-        Répertoire de cache (vide = défaut)
+        {{ t('spotify.cacheDirLabel') }}
         <input
           v-model="settings.soloist_cache_dir"
           type="text"
@@ -296,7 +298,7 @@ function onSeek(event: Event) {
         >
       </label>
       <label class="text-sm text-slate-400">
-        Cache max (Mo, vide = illimité, 0 = illimité)
+        {{ t('spotify.cacheSizeLabel') }}
         <input
           v-model.number="settings.soloist_cache_size_mb"
           type="number"
@@ -305,7 +307,7 @@ function onSeek(event: Event) {
         >
       </label>
       <label class="text-sm text-slate-400">
-        Nœud PipeWire de sortie (vide = défaut)
+        {{ t('spotify.audioDeviceLabel') }}
         <input
           v-model="settings.soloist_audio_device"
           type="text"
@@ -313,7 +315,7 @@ function onSeek(event: Event) {
         >
       </label>
       <label class="text-sm text-slate-400">
-        Volume initial (0-100)
+        {{ t('spotify.initialVolumeLabel') }}
         <input
           v-model.number="settings.soloist_initial_volume"
           type="number"
@@ -329,10 +331,10 @@ function onSeek(event: Event) {
           class="rounded bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
           :disabled="spotify.loading"
         >
-          Enregistrer
+          {{ t('common.save') }}
         </button>
       </div>
     </form>
-    <p v-else class="mt-3 text-sm text-slate-500">Configuration indisponible.</p>
+    <p v-else class="mt-3 text-sm text-slate-500">{{ t('spotify.configUnavailable') }}</p>
   </section>
 </template>

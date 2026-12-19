@@ -77,15 +77,6 @@ export function updateBootConfig(patch: {
   })
 }
 
-/** Libellés affichés dans l'UI (interface en français). */
-export const SOURCE_LABELS: Record<SourceKind, string> = {
-  dab: 'Radio DAB+',
-  spotify: 'Spotify',
-  radio: 'Radio internet',
-  bluetooth: 'Bluetooth',
-  multiroom: 'Multiroom',
-}
-
 export const SOURCE_ORDER: SourceKind[] = ['dab', 'spotify', 'radio', 'bluetooth', 'multiroom']
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {

@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 
 import { useBluetoothStore } from '@/stores/bluetooth'
 
 const bt = useBluetoothStore()
+const { t } = useI18n({ useScope: 'global' })
 const deviceName = ref('')
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
@@ -42,19 +44,19 @@ function togglePairable() {
   </div>
 
   <div v-if="!bt.status?.adapter_present" class="rounded-lg border border-amber-500/50 bg-amber-500/10 p-4 text-sm text-amber-200">
-    Aucun adaptateur Bluetooth détecté. Vérifiez que le service BlueZ est actif.
+    {{ t('bluetooth.noAdapter') }}
   </div>
 
   <template v-else>
     <!-- Streaming en cours -->
-    <section v-if="bt.status.streaming" aria-label="Réception en cours" class="rounded-lg border border-emerald-500/50 bg-emerald-500/10 p-4">
+    <section v-if="bt.status.streaming" :aria-label="t('bluetooth.streamingAria')" class="rounded-lg border border-emerald-500/50 bg-emerald-500/10 p-4">
       <div class="flex items-center justify-between gap-4">
         <div class="min-w-0">
           <h2 class="truncate text-base font-medium text-emerald-200">
             {{ bt.status.streaming.name }}
           </h2>
           <p class="mt-1 text-xs text-slate-400">
-            Réception Bluetooth{{ bt.status.streaming.codec ? ` · codec ${bt.status.streaming.codec}` : '' }}
+            {{ t('bluetooth.streaming') }}{{ bt.status.streaming.codec ? t('bluetooth.codec', { codec: bt.status.streaming.codec }) : '' }}
           </p>
         </div>
         <button
@@ -64,16 +66,16 @@ function togglePairable() {
           :disabled="bt.loading"
           @click="bt.disconnect(bt.status!.streaming!.address)"
         >
-          Déconnecter l'appareil
+          {{ t('bluetooth.disconnectDevice') }}
         </button>
       </div>
     </section>
 
     <!-- Réglages de l'enceinte -->
-    <section aria-label="Réglages Bluetooth" class="mt-4 rounded-lg border border-slate-800 p-4">
-      <h2 class="mb-3 text-sm text-slate-400">Réglages de l'enceinte</h2>
+    <section :aria-label="t('bluetooth.settingsTitle')" class="mt-4 rounded-lg border border-slate-800 p-4">
+      <h2 class="mb-3 text-sm text-slate-400">{{ t('bluetooth.settingsTitle') }}</h2>
       <form class="flex flex-wrap items-center gap-3" @submit.prevent="saveName">
-        <label for="bt-name" class="text-sm text-slate-300">Nom visible</label>
+        <label for="bt-name" class="text-sm text-slate-300">{{ t('bluetooth.visibleName') }}</label>
         <input
           id="bt-name"
           v-model="deviceName"
@@ -86,7 +88,7 @@ function togglePairable() {
           class="rounded bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
           :disabled="bt.loading || !nameDirty"
         >
-          Renommer
+          {{ t('bluetooth.rename') }}
         </button>
       </form>
       <div class="mt-4 flex flex-wrap gap-6">
@@ -97,7 +99,7 @@ function togglePairable() {
             :checked="bt.status.discoverable"
             @change="toggleDiscoverable"
           />
-          Visible par les nouveaux téléphones
+          {{ t('bluetooth.discoverable') }}
         </label>
         <label class="flex items-center gap-2 text-sm text-slate-300">
           <input
@@ -106,24 +108,23 @@ function togglePairable() {
             :checked="bt.status.pairable"
             @change="togglePairable"
           />
-          Appairage accepté (sans confirmation)
+          {{ t('bluetooth.pairable') }}
         </label>
       </div>
       <p class="mt-2 text-xs text-slate-500">
-        Connectez-vous depuis votre téléphone comme à une enceinte classique : la lecture démarre
-        automatiquement et coupe les autres sources.
+        {{ t('bluetooth.hint') }}
       </p>
     </section>
 
     <!-- Appareils connus -->
-    <section aria-label="Appareils connus" class="mt-4">
-      <h2 class="mb-2 text-sm text-slate-400">Appareils ({{ bt.status.devices.length }})</h2>
+    <section :aria-label="t('bluetooth.knownDevices')" class="mt-4">
+      <h2 class="mb-2 text-sm text-slate-400">{{ t('bluetooth.devices', { count: bt.status.devices.length }) }}</h2>
       <div v-if="!bt.status.devices.length" class="rounded-lg border border-slate-800 bg-slate-900 p-6 text-center">
         <p class="text-sm text-slate-400">
-          Aucun appareil appairé pour l'instant.
+          {{ t('bluetooth.noDevicesTitle') }}
         </p>
         <p class="mt-1 text-sm text-slate-500">
-          Rendez l'enceinte visible puis appairez-la depuis votre téléphone.
+          {{ t('bluetooth.noDevicesHint') }}
         </p>
       </div>
       <ul v-else class="divide-y divide-slate-800 overflow-hidden rounded-lg border border-slate-800">
@@ -139,8 +140,8 @@ function togglePairable() {
             </span>
             <span class="block text-xs text-slate-500">
               {{ device.address }}
-              <template v-if="device.connected"> · connecté</template>
-              <template v-if="bt.status.streaming?.address === device.address"> · en cours de lecture</template>
+              <template v-if="device.connected">{{ t('bluetooth.connected') }}</template>
+              <template v-if="bt.status.streaming?.address === device.address">{{ t('bluetooth.streamingNow') }}</template>
             </span>
           </span>
           <span class="flex shrink-0 items-center gap-2">
@@ -148,7 +149,7 @@ function togglePairable() {
               type="button"
               class="rounded px-1.5 py-0.5 text-sm"
               :class="device.trusted ? 'text-amber-400' : 'text-slate-500 hover:text-amber-300'"
-              :title="device.trusted ? 'Retirer la confiance (reconnexion manuelle)' : 'Faire confiance (reconnexion automatique)'"
+              :title="device.trusted ? t('bluetooth.trustRemove') : t('bluetooth.trustAdd')"
               @click="bt.setTrust(device.address, !device.trusted)"
             >
               {{ device.trusted ? '★' : '☆' }}
@@ -159,12 +160,12 @@ function togglePairable() {
               class="rounded border border-slate-600 px-2 py-1 text-xs text-slate-200 hover:border-slate-400"
               @click="bt.disconnect(device.address)"
             >
-              Déconnecter
+              {{ t('bluetooth.disconnect') }}
             </button>
             <button
               type="button"
               class="rounded px-1.5 py-0.5 text-sm text-slate-500 hover:text-red-300"
-              title="Oublier cet appareil (appairage inclus)"
+              :title="t('bluetooth.forget')"
               @click="bt.forget(device.address)"
             >
               ×

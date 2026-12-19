@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 
 import { useRadioStore } from '@/stores/radio'
 
 const radio = useRadioStore()
+const { t } = useI18n({ useScope: 'global' })
 const playlistUrl = ref('')
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
@@ -48,7 +50,7 @@ function isCurrent(url: string): boolean {
   </div>
 
   <!-- Station en cours de lecture -->
-  <section v-if="radio.status?.playing" aria-label="Lecture en cours" class="rounded-lg border border-emerald-500/50 bg-emerald-500/10 p-4">
+  <section v-if="radio.status?.playing" :aria-label="t('radio.nowPlaying')" class="rounded-lg border border-emerald-500/50 bg-emerald-500/10 p-4">
     <div class="flex items-center justify-between gap-4">
       <div class="min-w-0">
         <h2 class="truncate text-base font-medium text-emerald-200">
@@ -64,20 +66,20 @@ function isCurrent(url: string): boolean {
         :disabled="radio.loading"
         @click="radio.stopPlayback()"
       >
-        Arrêter la lecture
+        {{ t('common.stopPlayback') }}
       </button>
     </div>
   </section>
 
   <!-- Import de playlist -->
-  <section aria-label="Import d'une playlist" class="mt-4">
+  <section :aria-label="t('radio.importTitle')" class="mt-4">
     <form class="flex flex-wrap items-center gap-2" @submit.prevent="importPlaylist">
-      <label for="playlist-url" class="text-sm text-slate-400">Playlist VLC (XSPF) ou M3U</label>
+      <label for="playlist-url" class="text-sm text-slate-400">{{ t('radio.importLabel') }}</label>
       <input
         id="playlist-url"
         v-model="playlistUrl"
         type="url"
-        placeholder="https://exemple.org/playlist.xspf"
+        :placeholder="t('radio.importPlaceholder')"
         required
         class="min-w-64 flex-1 rounded border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
       />
@@ -86,7 +88,7 @@ function isCurrent(url: string): boolean {
         class="rounded bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
         :disabled="radio.loading"
       >
-        Importer
+        {{ t('radio.importButton') }}
       </button>
     </form>
     <div class="mt-2 flex items-center gap-2">
@@ -94,7 +96,7 @@ function isCurrent(url: string): boolean {
         class="cursor-pointer rounded border border-slate-700 px-3 py-1 text-sm text-slate-300 hover:border-slate-500"
         :class="{ 'pointer-events-none opacity-50': radio.loading }"
       >
-        Importer depuis un fichier…
+        {{ t('radio.importFile') }}
         <input
           type="file"
           accept=".xspf,.m3u,.m3u8,.txt,application/xml,text/plain"
@@ -102,21 +104,21 @@ function isCurrent(url: string): boolean {
           @change="importFile"
         />
       </label>
-      <span class="text-xs text-slate-500">Playlist VLC (XSPF) ou M3U locale</span>
+      <span class="text-xs text-slate-500">{{ t('radio.localPlaylistHint') }}</span>
     </div>
   </section>
 
   <!-- Stations -->
-  <section aria-label="Stations" class="mt-4">
+  <section :aria-label="t('common.stations')" class="mt-4">
     <h2 v-if="radio.stations.length" class="mb-2 text-sm text-slate-400">
-      Stations ({{ radio.stations.length }})
+      {{ t('radio.stations', { count: radio.stations.length }) }}
     </h2>
     <div v-if="!radio.stations.length" class="rounded-lg border border-slate-800 bg-slate-900 p-6 text-center">
       <p class="text-sm text-slate-400">
-        Aucune station importée pour l'instant.
+        {{ t('radio.noStationsTitle') }}
       </p>
       <p class="mt-1 text-sm text-slate-500">
-        Importez une playlist VLC (XSPF) ou M3U : les stations seront mémorisées, même après un redémarrage.
+        {{ t('radio.noStationsHint') }}
       </p>
     </div>
     <ul v-else class="divide-y divide-slate-800 overflow-hidden rounded-lg border border-slate-800">
@@ -134,7 +136,7 @@ function isCurrent(url: string): boolean {
             type="button"
             class="rounded px-1.5 py-0.5 text-sm"
             :class="station.favorite ? 'text-amber-400' : 'text-slate-500 hover:text-amber-300'"
-            :title="station.favorite ? 'Retirer des favoris' : 'Ajouter aux favoris'"
+            :title="station.favorite ? t('common.removeFavorite') : t('common.addFavorite')"
             @click="radio.toggleFavorite(station.url)"
           >
             {{ station.favorite ? '★' : '☆' }}
@@ -142,7 +144,7 @@ function isCurrent(url: string): boolean {
           <button
             type="button"
             class="rounded px-1.5 py-0.5 text-sm text-slate-500 hover:text-red-300"
-            title="Supprimer la station"
+            :title="t('radio.removeStation')"
             @click="radio.removeStation(station.url)"
           >
             ×
@@ -154,9 +156,9 @@ function isCurrent(url: string): boolean {
             :disabled="radio.loading"
             @click="radio.play(station.url)"
           >
-            Écouter
+            {{ t('common.listen') }}
           </button>
-          <span v-else class="text-xs text-emerald-400">En lecture</span>
+          <span v-else class="text-xs text-emerald-400">{{ t('common.playing') }}</span>
         </span>
       </li>
     </ul>

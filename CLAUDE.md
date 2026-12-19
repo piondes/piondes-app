@@ -81,7 +81,7 @@ Une seule source « logique » active à la fois dans l'UI (DAB+, radio internet
 - État : **Pinia**. Routage : **vue-router**.
 - Tailwind CSS (pas de classes utilitaires maison qui dupliquent Tailwind).
 - Communication temps réel : un seul client WebSocket vers le backend (now-playing, changements d'état), reconnecté automatiquement avec backoff.
-- Textes de l'interface en français.
+- **Internationalisation** (vue-i18n) : l'interface est bilingue **français/anglais**. Catalogues : `web/src/i18n/fr.ts` et `en.ts` — **toute nouvelle chaîne doit être ajoutée aux deux catalogues** (`en.ts` est typé `typeof fr` : une clé manquante casse le build). Le choix de langue est persisté dans le navigateur (`localStorage`, clé `piondes.locale`) ; à défaut, la langue du navigateur décide (fr* → fr, sinon en). Sélecteur FR/EN dans l'en-tête (`App.vue`). Les chaînes du **backend** (détails d'état, erreurs API) restent en français — côté serveur.
 
 ## Structure du dépôt (cible)
 

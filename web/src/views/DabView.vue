@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted } from 'vue'
+import { useI18n } from 'vue-i18n'
 
 import { useDabStore } from '@/stores/dab'
 
@@ -11,6 +12,7 @@ interface Station {
 }
 
 const dab = useDabStore()
+const { t } = useI18n({ useScope: 'global' })
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
 onMounted(async () => {
@@ -63,7 +65,7 @@ function toggleFavorite(station: Station) {
   </div>
 
   <!-- Station en cours de lecture -->
-  <section v-if="dab.status?.current" aria-label="Lecture en cours" class="rounded-lg border border-emerald-500/50 bg-emerald-500/10 p-4">
+  <section v-if="dab.status?.current" :aria-label="t('dab.nowPlaying')" class="rounded-lg border border-emerald-500/50 bg-emerald-500/10 p-4">
     <div class="flex items-center justify-between gap-4">
       <div class="min-w-0">
         <h2 class="truncate text-base font-medium text-emerald-200">
@@ -88,13 +90,13 @@ function toggleFavorite(station: Station) {
         :disabled="dab.loading"
         @click="dab.stopPlayback()"
       >
-        Arrêter la lecture
+        {{ t('common.stopPlayback') }}
       </button>
     </div>
   </section>
 
   <!-- Recherche de stations -->
-  <section aria-label="Recherche de stations" class="mt-4">
+  <section :aria-label="t('dab.scan')" class="mt-4">
     <div class="flex flex-wrap items-center gap-3">
       <button
         v-if="!dab.scanning"
@@ -103,7 +105,7 @@ function toggleFavorite(station: Station) {
         :disabled="dab.loading"
         @click="dab.scanAllChannels()"
       >
-        {{ stations.length ? 'Rechercher de nouvelles stations' : 'Rechercher les stations' }}
+        {{ stations.length ? t('dab.searchNew') : t('dab.search') }}
       </button>
       <template v-else>
         <button
@@ -111,7 +113,7 @@ function toggleFavorite(station: Station) {
           class="rounded border border-slate-600 px-3 py-1 text-sm text-slate-200 hover:border-slate-400"
           @click="dab.cancelScan()"
         >
-          Annuler la recherche
+          {{ t('dab.cancelScan') }}
         </button>
         <div class="min-w-40 flex-1">
           <div class="h-1.5 overflow-hidden rounded-full bg-slate-800">
@@ -122,26 +124,31 @@ function toggleFavorite(station: Station) {
           </div>
         </div>
         <span class="text-sm text-slate-400">
-          {{ dab.scan!.channels_done }}/{{ dab.scan!.channels_total }} canaux
-          · {{ dab.scan!.hits.length }} station{{ dab.scan!.hits.length > 1 ? 's' : '' }}
+          {{
+            t('dab.scanProgress', {
+              done: dab.scan!.channels_done,
+              total: dab.scan!.channels_total,
+              n: dab.scan!.hits.length,
+            }, dab.scan!.hits.length)
+          }}
         </span>
       </template>
       <span v-if="dab.scan?.phase === 'done' && !dab.scanning" class="text-sm text-slate-500">
-        Recherche terminée
+        {{ t('dab.scanDone') }}
       </span>
     </div>
     <p v-if="dab.scan?.error" class="mt-2 text-sm text-amber-400">{{ dab.scan.error }}</p>
   </section>
 
   <!-- Stations -->
-  <section aria-label="Stations" class="mt-4">
-    <h2 v-if="stations.length" class="mb-2 text-sm text-slate-400">Stations</h2>
+  <section :aria-label="t('common.stations')" class="mt-4">
+    <h2 v-if="stations.length" class="mb-2 text-sm text-slate-400">{{ t('dab.stations') }}</h2>
     <div v-if="!stations.length" class="rounded-lg border border-slate-800 bg-slate-900 p-6 text-center">
       <p class="text-sm text-slate-400">
-        Aucune station connue pour l'instant.
+        {{ t('dab.noStationsTitle') }}
       </p>
       <p class="mt-1 text-sm text-slate-500">
-        Lancez une recherche : les stations trouvées seront mémorisées, même après un redémarrage.
+        {{ t('dab.noStationsHint') }}
       </p>
     </div>
     <ul v-else class="divide-y divide-slate-800 overflow-hidden rounded-lg border border-slate-800">
@@ -160,7 +167,7 @@ function toggleFavorite(station: Station) {
             type="button"
             class="rounded px-1.5 py-0.5 text-sm"
             :class="dab.isFavorite(station.channel, station.sid) ? 'text-amber-400' : 'text-slate-500 hover:text-amber-300'"
-            :title="dab.isFavorite(station.channel, station.sid) ? 'Retirer des favoris' : 'Ajouter aux favoris'"
+            :title="dab.isFavorite(station.channel, station.sid) ? t('common.removeFavorite') : t('common.addFavorite')"
             @click="toggleFavorite(station)"
           >
             {{ dab.isFavorite(station.channel, station.sid) ? '★' : '☆' }}
@@ -172,9 +179,9 @@ function toggleFavorite(station: Station) {
             :disabled="dab.scanning"
             @click="dab.play(station.sid, station.channel)"
           >
-            Écouter
+            {{ t('common.listen') }}
           </button>
-          <span v-else class="text-xs text-emerald-400">En lecture</span>
+          <span v-else class="text-xs text-emerald-400">{{ t('common.playing') }}</span>
         </span>
       </li>
     </ul>

@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 
 import { useMultiroomStore } from '@/stores/multiroom'
 
 const mr = useMultiroomStore()
+const { t } = useI18n({ useScope: 'global' })
 const host = ref('')
 const port = ref(1704)
 const latency = ref(0)
@@ -53,7 +55,7 @@ function leave() {
   </div>
 
   <!-- État du multiroom -->
-  <section aria-label="État du multiroom" class="rounded-lg border p-4"
+  <section :aria-label="t('multiroom.statusAria')" class="rounded-lg border p-4"
     :class="mr.status?.connected
       ? 'border-emerald-500/50 bg-emerald-500/10'
       : 'border-slate-800 bg-slate-900'">
@@ -61,11 +63,17 @@ function leave() {
       <div class="min-w-0">
         <h2 class="text-base font-medium"
           :class="mr.status?.connected ? 'text-emerald-200' : 'text-slate-200'">
-          {{ mr.status?.connected ? 'Connecté au multiroom' : mr.status?.running ? 'En cours de connexion' : 'Non démarré' }}
+          {{ mr.status?.connected
+            ? t('multiroom.connected')
+            : mr.status?.running
+              ? t('multiroom.connecting')
+              : t('multiroom.notStarted') }}
         </h2>
         <p class="mt-1 truncate text-xs text-slate-400">
-          <template v-if="mr.status?.host">snapserver {{ mr.status.host }}:{{ mr.status.port }}</template>
-          <template v-else>aucun snapserver configuré</template>
+          <template v-if="mr.status?.host">
+            {{ t('multiroom.server', { host: mr.status.host, port: mr.status.port }) }}
+          </template>
+          <template v-else>{{ t('multiroom.noServer') }}</template>
         </p>
         <p v-if="mr.status?.detail" class="mt-1 truncate text-xs text-slate-500">
           {{ mr.status.detail }}
@@ -78,7 +86,7 @@ function leave() {
           :disabled="mr.loading"
           @click="mr.join()"
         >
-          Rejoindre
+          {{ t('multiroom.join') }}
         </button>
         <button
           v-if="mr.status?.running"
@@ -87,31 +95,30 @@ function leave() {
           :disabled="mr.loading"
           @click="leave"
         >
-          Quitter
+          {{ t('multiroom.leave') }}
         </button>
       </div>
     </div>
     <p class="mt-2 text-xs text-slate-500">
-      Le multiroom joue en parallèle des sources locales : l'audio du snapserver sort sur le DAC,
-      mélangé par PipeWire.
+      {{ t('multiroom.parallelNote') }}
     </p>
   </section>
 
   <!-- Réglages -->
-  <section aria-label="Réglages multiroom" class="mt-4 rounded-lg border border-slate-800 p-4">
-    <h2 class="mb-3 text-sm text-slate-400">Réglages du snapserver</h2>
+  <section :aria-label="t('multiroom.settingsTitle')" class="mt-4 rounded-lg border border-slate-800 p-4">
+    <h2 class="mb-3 text-sm text-slate-400">{{ t('multiroom.settingsTitle') }}</h2>
     <form class="flex flex-wrap items-end gap-3" @submit.prevent="saveAndJoin">
       <label class="flex flex-1 flex-col gap-1 text-sm text-slate-300">
-        Adresse du snapserver
+        {{ t('multiroom.hostLabel') }}
         <input
           v-model="host"
           type="text"
-          placeholder="192.168.1.10 ou homeserver.local"
+          :placeholder="t('multiroom.hostPlaceholder')"
           class="rounded border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
         />
       </label>
       <label class="flex w-24 flex-col gap-1 text-sm text-slate-300">
-        Port
+        {{ t('multiroom.port') }}
         <input
           v-model.number="port"
           type="number"
@@ -121,7 +128,7 @@ function leave() {
         />
       </label>
       <label class="flex w-28 flex-col gap-1 text-sm text-slate-300">
-        Latence (ms)
+        {{ t('multiroom.latency') }}
         <input
           v-model.number="latency"
           type="number"
@@ -131,7 +138,7 @@ function leave() {
         />
       </label>
       <label class="flex w-32 flex-col gap-1 text-sm text-slate-300">
-        Lecteur
+        {{ t('multiroom.player') }}
         <select
           v-model="player"
           class="rounded border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
@@ -146,18 +153,17 @@ function leave() {
         class="rounded bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
         :disabled="mr.loading || !settingsDirty"
       >
-        Enregistrer et rejoindre
+        {{ t('multiroom.saveAndJoin') }}
       </button>
     </form>
     <p class="mt-2 text-xs text-slate-500">
-      Rien ne démarre tout seul : le client snapcast et le partage se lancent uniquement depuis
-      cette page. Latence 0 = défaut du serveur ; augmentez-la si le son sature sur le réseau Wi-Fi.
+      {{ t('multiroom.manualNote') }}
     </p>
   </section>
 
   <!-- Serveur Snapcast local : le Pi diffuse aux autres pièces -->
   <section
-    aria-label="Serveur Snapcast local"
+    :aria-label="t('multiroom.serverTitle')"
     class="mt-4 rounded-lg border p-4"
     :class="mr.status?.server.running
       ? 'border-emerald-500/50 bg-emerald-500/10'
@@ -167,12 +173,12 @@ function leave() {
       <div class="min-w-0">
         <h2 class="text-base font-medium"
           :class="mr.status?.server.running ? 'text-emerald-200' : 'text-slate-200'">
-          Serveur Snapcast local
+          {{ t('multiroom.serverTitle') }}
         </h2>
         <p class="mt-1 text-xs text-slate-400">
           {{ mr.status?.server.running
-            ? `À l'écoute : les autres pièces se connectent au port ${mr.status?.port ?? 1704}`
-            : 'Le Pi fait office de snapserver : les snapclients de la maison s\'y raccordent' }}
+            ? t('multiroom.serverRunning', { port: mr.status?.port ?? 1704 })
+            : t('multiroom.serverStopped') }}
         </p>
         <p v-if="mr.status?.server.detail" class="mt-1 truncate text-xs text-slate-500">
           {{ mr.status.server.detail }}
@@ -185,7 +191,7 @@ function leave() {
           :disabled="mr.loading"
           @click="mr.startServer()"
         >
-          Démarrer
+          {{ t('common.start') }}
         </button>
         <button
           v-if="mr.status?.server.running"
@@ -194,25 +200,27 @@ function leave() {
           :disabled="mr.loading"
           @click="mr.stopServer()"
         >
-          Arrêter
+          {{ t('common.stop') }}
         </button>
       </div>
     </div>
     <p class="mt-2 text-xs text-slate-500">
-      La configuration (source TCP du partage sur le port {{ mr.status?.sharing.port ?? 4953 }}, flux
-      sur le port {{ mr.status?.port ?? 1704 }}) est générée automatiquement par piondes. Activez le
-      partage ci-dessous pour diffuser les sources du Pi vers les autres pièces.
+      {{
+        t('multiroom.serverNote', {
+          share: mr.status?.sharing.port ?? 4953,
+          port: mr.status?.port ?? 1704,
+        })
+      }}
     </p>
   </section>
 
   <!-- Mode partage : sources locales vers le snapserver -->
-  <section aria-label="Partage des sources locales" class="mt-4 rounded-lg border border-slate-800 p-4">
+  <section :aria-label="t('multiroom.shareTitle')" class="mt-4 rounded-lg border border-slate-800 p-4">
     <div class="flex items-center justify-between gap-4">
       <div class="min-w-0">
-        <h2 class="text-base font-medium text-slate-200">Partager les sources du Pi</h2>
+        <h2 class="text-base font-medium text-slate-200">{{ t('multiroom.shareTitle') }}</h2>
         <p class="mt-1 text-xs text-slate-400">
-          Les sources locales (DAB+, Spotify, Bluetooth, radio internet) sont routées vers un sink
-          virtuel et poussées au snapserver : la diffusion passe dans toutes les pièces.
+          {{ t('multiroom.shareHint') }}
         </p>
         <p
           v-if="mr.status?.sharing.detail"
@@ -230,18 +238,19 @@ function leave() {
           :disabled="mr.loading"
           @change="mr.setSharing(($event.target as HTMLInputElement).checked)"
         />
-        Partage
+        {{ t('multiroom.shareToggle') }}
       </label>
     </div>
     <p class="mt-2 text-xs text-slate-500">
       <template v-if="mr.status?.server.running">
-        Serveur local actif : la source TCP est déjà déclarée par piondes, renseignez simplement
-        l'adresse du Pi ci-dessus (ou 127.0.0.1) avant d'activer le partage.
+        {{ t('multiroom.sharePrereqLocal') }}
       </template>
       <template v-else>
-        Prérequis côté snapserver : une source TCP en mode serveur, p.ex.
-        <code class="rounded bg-slate-800 px-1">tcp://0.0.0.0:{{ mr.status?.sharing.port ?? 4953 }}?name=PiOndes&amp;mode=server&amp;sampleformat=48000:16:2&amp;codec=pcm</code>,
-        ou démarrez le serveur local ci-dessus.
+        {{
+          t('multiroom.sharePrereqRemote', {
+            example: `tcp://0.0.0.0:${mr.status?.sharing.port ?? 4953}?name=PiOndes&mode=server&sampleformat=48000:16:2&codec=pcm`,
+          })
+        }}
       </template>
     </p>
   </section>

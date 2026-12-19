@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 
-import { SOURCE_LABELS, SOURCE_ORDER, type SourceKind } from '@/api/client'
+import { SOURCE_ORDER, type SourceKind } from '@/api/client'
 import { useSourcesStore } from '@/stores/sources'
 
 const store = useSourcesStore()
 const router = useRouter()
+const { t } = useI18n({ useScope: 'global' })
 
 const statusesByKind = computed(() => {
   const map = new Map<SourceKind, { available: boolean; detail: string | null }>()
@@ -31,7 +33,7 @@ function selectSource(kind: SourceKind) {
     {{ store.error }}
   </div>
 
-  <section aria-label="Sources audio">
+  <section :aria-label="t('home.sources')">
     <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
       <button
         v-for="kind in SOURCE_ORDER"
@@ -46,12 +48,12 @@ function selectSource(kind: SourceKind) {
         @click="selectSource(kind)"
       >
         <div class="flex items-center justify-between">
-          <span class="text-base font-medium">{{ SOURCE_LABELS[kind] }}</span>
+          <span class="text-base font-medium">{{ t(`home.labels.${kind}`) }}</span>
           <span
             class="rounded-full px-2 py-0.5 text-xs"
             :class="statusesByKind.get(kind)?.available ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-700/50 text-slate-400'"
           >
-            {{ statusesByKind.get(kind)?.available ? 'Disponible' : 'Indisponible' }}
+            {{ statusesByKind.get(kind)?.available ? t('home.available') : t('home.unavailable') }}
           </span>
         </div>
         <p

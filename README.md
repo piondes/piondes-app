@@ -1,6 +1,6 @@
 # PiOndes
 
-Application web qui transforme un Raspberry Pi en plateforme audio multi-sources : radio DAB+, Spotify Connect, enceinte Bluetooth et radio internet, pilotées depuis un navigateur.
+Application web qui transforme un Raspberry Pi en plateforme audio multi-sources : radio DAB+, Spotify Connect, enceinte Bluetooth et radio internet, pilotées depuis un navigateur. L'interface est bilingue (français/anglais), le choix de langue est mémorisé dans le navigateur.
 
 Dépôt : <https://github.com/piondes/piondes-app>
 

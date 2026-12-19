@@ -1,12 +1,23 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted } from 'vue'
 import { useRoute, RouterLink, RouterView } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 
 import { connectRealtime } from '@/composables/useEvents'
+import { LOCALES, persistLocale, type Locale } from '@/i18n'
 import { useSourcesStore } from '@/stores/sources'
 
 const store = useSourcesStore()
 const route = useRoute()
+const { t, locale } = useI18n({ useScope: 'global' })
+
+/** Change la langue et persiste le choix dans le navigateur. */
+function switchLocale(value: string) {
+  if ((LOCALES as readonly string[]).includes(value)) {
+    locale.value = value
+    persistLocale(value as Locale)
+  }
+}
 
 const volume = computed({
   get: () => store.config?.volume ?? 50,
@@ -40,27 +51,37 @@ onUnmounted(() => {
             v-if="route.path !== '/'"
             to="/"
             class="text-sm text-slate-400 transition hover:text-slate-100"
-            aria-label="Retour au menu principal"
+            :aria-label="t('app.menu')"
           >
-            ← Menu
+            {{ t('app.menu') }}
           </RouterLink>
           <h1 class="text-lg font-semibold tracking-wide">PiOndes</h1>
         </div>
         <div class="flex items-center gap-3">
+          <select
+            :value="locale"
+            :aria-label="t('app.language')"
+            class="rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-xs text-slate-300 focus:border-emerald-500 focus:outline-none"
+            @change="switchLocale(($event.target as HTMLSelectElement).value)"
+          >
+            <option v-for="option in LOCALES" :key="option" :value="option">
+              {{ option.toUpperCase() }}
+            </option>
+          </select>
           <RouterLink
             v-if="route.path !== '/settings'"
             to="/settings"
             class="text-sm text-slate-400 transition hover:text-slate-100"
-            aria-label="Réglages des outils"
+            :aria-label="t('app.settings')"
           >
-            Réglages
+            {{ t('app.settings') }}
           </RouterLink>
           <div
             v-if="store.config"
             class="flex w-44 items-center gap-2"
-            aria-label="Volume global"
+            :aria-label="t('app.volume')"
           >
-            <label for="global-volume" class="text-xs text-slate-500">Vol.</label>
+            <label for="global-volume" class="text-xs text-slate-500">{{ t('app.volume') }}</label>
             <input
               id="global-volume"
               v-model.number="volume"
@@ -74,16 +95,16 @@ onUnmounted(() => {
           <span
             v-if="store.loading"
             class="text-sm text-slate-400"
-          >Chargement…</span>
+          >{{ t('common.loading') }}</span>
           <span
             v-else-if="store.error"
             class="text-sm text-red-400"
             :title="store.error"
-          >Hors ligne</span>
+          >{{ t('common.offline') }}</span>
           <span
             v-else
             class="text-sm text-emerald-400"
-          >En ligne</span>
+          >{{ t('common.online') }}</span>
         </div>
       </div>
     </header>
