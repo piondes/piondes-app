@@ -284,14 +284,17 @@ struct Assets;
 
 async fn static_handler(uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
-    let asset = if path.is_empty() {
-        Assets::get("index.html")
+    // Le MIME vient toujours du chemin de l'asset servi, jamais de l'URI :
+    // pour « / » le chemin est vide et sans extension le navigateur
+    // téléchargerait le HTML au lieu de l'afficher.
+    let (asset, file) = if path.is_empty() {
+        (Assets::get("index.html"), "index.html")
     } else {
-        Assets::get(path)
+        (Assets::get(path), path)
     };
 
     match asset {
-        Some(asset) => asset_response(asset, path),
+        Some(asset) => asset_response(asset, file),
         None => match Assets::get("index.html") {
             // Route inconnue : index.html pour le routage côté SPA.
             Some(index) => asset_response(index, "index.html"),
@@ -359,6 +362,31 @@ pub mod tests {
         let app = router(test_state());
         let response = app.oneshot_get("/api/health").await;
         assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn root_serves_html_not_a_download() {
+        // Régression : le MIME de « / » était deviné depuis un chemin vide
+        // (application/octet-stream) — le navigateur téléchargeait le HTML.
+        let app = router(test_state());
+        let response = app.clone().oneshot_get("/").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some("text/html")
+        );
+        // Une route SPA inconnue sert aussi index.html en text/html.
+        let response = app.oneshot_get("/page-inconnue").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .starts_with("text/html"));
     }
 
     #[tokio::test]
