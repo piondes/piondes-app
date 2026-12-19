@@ -198,32 +198,51 @@ impl MultiroomManager {
         let client_ok = crate::sources::binary_available(&client_path);
         let server_ok = crate::sources::binary_available(&server_path);
         if !client_ok && !server_ok {
-            return SourceStatus {
-                kind: SourceKind::Multiroom,
-                available: false,
-                detail: Some(format!(
-                    "snapclient et snapserver introuvables ({client_path}, {server_path})"
-                )),
+            return SourceStatus::coded(
+                SourceKind::Multiroom,
+                false,
+                format!("snapclient et snapserver introuvables ({client_path}, {server_path})"),
+                "multiroom_missing",
+                &[("client", client_path), ("server", server_path)],
+            );
+        }
+        if !status.running {
+            return match &status.host {
+                Some(host) => SourceStatus::coded(
+                    SourceKind::Multiroom,
+                    true,
+                    format!("non démarré (snapserver {host})"),
+                    "multiroom_not_started",
+                    &[("host", host.clone())],
+                ),
+                None => SourceStatus::coded(
+                    SourceKind::Multiroom,
+                    true,
+                    String::from("aucun snapserver configuré"),
+                    "multiroom_no_server",
+                    &[],
+                ),
             };
         }
-        let detail = if !status.running {
-            match &status.host {
-                Some(host) => format!("non démarré (snapserver {host})"),
-                None => String::from("aucun snapserver configuré"),
-            }
-        } else if status.connected {
-            format!("connecté à {}", status.host.as_deref().unwrap_or("?"))
-        } else {
+        if status.connected {
+            return SourceStatus::coded(
+                SourceKind::Multiroom,
+                true,
+                format!("connecté à {}", status.host.as_deref().unwrap_or("?")),
+                "multiroom_connected",
+                &[("host", status.host.clone().unwrap_or_default())],
+            );
+        }
+        SourceStatus::coded(
+            SourceKind::Multiroom,
+            true,
             format!(
                 "connexion à {} en cours d'échec, le client réessaie",
                 status.host.as_deref().unwrap_or("?")
-            )
-        };
-        SourceStatus {
-            kind: SourceKind::Multiroom,
-            available: true,
-            detail: Some(detail),
-        }
+            ),
+            "multiroom_failing",
+            &[("host", status.host.clone().unwrap_or_default())],
+        )
     }
 
     /// Rejoint le snapserver configuré. Redémarre le client s'il tournait

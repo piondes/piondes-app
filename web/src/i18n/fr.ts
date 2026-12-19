@@ -1,5 +1,31 @@
 /** Catalogue français (langue par défaut de l'interface). */
 export default {
+  /** Codes d'état des sources (SourceStatus.code) pour la page d'accueil. */
+  source: {
+    welle_missing: 'welle-cli introuvable : {path}',
+    scanning: 'recherche de stations…',
+    playing_station: 'en lecture : {label}',
+    snr: 'SNR {snr} dB',
+    synced: 'réception synchronisée',
+    unsynced: 'réception non synchronisée',
+    dab_stopped: 'réception DAB+ arrêtée',
+    soloist_stopped: 'Soloist arrêté',
+    spotify_not_logged_in: 'Soloist lancé, Spotify non connecté',
+    playing_track: 'en lecture : {name}',
+    paused_track: 'en pause : {name}',
+    spotify_ready: 'prêt, en attente de lecture Spotify',
+    bt_adapter_missing: 'adaptateur Bluetooth absent',
+    bt_streaming: 'en streaming : {name} ({codec})',
+    bt_visible: 'visible en tant que « {alias} »',
+    bt_hidden: '« {alias} » (non visible)',
+    multiroom_missing: 'snapclient et snapserver introuvables ({client}, {server})',
+    multiroom_not_started: 'non démarré (snapserver {host})',
+    multiroom_no_server: 'aucun snapserver configuré',
+    multiroom_connected: 'connecté à {host}',
+    multiroom_failing: 'connexion à {host} en cours d’échec, le client réessaie',
+    stations_count: '{count} stations',
+    no_stations: 'aucune station importée',
+  },
   common: {
     listen: 'Écouter',
     stopPlayback: 'Arrêter la lecture',

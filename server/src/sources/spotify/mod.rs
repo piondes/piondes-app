@@ -126,24 +126,41 @@ impl SpotifyManager {
     /// Statut condensé pour la liste générale des sources.
     pub async fn source_status(&self) -> SourceStatus {
         let state = self.status().await;
-        let detail = if !state.running {
-            String::from("Soloist arrêté")
-        } else if !state.logged_in {
-            String::from("Soloist lancé, Spotify non connecté")
-        } else if let Some(track) = &state.track {
-            let name = track.name.clone().unwrap_or_default();
-            match state.status.as_deref() {
-                Some("playing") | Some("buffering") => format!("en lecture : {name}"),
-                _ => format!("en pause : {name}"),
-            }
-        } else {
-            String::from("prêt, en attente de lecture Spotify")
-        };
-        SourceStatus {
-            kind: SourceKind::Spotify,
-            available: state.running && state.logged_in,
-            detail: Some(detail),
+        if !state.running {
+            return SourceStatus::coded(
+                SourceKind::Spotify,
+                false,
+                String::from("Soloist arrêté"),
+                "soloist_stopped",
+                &[],
+            );
         }
+        if !state.logged_in {
+            return SourceStatus::coded(
+                SourceKind::Spotify,
+                false,
+                String::from("Soloist lancé, Spotify non connecté"),
+                "spotify_not_logged_in",
+                &[],
+            );
+        }
+        if let Some(track) = &state.track {
+            let name = track.name.clone().unwrap_or_default();
+            let (detail, code) = match state.status.as_deref() {
+                Some("playing") | Some("buffering") => {
+                    (format!("en lecture : {name}"), "playing_track")
+                }
+                _ => (format!("en pause : {name}"), "paused_track"),
+            };
+            return SourceStatus::coded(SourceKind::Spotify, true, detail, code, &[("name", name)]);
+        }
+        SourceStatus::coded(
+            SourceKind::Spotify,
+            true,
+            String::from("prêt, en attente de lecture Spotify"),
+            "spotify_ready",
+            &[],
+        )
     }
 
     /// Démarre Soloist avec les paramètres de la configuration et lui attache

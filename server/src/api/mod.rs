@@ -407,6 +407,15 @@ pub mod tests {
             .expect("corps de réponse");
         let statuses: serde_json::Value = serde_json::from_slice(&body).expect("JSON valide");
         assert_eq!(statuses.as_array().map(Vec::len), Some(5));
+        // Chaque source expose un code d'état stable pour l'i18n du front
+        // (la page d'accueil traduit le détail via ce code).
+        for status in statuses.as_array().expect("liste de statuts") {
+            assert!(
+                status["code"].is_string(),
+                "code d'état i18n manquant pour {:?}",
+                status
+            );
+        }
     }
 
     #[tokio::test]

@@ -3,17 +3,29 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 
-import { SOURCE_ORDER, type SourceKind } from '@/api/client'
+import { SOURCE_ORDER, type SourceKind, type SourceStatus } from '@/api/client'
 import { useSourcesStore } from '@/stores/sources'
 
 const store = useSourcesStore()
 const router = useRouter()
-const { t } = useI18n({ useScope: 'global' })
+const { t, te } = useI18n({ useScope: 'global' })
+
+/**
+ * Détail d'une source : le backend fournit un code d'état stable que le
+ * front traduit via son catalogue (params inclus) ; à défaut, le texte
+ * brut du serveur (toujours en français) reste affiché tel quel.
+ */
+function displayDetail(status: SourceStatus): string | null {
+  if (status.code && te(`source.${status.code}`)) {
+    return t(`source.${status.code}`, status.params ?? {})
+  }
+  return status.detail
+}
 
 const statusesByKind = computed(() => {
   const map = new Map<SourceKind, { available: boolean; detail: string | null }>()
   for (const status of store.statuses) {
-    map.set(status.kind, { available: status.available, detail: status.detail })
+    map.set(status.kind, { available: status.available, detail: displayDetail(status) })
   }
   return map
 })

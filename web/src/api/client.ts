@@ -9,6 +9,10 @@ export interface SourceStatus {
   kind: SourceKind
   available: boolean
   detail: string | null
+  /** Code d'état stable : clé i18n `source.<code>` côté front. */
+  code: string | null
+  /** Paramètres du code d'état (ex. label, host), déjà formatés. */
+  params?: Record<string, string> | null
 }
 
 export interface AppConfig {

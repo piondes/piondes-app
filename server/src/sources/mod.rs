@@ -65,11 +65,44 @@ impl SourceKind {}
 ///
 /// `available` doit refléter l'état réel du système (processus lancé, matériel
 /// présent, serveur distant joignable), jamais seulement l'état interne.
+///
+/// `detail` reste en français côté serveur ; pour l'internationalisation de
+/// l'UI, `code` identifie l'état de façon stable (clé i18n `source.<code>`)
+/// avec ses `params` — le front traduit via son catalogue.
 #[derive(Debug, Clone, Serialize)]
 pub struct SourceStatus {
     pub kind: SourceKind,
     pub available: bool,
     pub detail: Option<String>,
+    /// Code d'état stable pour l'i18n du front (ex. « playing_station »).
+    pub code: Option<&'static str>,
+    /// Paramètres du code d'état (ex. label, host), déjà formatés en texte.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub params: Option<std::collections::BTreeMap<String, String>>,
+}
+
+impl SourceStatus {
+    /// Statut avec code d'état i18n et ses paramètres.
+    pub fn coded(
+        kind: SourceKind,
+        available: bool,
+        detail: String,
+        code: &'static str,
+        params: &[(&'static str, String)],
+    ) -> Self {
+        Self {
+            kind,
+            available,
+            detail: Some(detail),
+            code: Some(code),
+            params: Some(
+                params
+                    .iter()
+                    .map(|(key, value)| (key.to_string(), value.clone()))
+                    .collect(),
+            ),
+        }
+    }
 }
 
 /// Statuts de toutes les sources, dans l'ordre d'affichage de l'UI.

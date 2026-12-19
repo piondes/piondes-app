@@ -2,6 +2,32 @@ import type fr from './fr'
 
 /** English catalogue — must mirror the fr catalogue key tree exactly. */
 export default {
+  /** Source status codes (SourceStatus.code) for the home page. */
+  source: {
+    welle_missing: 'welle-cli not found: {path}',
+    scanning: 'searching for stations…',
+    playing_station: 'playing: {label}',
+    snr: 'SNR {snr} dB',
+    synced: 'reception synchronized',
+    unsynced: 'reception not synchronized',
+    dab_stopped: 'DAB+ reception stopped',
+    soloist_stopped: 'Soloist stopped',
+    spotify_not_logged_in: 'Soloist running, Spotify not connected',
+    playing_track: 'playing: {name}',
+    paused_track: 'paused: {name}',
+    spotify_ready: 'ready, waiting for Spotify playback',
+    bt_adapter_missing: 'Bluetooth adapter missing',
+    bt_streaming: 'streaming: {name} ({codec})',
+    bt_visible: 'visible as “{alias}”',
+    bt_hidden: '“{alias}” (not visible)',
+    multiroom_missing: 'snapclient and snapserver not found ({client}, {server})',
+    multiroom_not_started: 'not started (snapserver {host})',
+    multiroom_no_server: 'no snapserver configured',
+    multiroom_connected: 'connected to {host}',
+    multiroom_failing: 'connection to {host} failing, the client retries',
+    stations_count: '{count} stations',
+    no_stations: 'no station imported',
+  },
   common: {
     listen: 'Listen',
     stopPlayback: 'Stop playback',

@@ -169,21 +169,44 @@ impl BluetoothManager {
     /// Statut condensé pour la liste générale des sources.
     pub async fn source_status(&self) -> SourceStatus {
         let state = self.state.read().await;
-        let detail = if !state.adapter_present {
-            String::from("adaptateur Bluetooth absent")
-        } else if let Some(stream) = &state.streaming {
-            let codec = stream.codec.as_deref().unwrap_or("codec inconnu");
-            format!("en streaming : {} ({codec})", stream.name)
-        } else if state.discoverable {
-            format!("visible en tant que « {} »", state.alias)
-        } else {
-            format!("« {} » (non visible)", state.alias)
-        };
-        SourceStatus {
-            kind: SourceKind::Bluetooth,
-            available: state.adapter_present,
-            detail: Some(detail),
+        if !state.adapter_present {
+            return SourceStatus::coded(
+                SourceKind::Bluetooth,
+                false,
+                String::from("adaptateur Bluetooth absent"),
+                "bt_adapter_missing",
+                &[],
+            );
         }
+        if let Some(stream) = &state.streaming {
+            let codec = stream
+                .codec
+                .clone()
+                .unwrap_or_else(|| String::from("codec inconnu"));
+            return SourceStatus::coded(
+                SourceKind::Bluetooth,
+                true,
+                format!("en streaming : {} ({codec})", stream.name),
+                "bt_streaming",
+                &[("name", stream.name.clone()), ("codec", codec)],
+            );
+        }
+        if state.discoverable {
+            return SourceStatus::coded(
+                SourceKind::Bluetooth,
+                true,
+                format!("visible en tant que « {} »", state.alias),
+                "bt_visible",
+                &[("alias", state.alias.clone())],
+            );
+        }
+        SourceStatus::coded(
+            SourceKind::Bluetooth,
+            true,
+            format!("« {} » (non visible)", state.alias),
+            "bt_hidden",
+            &[("alias", state.alias.clone())],
+        )
     }
 
     /// Applique les réglages (nom, visibilité, appairage) : D-Bus d'abord,

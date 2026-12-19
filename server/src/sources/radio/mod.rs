@@ -91,18 +91,31 @@ impl RadioManager {
     /// Statut condensé pour la liste générale des sources.
     pub async fn source_status(&self) -> SourceStatus {
         let status = self.status().await;
-        let detail = if let Some(playing) = &status.playing {
-            format!("en lecture : {}", playing.name)
-        } else if status.stations > 0 {
-            format!("{} stations", status.stations)
-        } else {
-            String::from("aucune station importée")
-        };
-        SourceStatus {
-            kind: SourceKind::Radio,
-            available: status.playing.is_some() || status.stations > 0,
-            detail: Some(detail),
+        if let Some(playing) = &status.playing {
+            return SourceStatus::coded(
+                SourceKind::Radio,
+                true,
+                format!("en lecture : {}", playing.name),
+                "playing_station",
+                &[("label", playing.name.clone())],
+            );
         }
+        if status.stations > 0 {
+            return SourceStatus::coded(
+                SourceKind::Radio,
+                true,
+                format!("{} stations", status.stations),
+                "stations_count",
+                &[("count", status.stations.to_string())],
+            );
+        }
+        SourceStatus::coded(
+            SourceKind::Radio,
+            false,
+            String::from("aucune station importée"),
+            "no_stations",
+            &[],
+        )
     }
 
     /// Stations importées, favoris d'abord puis ordre alphabétique.

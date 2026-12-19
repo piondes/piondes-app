@@ -210,32 +210,67 @@ impl DabManager {
     pub async fn source_status(&self) -> SourceStatus {
         let welle_path = self.config.read().await.welle_cli_path.clone();
         if !crate::sources::binary_available(&welle_path) {
-            return SourceStatus {
-                kind: SourceKind::Dab,
-                available: false,
-                detail: Some(format!("welle-cli introuvable : {welle_path}")),
-            };
+            return SourceStatus::coded(
+                SourceKind::Dab,
+                false,
+                format!("welle-cli introuvable : {welle_path}"),
+                "welle_missing",
+                &[("path", welle_path)],
+            );
         }
         let status = self.status().await;
-        let detail = if status.scanning {
-            String::from("recherche de stations…")
-        } else if let Some(current) = &status.current {
-            format!("en lecture : {}", current.label)
-        } else if status.running && status.synced {
-            match status.snr {
-                Some(snr) => format!("SNR {snr:.0} dB"),
-                None => String::from("réception synchronisée"),
-            }
-        } else if status.running {
-            String::from("réception non synchronisée")
-        } else {
-            String::from("réception DAB+ arrêtée")
-        };
-        SourceStatus {
-            kind: SourceKind::Dab,
-            available: true,
-            detail: Some(detail),
+        if status.scanning {
+            return SourceStatus::coded(
+                SourceKind::Dab,
+                true,
+                String::from("recherche de stations…"),
+                "scanning",
+                &[],
+            );
         }
+        if let Some(current) = &status.current {
+            return SourceStatus::coded(
+                SourceKind::Dab,
+                true,
+                format!("en lecture : {}", current.label),
+                "playing_station",
+                &[("label", current.label.clone())],
+            );
+        }
+        if status.running && status.synced {
+            return match status.snr {
+                Some(snr) => SourceStatus::coded(
+                    SourceKind::Dab,
+                    true,
+                    format!("SNR {snr:.0} dB"),
+                    "snr",
+                    &[("snr", format!("{snr:.0}"))],
+                ),
+                None => SourceStatus::coded(
+                    SourceKind::Dab,
+                    true,
+                    String::from("réception synchronisée"),
+                    "synced",
+                    &[],
+                ),
+            };
+        }
+        if status.running {
+            return SourceStatus::coded(
+                SourceKind::Dab,
+                true,
+                String::from("réception non synchronisée"),
+                "unsynced",
+                &[],
+            );
+        }
+        SourceStatus::coded(
+            SourceKind::Dab,
+            true,
+            String::from("réception DAB+ arrêtée"),
+            "dab_stopped",
+            &[],
+        )
     }
 
     /// Démarre la réception DAB+ sur un canal (celui de la config par défaut).
