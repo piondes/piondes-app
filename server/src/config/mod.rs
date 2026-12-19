@@ -1,0 +1,161 @@
+//! Configuration persistée du serveur (TOML).
+//!
+//! Le Pi doit retrouver son état après redémarrage : la configuration vit côté
+//! serveur, jamais dans le localStorage du navigateur.
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::sources::SourceKind;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    /// Port HTTP d'écoute du serveur.
+    pub http_port: u16,
+    /// Source active dans l'UI.
+    pub active_source: SourceKind,
+    /// Volume global (0-100).
+    pub volume: u8,
+    /// Canal DAB+ par défaut (ex. « 12A », bande III en France).
+    pub dab_channel: String,
+    /// Hôte du snapserver distant pour le multiroom.
+    pub snapserver_host: Option<String>,
+    /// Partage des sources locales vers le multiroom (mode « partage »).
+    pub multiroom_sharing: bool,
+    /// Port de l'API WebSocket locale de Soloist (cf. sa documentation).
+    pub soloist_ws_port: u16,
+    /// Nom Bluetooth visible des téléphones.
+    pub bluetooth_name: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            http_port: 8080,
+            active_source: SourceKind::Dab,
+            volume: 50,
+            dab_channel: String::from("12A"),
+            snapserver_host: None,
+            multiroom_sharing: false,
+            soloist_ws_port: 8300,
+            bluetooth_name: String::from("RaspberryAudioDAB"),
+        }
+    }
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        let raw = std::fs::read_to_string(path)?;
+        Ok(toml::from_str(&raw)?)
+    }
+
+    /// Charge la configuration ; en cas d'absence ou d'erreur, retourne la
+    /// valeur par défaut (premier démarrage ou fichier corrompu).
+    pub fn load_or_default(path: &Path) -> Self {
+        match Self::load(path) {
+            Ok(config) => config,
+            Err(err) => {
+                tracing::warn!(path = %path.display(), error = %err, "configuration non chargée, valeurs par défaut");
+                Self::default()
+            }
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        std::fs::write(path, toml::to_string_pretty(self)?)?;
+        Ok(())
+    }
+
+    /// Validation métier avant application d'une configuration soumise par l'API.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.http_port == 0 {
+            return Err(String::from("http_port doit être différent de zéro"));
+        }
+        if self.volume > 100 {
+            return Err(String::from("volume doit être entre 0 et 100"));
+        }
+        if self.dab_channel.trim().is_empty() {
+            return Err(String::from("dab_channel ne peut pas être vide"));
+        }
+        if self.multiroom_sharing && self.snapserver_host.is_none() {
+            return Err(String::from(
+                "snapserver_host est requis quand multiroom_sharing est activé",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("lecture du fichier de configuration impossible : {0}")]
+    Io(#[from] std::io::Error),
+    #[error("configuration invalide : {0}")]
+    Parse(#[from] toml::de::Error),
+    #[error("sérialisation impossible : {0}")]
+    Serialize(#[from] toml::ser::Error),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_config_path(name: &str) -> std::path::PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("rad-test-{name}-{}.toml", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        path
+    }
+
+    #[test]
+    fn default_config_is_valid() {
+        assert!(Config::default().validate().is_ok());
+    }
+
+    #[test]
+    fn config_round_trip() {
+        let path = temp_config_path("roundtrip");
+        let config = Config {
+            active_source: SourceKind::Spotify,
+            volume: 80,
+            snapserver_host: Some(String::from("192.168.1.10")),
+            multiroom_sharing: true,
+            ..Config::default()
+        };
+        config.save(&path).expect("sauvegarde");
+        let reloaded = Config::load(&path).expect("rechargement");
+        assert_eq!(reloaded.active_source, SourceKind::Spotify);
+        assert_eq!(reloaded.volume, 80);
+        assert_eq!(reloaded.snapserver_host.as_deref(), Some("192.168.1.10"));
+        assert!(reloaded.multiroom_sharing);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn load_missing_file_falls_back_to_default() {
+        let path = temp_config_path("missing");
+        assert_eq!(Config::load_or_default(&path), Config::default());
+    }
+
+    #[test]
+    fn validation_rejects_bad_values() {
+        let config = Config {
+            volume: 101,
+            ..Config::default()
+        };
+        assert!(config.validate().is_err());
+
+        let config = Config {
+            multiroom_sharing: true,
+            ..Config::default()
+        };
+        assert!(config.validate().is_err());
+    }
+}

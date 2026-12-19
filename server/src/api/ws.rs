@@ -1,0 +1,63 @@
+//! WebSocket temps réel : un seul client WS côté front (now-playing, changements
+//! d'état), reconnecté automatiquement avec backoff côté front.
+
+use axum::{
+    extract::ws::{Message, WebSocket, WebSocketUpgrade},
+    extract::State,
+    response::Response,
+};
+use serde::Serialize;
+use serde_json::json;
+
+use super::AppState;
+
+/// Événements poussés vers le front. Le premier message envoyé à chaque client
+/// est un instantané de l'état (`init`), puis les événements au fil de l'eau.
+/// De nouvelles variantes (source, volume) seront ajoutées quand les sources
+/// seront pilotées réellement.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Event {
+    ConfigChanged,
+}
+
+pub async fn handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {
+    ws.on_upgrade(move |socket| handle_socket(socket, state))
+}
+
+async fn handle_socket(mut socket: WebSocket, state: AppState) {
+    // Instantané initial : le front repart de l'état réel du serveur.
+    let snapshot = {
+        let config = state.config.read().await.clone();
+        json!({
+            "type": "init",
+            "config": config,
+            "sources": crate::sources::all_statuses(),
+        })
+    };
+    if socket
+        .send(Message::Text(snapshot.to_string().into()))
+        .await
+        .is_err()
+    {
+        return;
+    }
+
+    let mut events = state.events.subscribe();
+    loop {
+        match events.recv().await {
+            Ok(event) => {
+                let Ok(payload) = serde_json::to_string(&event) else {
+                    continue;
+                };
+                if socket.send(Message::Text(payload.into())).await.is_err() {
+                    return;
+                }
+            }
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                tracing::warn!(skipped, "client WebSocket lent, événements perdus");
+            }
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+        }
+    }
+}

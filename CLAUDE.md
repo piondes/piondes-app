@@ -1,0 +1,151 @@
+# CLAUDE.md — RaspberryAudioDAB
+
+## Vue d'ensemble
+
+Application web à installer sur un Raspberry Pi sous Raspberry Pi OS (Bookworm, 64 bits) qui transforme le Pi en plateforme audio multi-sources :
+
+- **Radio DAB+** via un dongle RTL-SDR (RTL2832U) et `welle-cli` (welle.io) ;
+- **Spotify Connect** via **Soloist**, le client headless officiel de Spotify ;
+- **Point d'accès Bluetooth** : le Pi se comporte comme une enceinte A2DP (téléphones qui s'y connectent et streament leur audio) ;
+- **Multiroom Snapcast** : le Pi rejoint un snapserver existant (snapclient) et peut, de façon configurable, partager ses propres sources (DAB+, Spotify, Bluetooth) dans le multiroom.
+
+Serveur : une seule application **Rust** (axum) qui sert l'API, orchestre les sources audio et délivre le front.
+Client : application web **Vue 3 + TypeScript + Tailwind CSS** (Vite).
+
+## Matériel et OS cibles
+
+- Raspberry Pi 4 ou 5 (aarch64), Raspberry Pi OS Bookworm.
+- Dongle RTL-SDR RTL2832U pour le DAB+.
+- DAC I2S de type HAT (HiFiBerry DAC+/DAC2, IQaudio, etc.), activé via overlay device-tree.
+- Pile audio : **PipeWire + WirePlumber** (défaut sur Bookworm). Tous les flux audio passent par PipeWire ; l'ALSA du DAC est exposé via `pipewire-alsa`.
+- Nécessite `welle-cli`, `soloist`, `snapclient`, `bluez` (installés par le script d'installation, voir plus bas).
+
+## Architecture
+
+```
++------------------------------- Backend Rust (axum) -------------------------------+
+|  API REST + WebSocket (événements temps réel : now-playing, état des sources)     |
+|  Orchestration :                                                                 |
+|   - DAB+       : subprocess welle-cli (scan via son API HTTP /mux.json,           |
+|                  lecture ALSA ou flux FLAC/MP3 de son serveur HTTP embarqué)      |
+|   - Spotify    : proxy WebSocket vers l'API locale de Soloist                     |
+|   - Bluetooth   : contrôle BlueZ (pairing, visibilité) via D-Bus ; l'audio         |
+|                  A2DP est capté par PipeWire directement                          |
+|   - Snapcast    : gestion de snapclient (config + restart) ; en mode « partage », |
+|                  le monitor d'un sink virtuel PipeWire est poussé vers la source   |
+|                  TCP du snapserver distant                                        |
+|  Volume : par source et global, via PipeWire (pw-cli/pactl)                        |
++-------------------------------------|----------------------------------------------+
+                                      | sert les assets statiques du front
++-------------------------------------v----------------------------------------------+
+|  Front Vue 3 + TS + Tailwind (build Vite, embarqué dans le binaire ou servi        |
+|  depuis un dossier statique)                                                       |
++------------------------------------------------------------------------------------+
+
+                         ┌──────────── PipeWire ────────────┐
+   Soloist ─────────────>│                                    │
+   Bluetooth A2DP ──────>│   DAC I2S (sortie matérielle)      │
+   welle-cli ─ ALSA ────>│   sink virtuel « multiroom »       │── monitor ──> snapserver (TCP)
+   snapclient ─────────>│                                    │
+                         └────────────────────────────────────┘
+```
+
+### Modes de diffusion (configurables dans l'UI)
+
+1. **Local** : toutes les sources jouent sur le DAC du Pi. Le snapclient peut tourner en parallèle pour écouter le multiroom existant.
+2. **Multiroom — client** : le Pi joint un snapserver distant ; l'audio du multiroom sort sur le DAC.
+3. **Multiroom — partage** : les sources du Pi sont routées vers le sink virtuel « multiroom » dont le monitor est poussé (PCM sur TCP) vers la source TCP du snapserver distant, pour diffusion dans toutes les pièces.
+
+Une seule source « logique » active à la fois dans l'UI (DAB+, Spotify ou Bluetooth), même si techniquement PipeWire autorise le mixage. L'état des sources doit refléter ce qui est réellement joué, obtenu en interrogeant les processus et API sous-jacents, jamais seulement l'état interne de l'application.
+
+## Stack technique
+
+### Backend (Rust)
+
+- Édition 2021, Rust stable. Framework : **axum** + **tokio**.
+- Sérialisation `serde` / `serde_json`, erreurs `thiserror`, logs `tracing` (+ `tracing-subscriber`).
+- Interactions subprocess : `tokio::process`. Ne jamais bloquer l'async runtime (utiliser `spawn_blocking` pour les appels bloquants).
+- D-Bus (BlueZ) : `zbus`. WebSockets sortants (Soloist) : `tokio-tungstenite`.
+- Le front buildé est servi par le backend ; utiliser `rust-embed` (embarqué) ou un dossier statique selon le profil de build.
+
+### Frontend (Vue 3 + TypeScript + Tailwind CSS)
+
+- Vite, `<script setup>`, API Composition uniquement.
+- État : **Pinia**. Routage : **vue-router**.
+- Tailwind CSS (pas de classes utilitaires maison qui dupliquent Tailwind).
+- Communication temps réel : un seul client WebSocket vers le backend (now-playing, changements d'état), reconnecté automatiquement avec backoff.
+- Textes de l'interface en français.
+
+## Structure du dépôt (cible)
+
+```
+.
+├── CLAUDE.md
+├── server/            # Backend Rust
+│   ├── Cargo.toml     # binaire unique + modules par domaine (audio, dab, spotify, bt, snapcast, api)
+│   └── src/
+│       ├── main.rs
+│       ├── api/       # routes REST + WebSocket
+│       ├── sources/   # un module par source : dab/, spotify/, bluetooth/, snapcast/
+│       ├── audio/     # PipeWire : volume, sinks, routage
+│       └── config/     # configuration persistante (TOML/JSON dans /etc ou ~/.config)
+├── web/               # Front Vue 3 + TS + Tailwind
+│   ├── package.json
+│   ├── src/
+│   │   ├── views/
+│   │   ├── components/
+│   │   ├── stores/    # Pinia
+│   │   ├── composables/
+│   │   └── api/       # clients HTTP + WebSocket typés
+└── install/           # script d'installation sur le Pi, unités systemd, overlays DT
+```
+
+## Intégrations externes et contraintes
+
+- **welle-cli** (welle.io) : décode le DAB+ depuis un RTL-SDR. Expose un serveur HTTP : `/mux.json` (liste des services, DLS, SNR, etc.) et des flux audio MP3/FLAC. Le backend lance `welle-cli` en subprocess et consomme son API HTTP locale pour le scan et les métadonnées. Documentation : https://github.com/AlbrechtL/welle.io (docs/user-guide/welle-cli.md).
+- **Soloist** (https://github.com/spotify/soloist) : client Spotify Connect officiel headless. **Le binaire n'est pas redistribuable** : il doit être téléchargé au moment de l'installation depuis Spotify for Developers, qui délivre aussi le credential de l'appareil (compte Spotify for Developers + compte Premium requis pour l'installation initiale). API WebSocket locale pour le contrôle et les événements de lecture. Ne jamais committer le credential ni le binaire dans le dépôt.
+- **Snapcast** (https://github.com/badaix/snapcast) : `snapclient` pour rejoindre un multiroom ; source `tcp` côté snapserver pour recevoir les sources du Pi. Le pilotage du snapserver distant passe par son protocole JSON-RPC (port 1705).
+- **BlueZ + PipeWire** : le Pi est une *sink* A2DP. Pairing et visibilité via D-Bus (zbus) ; l'audio est géré par PipeWire/WirePlumber sans code spécifique côté backend.
+- **PipeWire + WirePlumber** : PipeWire est une session utilisateur. Le backend doit tourner dans la même session utilisateur que PipeWire : unité systemd `--user` avec `loginctl enable-linger` activé, jamais en service système sous root. Volume et routage pilotés via `pw-cli`/`pactl` (ou `pw-dump` en lecture).
+- Udev/rules RTL-SDR : l'utilisateur du service doit avoir accès au dongle (règle udev ou groupe approprié) — traité par le script d'installation.
+
+## Configuration
+
+Persistée côté serveur (pas dans le localStorage du navigateur) — le Pi doit retrouver son état après redémarrage. Contient notamment : canal/ensemble DAB+ par défaut, station favorite, adresse du snapserver, mode de diffusion actif, volumes, réglages Bluetooth (nom, visibilité), port du WebSocket Soloist.
+
+Le backend expose l'état réel des services externes (soloist lancé ? dongle présent ? snapclient connecté ?) via l'API pour que l'UI affiche des diagnostics honnêtes.
+
+## Conventions
+
+- **Rust** : `cargo fmt` et `cargo clippy` sans warning à chaque commit. Erreurs explicites (`thiserror`), pas de `unwrap()`/`expect()` hors tests. Les modules ne se connaissent que via leurs interfaces (`mod.rs` + types exposés), pas d'accès transverses aux entrailles d'un autre module.
+- **TypeScript/Vue** : `strict: true`. `npm run lint` et `npm run build` doivent passer. Pas de `any` implicite ; typer les réponses de l'API (types générés ou définis dans `web/src/api/`).
+- **Commits** : Conventional Commits (`feat:`, `fix:`, `docs:`, `refactor:`, `chore:`), en anglais ou français, impératif court.
+- **Test** : les modules métier (routage, config, orchestration) sont testés unitaires sur la machine hôte avec des sources mockées (pas de matériel requis). Les tests d'intégration matériels (DAB+, DAC, Bluetooth) s'exécutent manuellement sur le Pi et sont documentés dans `install/`.
+- Ne jamais committer de secrets, credentials Spotify, noms de devices, ni le binaire Soloist.
+
+## Commandes
+
+Backend :
+
+```sh
+cd server && cargo build        # build
+cd server && cargo test        # tests (sources mockées)
+cd server && cargo clippy      # doit être sans warning
+```
+
+Frontend :
+
+```sh
+cd web && npm install
+cd web && npm run dev          # dev server avec proxy vers le backend
+cd web && npm run build        # build de production (consommé par le backend)
+cd web && npm run lint
+```
+
+Déploiement sur le Pi : `install/` contient le script d'installation (paquets système, build/install du backend, build du front, unités systemd, overlay DT pour le DAC, règle udev RTL-SDR, téléchargement de Soloist interactif). Développement croisé : compiler pour `aarch64-unknown-linux-gnu` ou build natif sur le Pi.
+
+## Hors périmètre (pour l'instant)
+
+- Pas de streaming vers des enceintes AirPlay/Chromecast.
+- Pas de lecteur audio générique (fichiers, webradiis IP) — possible évolution future, garder l'abstraction « source » extensible pour ça.
+- Pas de multi-utilisateurs ni d'authentification (usage domestique sur réseau local).

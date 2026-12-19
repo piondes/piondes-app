@@ -1,0 +1,48 @@
+mod api;
+mod audio;
+mod config;
+mod sources;
+
+use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+
+use tokio::sync::{broadcast, RwLock};
+use tracing_subscriber::EnvFilter;
+
+use crate::api::AppState;
+
+#[tokio::main]
+async fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .init();
+
+    let config_path = std::env::var("RAD_CONFIG_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("config.toml"));
+
+    if let Err(err) = run(config_path).await {
+        tracing::error!(error = %err, "arrêt du serveur sur erreur");
+        std::process::exit(1);
+    }
+}
+
+async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
+    let config = config::Config::load_or_default(&config_path);
+    let port = config.http_port;
+
+    let (event_tx, _event_rx) = broadcast::channel(64);
+    let state = AppState {
+        config_path,
+        config: Arc::new(RwLock::new(config)),
+        events: event_tx,
+    };
+
+    let app = api::router(state);
+    let addr = SocketAddr::from(([0, 0, 0, 0], port));
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    tracing::info!(%addr, "serveur HTTP en écoute");
+    axum::serve(listener, app).await?;
+    Ok(())
+}

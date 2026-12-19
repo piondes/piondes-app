@@ -1,0 +1,17 @@
+[Unit]
+Description=RaspberryAudioDAB - serveur audio multi-sources
+# Le backend doit tourner dans la même session utilisateur que PipeWire :
+# unité systemd --user, jamais en service système sous root.
+Documentation=file:///usr/share/doc/raspberryaudiodab/README.md
+After=pipewire.service wireplumber.service
+Wants=pipewire.service
+
+[Service]
+Type=simple
+Environment=RAD_CONFIG_PATH=@CONFIG@
+ExecStart=/usr/local/bin/raspberryaudiodab
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

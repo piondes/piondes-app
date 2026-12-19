@@ -1,0 +1,40 @@
+# Installation sur le Pi
+
+Ces notes complètent `install.sh` ; voir CLAUDE.md à la racine pour
+l'architecture générale.
+
+## Ordre de build complet sur le Pi
+
+Le front buildé (`web/dist/`) est embarqué dans le binaire Rust via rust-embed :
+
+```sh
+cd web && npm install && npm run build   # 1. front
+cd server && cargo build --release        # 2. backend (embarque web/dist)
+sudo install -m 0755 server/target/release/raspberryaudiodab /usr/local/bin/
+```
+
+`install.sh` automatise l'ensemble (paquets, udev, config, service).
+
+## Points manuels, hors périmètre du script
+
+1. **DAC I2S** : activer l'overlay dans `/boot/firmware/config.txt`
+   (ex. `dtoverlay=hifiberry-dacplus`), puis redémarrer.
+2. **Soloist** : télécharger le binaire depuis Spotify for Developers
+   (compte requis) et le credential associé. Le binaire n'est pas
+   redistribuable : il ne peut pas être inclus dans ce dépôt ni téléchargé
+   par le script. https://developer.spotify.com/documentation/soloist
+3. **welle-cli** : pas de paquet Raspberry Pi OS officiel ; compiler depuis
+   https://github.com/AlbrechtL/welle.io avec `-DBUILD_WELLE_IO=OFF`.
+
+## Service systemd utilisateur
+
+PipeWire est une session utilisateur : le backend tourne en unité
+`systemd --user` avec `loginctl enable-linger` (fait par `install.sh`).
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now raspberryaudiodab
+journalctl --user -u raspberryaudiodab -f
+```
+
+L'UI est ensuite disponible sur `http://<ip-du-pi>:8080/`.

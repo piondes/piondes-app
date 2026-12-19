@@ -1,0 +1,214 @@
+pub mod ws;
+
+use std::{path::PathBuf, sync::Arc};
+
+use axum::{
+    extract::State,
+    http::{header, StatusCode, Uri},
+    response::{IntoResponse, Response},
+    routing::get,
+    Json, Router,
+};
+use serde_json::json;
+use tokio::sync::{broadcast, RwLock};
+
+use crate::{config::Config, sources};
+
+#[derive(Clone)]
+pub struct AppState {
+    pub config_path: PathBuf,
+    pub config: Arc<RwLock<Config>>,
+    pub events: broadcast::Sender<ws::Event>,
+}
+
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route("/api/health", get(health))
+        .route("/api/config", get(get_config).put(put_config))
+        .route("/api/sources", get(list_sources))
+        .route("/api/ws", get(ws::handler))
+        .fallback(static_handler)
+        .with_state(state)
+}
+
+async fn health() -> Json<serde_json::Value> {
+    Json(json!({ "status": "ok" }))
+}
+
+async fn get_config(State(state): State<AppState>) -> Json<Config> {
+    Json(state.config.read().await.clone())
+}
+
+async fn put_config(
+    State(state): State<AppState>,
+    Json(new_config): Json<Config>,
+) -> Result<Json<Config>, ApiError> {
+    new_config.validate()?;
+
+    let applied = {
+        let mut config = state.config.write().await;
+        *config = new_config;
+        config.save(&state.config_path)?;
+        config.clone()
+    };
+
+    let _ = state.events.send(ws::Event::ConfigChanged);
+    Ok(Json(applied))
+}
+
+async fn list_sources() -> Json<Vec<sources::SourceStatus>> {
+    Json(sources::all_statuses())
+}
+
+/// Erreurs API mappées sur des codes HTTP.
+#[derive(Debug, thiserror::Error)]
+pub enum ApiError {
+    #[error("requête invalide : {0}")]
+    Invalid(String),
+    #[error("persistance de la configuration impossible : {0}")]
+    Persist(#[from] crate::config::ConfigError),
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let status = match &self {
+            ApiError::Invalid(_) => StatusCode::BAD_REQUEST,
+            ApiError::Persist(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        (status, self.to_string()).into_response()
+    }
+}
+
+impl From<String> for ApiError {
+    fn from(msg: String) -> Self {
+        ApiError::Invalid(msg)
+    }
+}
+
+// --- Assets statiques du front (build Vite embarqué dans le binaire) ---
+
+#[derive(rust_embed::RustEmbed)]
+#[folder = "../web/dist/"]
+struct Assets;
+
+async fn static_handler(uri: Uri) -> Response {
+    let path = uri.path().trim_start_matches('/');
+    let asset = if path.is_empty() {
+        Assets::get("index.html")
+    } else {
+        Assets::get(path)
+    };
+
+    match asset {
+        Some(asset) => asset_response(asset, path),
+        None => match Assets::get("index.html") {
+            // Route inconnue : index.html pour le routage côté SPA.
+            Some(index) => asset_response(index, "index.html"),
+            None => (StatusCode::NOT_FOUND, "front non buildé").into_response(),
+        },
+    }
+}
+
+fn asset_response(asset: rust_embed::EmbeddedFile, path: &str) -> Response {
+    let mime = mime_guess::from_path(path).first_or_octet_stream();
+    ([(header::CONTENT_TYPE, mime.as_ref())], asset.data).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_state() -> AppState {
+        let (events, _rx) = broadcast::channel(16);
+        AppState {
+            config_path: std::env::temp_dir()
+                .join(format!("rad-api-test-{}.toml", std::process::id())),
+            config: Arc::new(RwLock::new(Config::default())),
+            events,
+        }
+    }
+
+    #[tokio::test]
+    async fn health_returns_ok() {
+        let app = router(test_state());
+        let response = app.oneshot_get("/api/health").await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn sources_lists_four_kinds() {
+        let app = router(test_state());
+        let response = app.oneshot_get("/api/sources").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("corps de réponse");
+        let statuses: serde_json::Value = serde_json::from_slice(&body).expect("JSON valide");
+        assert_eq!(statuses.as_array().map(Vec::len), Some(4));
+    }
+
+    #[tokio::test]
+    async fn put_config_rejects_invalid_values() {
+        let app = router(test_state());
+        let config = Config {
+            volume: 101,
+            ..Config::default()
+        };
+        let response = app.oneshot_put_json("/api/config", &config).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn put_config_persists_and_applies() {
+        let state = test_state();
+        let app = router(state.clone());
+        let config = Config {
+            volume: 42,
+            ..Config::default()
+        };
+        let response = app.oneshot_put_json("/api/config", &config).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(state.config.read().await.volume, 42);
+        assert!(state.config_path.exists());
+        let _ = std::fs::remove_file(&state.config_path);
+    }
+
+    /// Petits utilitaires de test pour éviter le boilerplate tower.
+    trait OneShotExt {
+        async fn oneshot_get(self, uri: &str) -> axum::response::Response;
+        async fn oneshot_put_json(
+            self,
+            uri: &str,
+            body: &impl serde::Serialize,
+        ) -> axum::response::Response;
+    }
+
+    impl OneShotExt for Router {
+        async fn oneshot_get(self, uri: &str) -> axum::response::Response {
+            use tower::util::ServiceExt;
+            let request = axum::http::Request::builder()
+                .method(axum::http::Method::GET)
+                .uri(uri)
+                .body(axum::body::Body::empty())
+                .expect("requête bien formée");
+            self.oneshot(request).await.expect("appel du routeur")
+        }
+
+        async fn oneshot_put_json(
+            self,
+            uri: &str,
+            body: &impl serde::Serialize,
+        ) -> axum::response::Response {
+            use tower::util::ServiceExt;
+            let request = axum::http::Request::builder()
+                .method(axum::http::Method::PUT)
+                .uri(uri)
+                .header(axum::http::header::CONTENT_TYPE, "application/json")
+                .body(axum::body::Body::from(
+                    serde_json::to_vec(body).expect("sérialisation du corps"),
+                ))
+                .expect("requête bien formée");
+            self.oneshot(request).await.expect("appel du routeur")
+        }
+    }
+}
