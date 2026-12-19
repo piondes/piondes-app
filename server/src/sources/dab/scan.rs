@@ -1,6 +1,6 @@
 //! Scan des canaux DAB+ : parcours de la bande III, progression, annulation.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Canaux DAB bande III (5A–13F), dans l'ordre des fréquences.
 pub const SCAN_CHANNELS: [&str; 38] = [
@@ -10,7 +10,7 @@ pub const SCAN_CHANNELS: [&str; 38] = [
 ];
 
 /// Service trouvé pendant le scan.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ScanHit {
     /// Canal DAB sur lequel le service a été trouvé (ex. « 12A »).
     pub channel: String,
@@ -57,6 +57,14 @@ impl ScanStatus {
             error: None,
         }
     }
+}
+
+/// Dernier scan persisté dans la configuration (survit aux redémarrages).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DabScanResult {
+    pub channels_done: usize,
+    pub channels_total: usize,
+    pub hits: Vec<ScanHit>,
 }
 
 /// État interne du scan (verrouillé par le manager).

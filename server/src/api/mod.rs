@@ -53,11 +53,16 @@ async fn put_config(
 
     let applied = {
         let mut config = state.config.write().await;
-        // Les favoris DAB+ ne se gèrent que via leurs routes dédiées :
-        // le PUT de configuration ne peut pas les écraser avec une copie périmée.
+        // Les champs pilotés par le serveur ne peuvent pas être écrasés par
+        // une copie périmée du front : favoris et dernier scan DAB+ (routes
+        // dédiées), canal DAB+ (modifié par la lecture d'un favori).
         let favorites = config.dab_favorites.clone();
+        let last_scan = config.dab_last_scan.clone();
+        let dab_channel = config.dab_channel.clone();
         *config = new_config;
         config.dab_favorites = favorites;
+        config.dab_last_scan = last_scan;
+        config.dab_channel = dab_channel;
         if let Err(err) = config.save(&state.config_path) {
             return Err(ApiError::Persist(err.to_string()));
         }

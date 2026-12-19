@@ -74,6 +74,8 @@ export interface DabCurrent {
 }
 
 export interface DabStatus {
+  /** Un scan des canaux est en cours : la réception n'est pas pilotable. */
+  scanning: boolean
   running: boolean
   synced: boolean
   channel: string

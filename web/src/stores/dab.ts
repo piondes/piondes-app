@@ -41,7 +41,7 @@ export const useDabStore = defineStore('dab', () => {
 
   async function loadServices() {
     const current = status.value
-    if (!current?.running) {
+    if (!current?.running || current.scanning) {
       services.value = []
       return
     }

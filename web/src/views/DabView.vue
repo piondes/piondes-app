@@ -28,7 +28,9 @@ onMounted(async () => {
   // Rafraîchit périodiquement SNR, synchronisation, DLS et progression du scan.
   pollTimer = setInterval(() => {
     void dab.loadStatus().then(() => dab.loadServices())
-    if (dab.scanning) void dab.loadScan()
+    if (dab.scanning) {
+      void dab.loadScan()
+    }
   }, 5000)
 })
 
@@ -89,7 +91,13 @@ const hitsByChannel = computed(() => {
         Arrêter la réception
       </button>
       <span
-        v-if="dab.status?.running"
+        v-if="dab.status?.scanning"
+        class="ml-auto text-sm text-amber-400"
+      >
+        Scan des canaux en cours…
+      </span>
+      <span
+        v-else-if="dab.status?.running"
         class="ml-auto text-sm"
         :class="dab.status.synced ? 'text-emerald-400' : 'text-amber-400'"
       >

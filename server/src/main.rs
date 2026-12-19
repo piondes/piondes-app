@@ -39,6 +39,9 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         config_path.clone(),
         event_tx.clone(),
     ));
+    // Les stations trouvées par le dernier scan sont conservées entre deux
+    // démarrages du serveur.
+    dab.restore_last_scan().await;
     let state = AppState {
         config_path,
         config,

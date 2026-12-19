@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::sources::{dab::DabFavorite, SourceKind};
+use crate::sources::{dab::DabFavorite, dab::DabScanResult, SourceKind};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -37,6 +37,9 @@ pub struct Config {
     /// Radios DAB+ favorites (persistées).
     #[serde(default)]
     pub dab_favorites: Vec<DabFavorite>,
+    /// Dernier scan des canaux DAB+ (persisté : survit aux redémarrages).
+    #[serde(default)]
+    pub dab_last_scan: Option<DabScanResult>,
 }
 
 impl Default for Config {
@@ -54,6 +57,7 @@ impl Default for Config {
             welle_http_port: 7979,
             dab_player_path: String::from("mpv"),
             dab_favorites: Vec::new(),
+            dab_last_scan: None,
         }
     }
 }

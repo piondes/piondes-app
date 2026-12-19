@@ -27,7 +27,7 @@ use crate::{
 };
 
 pub use mux::DabService;
-pub use scan::{ScanHit, ScanPhase, ScanStatus, SCAN_CHANNELS};
+pub use scan::{DabScanResult, ScanHit, ScanPhase, ScanStatus, SCAN_CHANNELS};
 
 use mux::{to_services, MuxJson};
 use scan::ScanState;
@@ -46,6 +46,8 @@ pub struct DabFavorite {
 /// État de la source DAB+ exposé à l'UI.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct DabStatus {
+    /// Un scan des canaux est-il en cours ? (la réception n'est pas pilotable)
+    pub scanning: bool,
     /// welle-cli est-il lancé ?
     pub running: bool,
     /// Le démodulateur est-il synchronisé sur l'ensemble ?
@@ -136,9 +138,12 @@ impl DabManager {
     }
 
     /// Statut consolidé : processus, démodulateur, lecture en cours.
+    /// Pendant un scan, le mux n'est pas interrogé : welle-cli redémarre à
+    /// chaque canal et l'API serait momentanément injoignable.
     pub async fn status(&self) -> DabStatus {
         let mut error = None;
         let mut status = DabStatus {
+            scanning: self.scan.lock().await.status.phase == ScanPhase::Running,
             running: false,
             synced: false,
             channel: self.config.read().await.dab_channel.clone(),
@@ -147,6 +152,12 @@ impl DabManager {
             current: None,
             error: None,
         };
+
+        if status.scanning {
+            // Réception non pilotable pendant le scan ; pas d'erreur à remonter.
+            status.current = self.current.lock().await.clone();
+            return status;
+        }
 
         {
             let mut welle = self.welle.lock().await;
@@ -303,6 +314,9 @@ impl DabManager {
 
     /// Liste les services audio de l'ensemble accordé.
     pub async fn services(&self) -> Result<Vec<DabService>, DabError> {
+        if self.scan.lock().await.status.phase == ScanPhase::Running {
+            return Err(DabError::ScanInProgress);
+        }
         if !self.is_welle_running().await {
             return Err(DabError::NotRunning);
         }
@@ -536,6 +550,8 @@ impl DabManager {
                 scan.status.channels_done = index + 1;
                 scan.status.current_channel = None;
             }
+            // Les stations trouvées survivent à un redémarrage du serveur.
+            self.persist_scan_progress().await;
         }
 
         // Libère le dongle et clôt le scan.
@@ -555,9 +571,45 @@ impl DabManager {
                 ScanPhase::Done
             };
             scan.status.current_channel = None;
-            scan.status.error = scan_error;
+            scan.status.error = scan_error.clone();
+        }
+        // Un scan échoué (welle-cli introuvable) ne doit pas effacer les
+        // résultats du précédent scan persisté.
+        if scan_error.is_none() {
+            self.persist_scan_progress().await;
         }
         self.emit_source_changed();
+    }
+
+    /// Écrit la progression du scan dans la configuration persistée.
+    async fn persist_scan_progress(&self) {
+        let result = {
+            let scan = self.scan.lock().await;
+            DabScanResult {
+                channels_done: scan.status.channels_done,
+                channels_total: scan.status.channels_total,
+                hits: scan.status.hits.clone(),
+            }
+        };
+        let mut config = self.config.write().await;
+        config.dab_last_scan = Some(result);
+        if let Err(err) = config.save(&self.config_path) {
+            tracing::warn!(error = %err, "résultats du scan non persistés");
+        }
+    }
+
+    /// Restaure le dernier scan persisté (appelé au démarrage du serveur).
+    pub async fn restore_last_scan(&self) {
+        let result = self.config.read().await.dab_last_scan.clone();
+        if let Some(result) = result {
+            let mut scan = self.scan.lock().await;
+            if scan.status.phase == ScanPhase::Idle {
+                scan.status.phase = ScanPhase::Done;
+                scan.status.channels_done = result.channels_done;
+                scan.status.channels_total = result.channels_total;
+                scan.status.hits = result.hits;
+            }
+        }
     }
 
     /// Sonne un canal : attend la synchronisation (ou l'apparition de
@@ -789,5 +841,39 @@ mod tests {
             .expect("suppression du favori");
         assert!(favorites.is_empty());
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn last_scan_is_restored_from_config() {
+        let (events, _rx) = broadcast::channel(16);
+        let config = Arc::new(RwLock::new({
+            let mut config = crate::api::tests::test_config();
+            config.dab_last_scan = Some(DabScanResult {
+                channels_done: 3,
+                channels_total: 38,
+                hits: vec![ScanHit {
+                    channel: String::from("12A"),
+                    sid: String::from("0x1002"),
+                    label: String::from("FIP"),
+                    pty: None,
+                }],
+            });
+            config
+        }));
+        let manager = Arc::new(DabManager::new(
+            config,
+            std::env::temp_dir().join("piondes-restore-test.toml"),
+            events,
+        ));
+
+        assert_eq!(manager.scan_status().await.phase, ScanPhase::Idle);
+        manager.restore_last_scan().await;
+
+        let scan = manager.scan_status().await;
+        assert_eq!(scan.phase, ScanPhase::Done);
+        assert_eq!(scan.channels_done, 3);
+        assert_eq!(scan.channels_total, 38);
+        assert_eq!(scan.hits.len(), 1);
+        assert_eq!(scan.hits[0].label, "FIP");
     }
 }
