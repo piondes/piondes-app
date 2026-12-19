@@ -27,6 +27,16 @@ function importPlaylist() {
   playlistUrl.value = ''
 }
 
+/** Téléversement : lit le fichier playlist local et l'envoie au serveur. */
+async function importFile(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file) return
+  const content = await file.text()
+  await radio.importContent(content)
+  input.value = ''
+}
+
 function isCurrent(url: string): boolean {
   return radio.status?.playing?.url === url
 }
@@ -79,6 +89,21 @@ function isCurrent(url: string): boolean {
         Importer
       </button>
     </form>
+    <div class="mt-2 flex items-center gap-2">
+      <label
+        class="cursor-pointer rounded border border-slate-700 px-3 py-1 text-sm text-slate-300 hover:border-slate-500"
+        :class="{ 'pointer-events-none opacity-50': radio.loading }"
+      >
+        Importer depuis un fichier…
+        <input
+          type="file"
+          accept=".xspf,.m3u,.m3u8,.txt,application/xml,text/plain"
+          class="hidden"
+          @change="importFile"
+        />
+      </label>
+      <span class="text-xs text-slate-500">Playlist VLC (XSPF) ou M3U locale</span>
+    </div>
   </section>
 
   <!-- Stations -->

@@ -294,6 +294,11 @@ export function importRadioPlaylist(url: string): Promise<RadioStation[]> {
   return postJson<RadioStation[]>('/api/radio/stations', { url })
 }
 
+/** Importe une playlist téléversée depuis l'ordinateur (contenu du fichier). */
+export function importRadioPlaylistContent(content: string): Promise<RadioStation[]> {
+  return postJson<RadioStation[]>('/api/radio/stations', { content })
+}
+
 export function toggleRadioFavorite(url: string): Promise<RadioStation[]> {
   return postJson<RadioStation[]>('/api/radio/favorite', { url })
 }

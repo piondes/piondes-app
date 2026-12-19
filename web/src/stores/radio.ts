@@ -5,6 +5,7 @@ import {
   fetchRadioStations,
   fetchRadioStatus,
   importRadioPlaylist,
+  importRadioPlaylistContent,
   playRadio,
   removeRadioStation,
   stopRadioPlayback,
@@ -41,6 +42,20 @@ export const useRadioStore = defineStore('radio', () => {
     error.value = null
     try {
       stations.value = await importRadioPlaylist(url)
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+    } finally {
+      loading.value = false
+    }
+  }
+
+  /** Import d'un fichier playlist téléversé depuis l'ordinateur. */
+  async function importContent(content: string) {
+    if (!content.trim()) return
+    loading.value = true
+    error.value = null
+    try {
+      stations.value = await importRadioPlaylistContent(content)
     } catch (err) {
       error.value = err instanceof Error ? err.message : String(err)
     } finally {
@@ -98,6 +113,7 @@ export const useRadioStore = defineStore('radio', () => {
     loadStatus,
     loadStations,
     importPlaylist,
+    importContent,
     toggleFavorite,
     removeStation,
     play,

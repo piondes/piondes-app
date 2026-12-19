@@ -135,12 +135,25 @@ impl RadioManager {
             .text()
             .await
             .map_err(|err| RadioError::Fetch(err.to_string()))?;
+        self.import_content(&content).await
+    }
 
-        let imported = playlist::parse_playlist(&content);
+    /// Importe une playlist depuis le contenu d'un fichier téléversé
+    /// (XSPF VLC ou M3U). Même fusion et même persistance que l'import URL.
+    pub async fn import_content(&self, content: &str) -> Result<Vec<RadioStation>, RadioError> {
+        let imported = playlist::parse_playlist(content);
         if imported.is_empty() {
             return Err(RadioError::EmptyPlaylist);
         }
+        self.merge_stations(imported).await
+    }
 
+    /// Fusionne les stations dans la configuration (dédupliquées par URL,
+    /// le nom importé écrase l'ancien) et persiste.
+    async fn merge_stations(
+        &self,
+        imported: Vec<RadioStation>,
+    ) -> Result<Vec<RadioStation>, RadioError> {
         {
             let mut config = self.config.write().await;
             for station in imported {

@@ -37,19 +37,33 @@ async fn radio_stations_list(State(state): State<AppState>) -> Json<Vec<RadioSta
 #[derive(Deserialize)]
 pub struct RadioImportRequest {
     /// URL de la playlist (XSPF export VLC, ou M3U).
-    pub url: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    /// Contenu d'une playlist téléversée depuis l'ordinateur.
+    #[serde(default)]
+    pub content: Option<String>,
 }
 
 async fn radio_import(
     State(state): State<AppState>,
     Json(request): Json<RadioImportRequest>,
 ) -> Result<Json<Vec<RadioStation>>, ApiError> {
-    if request.url.trim().is_empty() {
-        return Err(ApiError::Invalid(String::from(
-            "l'URL de la playlist ne peut pas être vide",
-        )));
+    if let Some(content) = request.content {
+        if !content.trim().is_empty() {
+            return Ok(Json(state.radio.import_content(&content).await?));
+        }
     }
-    Ok(Json(state.radio.import_playlist(&request.url).await?))
+    match request
+        .url
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+    {
+        Some(url) => Ok(Json(state.radio.import_playlist(url).await?)),
+        None => Err(ApiError::Invalid(String::from(
+            "fournir l'URL de la playlist ou le contenu du fichier téléversé",
+        ))),
+    }
 }
 
 #[derive(Deserialize)]
@@ -118,6 +132,30 @@ mod tests {
             .oneshot_post_json("/api/radio/stations", &serde_json::json!({ "url": " " }))
             .await;
         assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn radio_import_from_content_persists_stations() {
+        let state = test_state();
+        let response = crate::api::router(state.clone())
+            .oneshot_post_json(
+                "/api/radio/stations",
+                &serde_json::json!({
+                    "content": "#EXTM3U\n#EXTINF:-1,Test FM\nhttp://test.example/stream.mp3\n"
+                }),
+            )
+            .await;
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("corps de réponse");
+        let stations: serde_json::Value = serde_json::from_slice(&body).expect("JSON valide");
+        assert_eq!(stations[0]["name"], "Test FM");
+        // Persistance : la station est dans la configuration.
+        let saved = state.config.read().await.radio_stations.clone();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].url, "http://test.example/stream.mp3");
+        let _ = std::fs::remove_file(&state.config_path);
     }
 
     #[tokio::test]
