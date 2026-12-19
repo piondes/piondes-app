@@ -18,7 +18,7 @@ async fn main() {
         )
         .init();
 
-    let config_path = std::env::var("SONORA_CONFIG_PATH")
+    let config_path = std::env::var("PIONDES_CONFIG_PATH")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("config.toml"));
 

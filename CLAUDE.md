@@ -1,4 +1,4 @@
-# CLAUDE.md — Sonora
+# CLAUDE.md — PiOndes
 
 ## Vue d'ensemble
 

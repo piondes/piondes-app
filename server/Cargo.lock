@@ -498,6 +498,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
+name = "piondes"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "http-body-util",
+ "mime_guess",
+ "rust-embed",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "toml",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "ppv-lite86"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -777,24 +795,6 @@ checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
 dependencies = [
  "libc",
  "windows-sys",
-]
-
-[[package]]
-name = "sonora"
-version = "0.1.0"
-dependencies = [
- "axum",
- "http-body-util",
- "mime_guess",
- "rust-embed",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "toml",
- "tower",
- "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]

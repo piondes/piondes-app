@@ -10,7 +10,7 @@ Le front buildé (`web/dist/`) est embarqué dans le binaire Rust via rust-embed
 ```sh
 cd web && npm install && npm run build   # 1. front
 cd server && cargo build --release        # 2. backend (embarque web/dist)
-sudo install -m 0755 server/target/release/sonora /usr/local/bin/
+sudo install -m 0755 server/target/release/piondes /usr/local/bin/
 ```
 
 `install.sh` automatise l'ensemble (paquets, udev, config, service).
@@ -33,8 +33,8 @@ PipeWire est une session utilisateur : le backend tourne en unité
 
 ```sh
 systemctl --user daemon-reload
-systemctl --user enable --now sonora
-journalctl --user -u sonora -f
+systemctl --user enable --now piondes
+journalctl --user -u piondes -f
 ```
 
 L'UI est ensuite disponible sur `http://<ip-du-pi>:8080/`.

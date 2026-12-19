@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installation de Sonora sur Raspberry Pi OS (Bookworm, 64 bits).
+# Installation de PiOndes sur Raspberry Pi OS (Bookworm, 64 bits).
 #
 # À exécuter sur le Pi, dans le dépôt : install/install.sh
 #
@@ -20,7 +20,7 @@ INSTALL_USER="${SUDO_USER:-$(id -un)}"
 INSTALL_GROUP="$(id -gn "${INSTALL_USER}")"
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-echo "=== Installation de Sonora pour l'utilisateur ${INSTALL_USER} ==="
+echo "=== Installation de PiOndes pour l'utilisateur ${INSTALL_USER} ==="
 
 # 1. Paquets système : pile audio, Bluetooth, snapclient.
 sudo apt-get update
@@ -37,7 +37,7 @@ sudo udevadm control --reload-rules
 sudo udevadm trigger
 
 # 3. Configuration persistée de l'application.
-CONFIG_DIR="/home/${INSTALL_USER}/.config/sonora"
+CONFIG_DIR="/home/${INSTALL_USER}/.config/piondes"
 mkdir -p "${CONFIG_DIR}"
 if [ ! -f "${CONFIG_DIR}/config.toml" ]; then
   cp "${REPO_DIR}/install/config.example.toml" "${CONFIG_DIR}/config.toml"
@@ -49,8 +49,8 @@ fi
 echo "=== Compilation du backend (rustup/cargo requis) ==="
 cargo build --release --manifest-path "${REPO_DIR}/server/Cargo.toml"
 sudo install -m 0755 \
-  "${REPO_DIR}/server/target/release/sonora" \
-  /usr/local/bin/sonora
+  "${REPO_DIR}/server/target/release/piondes" \
+  /usr/local/bin/piondes
 
 # 5. Front : build Vite embarqué dans le binaire au moment du build Rust.
 #    (rust-embed embarque web/dist ; le front doit donc être buildé AVANT
@@ -60,13 +60,13 @@ echo "NOTE : pour un binaire complet, builder le front d'abord : (cd web && npm 
 # 6. Service systemd utilisateur : même session que PipeWire.
 mkdir -p "/home/${INSTALL_USER}/.config/systemd/user"
 sed "s|@CONFIG@|${CONFIG_DIR}/config.toml|" \
-  "${REPO_DIR}/install/sonora.service.in" \
-  > "/home/${INSTALL_USER}/.config/systemd/user/sonora.service"
+  "${REPO_DIR}/install/piondes.service.in" \
+  > "/home/${INSTALL_USER}/.config/systemd/user/piondes.service"
 chown -R "${INSTALL_USER}:${INSTALL_GROUP}" "/home/${INSTALL_USER}/.config/systemd/user"
 
 # 7. Démarrage automatique sans session ouverte.
 sudo loginctl enable-linger "${INSTALL_USER}"
 
 echo "=== Installation terminée ==="
-echo "Démarrage :   systemctl --user daemon-reload && systemctl --user enable --now sonora"
+echo "Démarrage :   systemctl --user daemon-reload && systemctl --user enable --now piondes"
 echo "Interface :   http://<ip-du-pi>:8080/"

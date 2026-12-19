@@ -40,7 +40,7 @@ impl Default for Config {
             snapserver_host: None,
             multiroom_sharing: false,
             soloist_ws_port: 8300,
-            bluetooth_name: String::from("Sonora"),
+            bluetooth_name: String::from("PiOndes"),
         }
     }
 }
@@ -109,7 +109,7 @@ mod tests {
 
     fn temp_config_path(name: &str) -> std::path::PathBuf {
         let path =
-            std::env::temp_dir().join(format!("sonora-test-{name}-{}.toml", std::process::id()));
+            std::env::temp_dir().join(format!("piondes-test-{name}-{}.toml", std::process::id()));
         let _ = std::fs::remove_file(&path);
         path
     }

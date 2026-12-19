@@ -29,7 +29,7 @@ onUnmounted(() => {
   <div class="min-h-screen bg-slate-950 text-slate-100">
     <header class="border-b border-slate-800">
       <div class="mx-auto flex max-w-3xl items-center justify-between p-4">
-        <h1 class="text-lg font-semibold tracking-wide">Sonora</h1>
+        <h1 class="text-lg font-semibold tracking-wide">PiOndes</h1>
         <span
           v-if="store.loading"
           class="text-sm text-slate-400"

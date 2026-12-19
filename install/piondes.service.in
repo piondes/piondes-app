@@ -1,15 +1,15 @@
 [Unit]
-Description=Sonora - serveur audio multi-sources
+Description=PiOndes - serveur audio multi-sources
 # Le backend doit tourner dans la même session utilisateur que PipeWire :
 # unité systemd --user, jamais en service système sous root.
-Documentation=file:///usr/share/doc/sonora/README.md
+Documentation=file:///usr/share/doc/piondes/README.md
 After=pipewire.service wireplumber.service
 Wants=pipewire.service
 
 [Service]
 Type=simple
-Environment=SONORA_CONFIG_PATH=@CONFIG@
-ExecStart=/usr/local/bin/sonora
+Environment=PIONDES_CONFIG_PATH=@CONFIG@
+ExecStart=/usr/local/bin/piondes
 Restart=on-failure
 RestartSec=3
 

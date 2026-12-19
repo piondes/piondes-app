@@ -1,4 +1,4 @@
-# Configuration Sonora (copie modifiable par l'UI via PUT /api/config)
+# Configuration PiOndes (copie modifiable par l'UI via PUT /api/config)
 http_port = 8080
 active_source = "dab"
 volume = 50
@@ -6,4 +6,4 @@ dab_channel = "12A"
 snapserver_host = ""     # hôte du snapserver distant, ex. "192.168.1.10"
 multiroom_sharing = false
 soloist_ws_port = 8300
-bluetooth_name = "Sonora"
+bluetooth_name = "PiOndes"
