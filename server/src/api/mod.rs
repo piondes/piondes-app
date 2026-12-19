@@ -1,4 +1,5 @@
 pub mod dab;
+pub mod radio;
 pub mod spotify;
 pub mod ws;
 
@@ -16,7 +17,7 @@ use tokio::sync::{broadcast, RwLock};
 
 use crate::{
     config::Config,
-    sources::{self, dab::DabManager, spotify::SpotifyManager},
+    sources::{self, dab::DabManager, radio::RadioManager, spotify::SpotifyManager},
 };
 
 #[derive(Clone)]
@@ -26,6 +27,7 @@ pub struct AppState {
     pub events: broadcast::Sender<ws::Event>,
     pub dab: Arc<DabManager>,
     pub spotify: Arc<SpotifyManager>,
+    pub radio: Arc<RadioManager>,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -36,6 +38,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/ws", get(ws::handler))
         .merge(dab::routes())
         .merge(spotify::routes())
+        .merge(radio::routes())
         .fallback(static_handler)
         .with_state(state)
 }
@@ -131,7 +134,7 @@ async fn put_config(
 }
 
 async fn list_sources(State(state): State<AppState>) -> Json<Vec<sources::SourceStatus>> {
-    Json(sources::all_statuses(&state.dab, &state.spotify).await)
+    Json(sources::all_statuses(&state.dab, &state.spotify, &state.radio).await)
 }
 
 /// Erreurs API mappées sur des codes HTTP.
@@ -224,12 +227,18 @@ pub mod tests {
             events.clone(),
         ));
         let spotify = Arc::new(SpotifyManager::new(config.clone(), events.clone()));
+        let radio = Arc::new(RadioManager::new(
+            config.clone(),
+            config_path.clone(),
+            events.clone(),
+        ));
         AppState {
             config_path,
             config,
             events,
             dab,
             spotify,
+            radio,
         }
     }
 
@@ -241,7 +250,7 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn sources_lists_four_kinds() {
+    async fn sources_lists_five_kinds() {
         let app = router(test_state());
         let response = app.oneshot_get("/api/sources").await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -249,7 +258,7 @@ pub mod tests {
             .await
             .expect("corps de réponse");
         let statuses: serde_json::Value = serde_json::from_slice(&body).expect("JSON valide");
-        assert_eq!(statuses.as_array().map(Vec::len), Some(4));
+        assert_eq!(statuses.as_array().map(Vec::len), Some(5));
     }
 
     #[tokio::test]
@@ -365,6 +374,11 @@ pub mod tests {
             uri: &str,
             body: &S,
         ) -> axum::response::Response;
+        async fn oneshot_delete_json<S: serde::Serialize + Sync>(
+            self,
+            uri: &str,
+            body: &S,
+        ) -> axum::response::Response;
     }
 
     impl OneShotExt for Router {
@@ -410,6 +424,15 @@ pub mod tests {
             body: &S,
         ) -> axum::response::Response {
             self.oneshot_json(axum::http::Method::POST, uri, body).await
+        }
+
+        async fn oneshot_delete_json<S: serde::Serialize + Sync>(
+            self,
+            uri: &str,
+            body: &S,
+        ) -> axum::response::Response {
+            self.oneshot_json(axum::http::Method::DELETE, uri, body)
+                .await
         }
     }
 }

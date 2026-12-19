@@ -1,0 +1,144 @@
+//! Routes REST de la source radio internet.
+
+use axum::{
+    extract::State,
+    routing::{get, post},
+    Json, Router,
+};
+use serde::Deserialize;
+
+use super::{ApiError, AppState};
+use crate::sources::radio::{RadioError, RadioStation, RadioStatus};
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/radio", get(radio_status))
+        .route(
+            "/api/radio/stations",
+            get(radio_stations_list)
+                .post(radio_import)
+                .delete(radio_remove_station),
+        )
+        .route("/api/radio/favorite", post(radio_toggle_favorite))
+        .route(
+            "/api/radio/play",
+            post(radio_play).delete(radio_stop_playback),
+        )
+}
+
+async fn radio_status(State(state): State<AppState>) -> Json<RadioStatus> {
+    Json(state.radio.status().await)
+}
+
+async fn radio_stations_list(State(state): State<AppState>) -> Json<Vec<RadioStation>> {
+    Json(state.radio.stations().await)
+}
+
+#[derive(Deserialize)]
+pub struct RadioImportRequest {
+    /// URL de la playlist (XSPF export VLC, ou M3U).
+    pub url: String,
+}
+
+async fn radio_import(
+    State(state): State<AppState>,
+    Json(request): Json<RadioImportRequest>,
+) -> Result<Json<Vec<RadioStation>>, ApiError> {
+    if request.url.trim().is_empty() {
+        return Err(ApiError::Invalid(String::from(
+            "l'URL de la playlist ne peut pas être vide",
+        )));
+    }
+    Ok(Json(state.radio.import_playlist(&request.url).await?))
+}
+
+#[derive(Deserialize)]
+pub struct RadioUrlRequest {
+    pub url: String,
+}
+
+async fn radio_toggle_favorite(
+    State(state): State<AppState>,
+    Json(request): Json<RadioUrlRequest>,
+) -> Result<Json<Vec<RadioStation>>, ApiError> {
+    Ok(Json(state.radio.toggle_favorite(&request.url).await?))
+}
+
+async fn radio_remove_station(
+    State(state): State<AppState>,
+    Json(request): Json<RadioUrlRequest>,
+) -> Result<Json<Vec<RadioStation>>, ApiError> {
+    Ok(Json(state.radio.remove_station(&request.url).await?))
+}
+
+async fn radio_play(
+    State(state): State<AppState>,
+    Json(request): Json<RadioUrlRequest>,
+) -> Result<Json<RadioStatus>, ApiError> {
+    Ok(Json(state.radio.play(&request.url).await?))
+}
+
+async fn radio_stop_playback(State(state): State<AppState>) -> Json<RadioStatus> {
+    Json(state.radio.stop_playback().await)
+}
+
+impl From<RadioError> for ApiError {
+    fn from(err: RadioError) -> Self {
+        match &err {
+            RadioError::UnknownStation(_) | RadioError::EmptyPlaylist => {
+                ApiError::Invalid(err.to_string())
+            }
+            RadioError::Persist(_) => ApiError::Persist(err.to_string()),
+            _ => ApiError::Unavailable(err.to_string()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::api::tests::{test_state, OneShotExt};
+
+    #[tokio::test]
+    async fn radio_status_reports_empty_by_default() {
+        let response = crate::api::router(test_state())
+            .oneshot_get("/api/radio")
+            .await;
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("corps de réponse");
+        let status: serde_json::Value = serde_json::from_slice(&body).expect("JSON valide");
+        assert_eq!(status["stations"], 0);
+        assert_eq!(status["playing"], serde_json::Value::Null);
+    }
+
+    #[tokio::test]
+    async fn radio_import_rejects_empty_url() {
+        let response = crate::api::router(test_state())
+            .oneshot_post_json("/api/radio/stations", &serde_json::json!({ "url": " " }))
+            .await;
+        assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn radio_play_unknown_station_returns_400() {
+        let response = crate::api::router(test_state())
+            .oneshot_post_json(
+                "/api/radio/play",
+                &serde_json::json!({ "url": "http://unknown.example/stream" }),
+            )
+            .await;
+        assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn radio_remove_unknown_station_returns_400() {
+        let response = crate::api::router(test_state())
+            .oneshot_delete_json(
+                "/api/radio/stations",
+                &serde_json::json!({ "url": "http://unknown.example/stream" }),
+            )
+            .await;
+        assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+    }
+}

@@ -15,7 +15,9 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 rust-embed = { version = "8", features = ["debug-embed"] }
 mime_guess = "2"
-reqwest = { version = "0.12", default-features = false }
+# TLS requis pour l'import de playlists https (ex. fluxradios.com)
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+roxmltree = "0.20"
 tokio-tungstenite = "0.26"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 

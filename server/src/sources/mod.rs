@@ -5,12 +5,14 @@
 
 pub mod bluetooth;
 pub mod dab;
+pub mod radio;
 pub mod snapcast;
 pub mod spotify;
 
 use serde::{Deserialize, Serialize};
 
 use dab::DabManager;
+use radio::RadioManager;
 use spotify::SpotifyManager;
 
 /// Source « logique » active dans l'UI. Une seule à la fois.
@@ -21,6 +23,7 @@ pub enum SourceKind {
     Spotify,
     Bluetooth,
     Multiroom,
+    Radio,
 }
 
 impl SourceKind {}
@@ -37,12 +40,17 @@ pub struct SourceStatus {
 }
 
 /// Statuts de toutes les sources, dans l'ordre d'affichage de l'UI.
-pub async fn all_statuses(dab: &DabManager, spotify: &SpotifyManager) -> Vec<SourceStatus> {
+pub async fn all_statuses(
+    dab: &DabManager,
+    spotify: &SpotifyManager,
+    radio: &RadioManager,
+) -> Vec<SourceStatus> {
     vec![
         dab.source_status().await,
         spotify.source_status().await,
         bluetooth::BluetoothSource.status(),
         snapcast::SnapcastSource.status(),
+        radio.source_status().await,
     ]
 }
 
@@ -66,6 +74,7 @@ mod tests {
             SourceKind::Spotify,
             SourceKind::Bluetooth,
             SourceKind::Multiroom,
+            SourceKind::Radio,
         ];
         for kind in kinds {
             let json = serde_json::to_string(&kind).expect("sérialisation");
@@ -81,6 +90,7 @@ mod tests {
             SourceKind::Spotify,
             SourceKind::Bluetooth,
             SourceKind::Multiroom,
+            SourceKind::Radio,
         ];
         let (events, _rx) = tokio::sync::broadcast::channel(16);
         let dab = DabManager::new(
@@ -92,7 +102,12 @@ mod tests {
             std::sync::Arc::new(tokio::sync::RwLock::new(crate::config::Config::default())),
             events.clone(),
         );
-        let statuses = all_statuses(&dab, &spotify).await;
+        let radio = RadioManager::new(
+            std::sync::Arc::new(tokio::sync::RwLock::new(crate::config::Config::default())),
+            std::env::temp_dir().join("piondes-radio-sources-test.toml"),
+            events.clone(),
+        );
+        let statuses = all_statuses(&dab, &spotify, &radio).await;
         assert_eq!(statuses.len(), kinds.len());
         for (status, kind) in statuses.iter().zip(kinds) {
             assert_eq!(status.kind, kind);

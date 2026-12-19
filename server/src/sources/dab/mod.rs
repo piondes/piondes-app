@@ -348,7 +348,7 @@ impl DabManager {
 
         let (player_path, welle_port) = {
             let config = self.config.read().await;
-            (config.dab_player_path.clone(), config.welle_http_port)
+            (config.media_player_path.clone(), config.welle_http_port)
         };
 
         let services = self.services().await?;

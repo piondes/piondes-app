@@ -3,7 +3,7 @@
  * Les types reflètent la sérialisation serde du serveur (champs snake_case).
  */
 
-export type SourceKind = 'dab' | 'spotify' | 'bluetooth' | 'multiroom'
+export type SourceKind = 'dab' | 'spotify' | 'radio' | 'bluetooth' | 'multiroom'
 
 export interface SourceStatus {
   kind: SourceKind
@@ -35,11 +35,12 @@ export interface AppConfig {
 export const SOURCE_LABELS: Record<SourceKind, string> = {
   dab: 'Radio DAB+',
   spotify: 'Spotify',
+  radio: 'Radio internet',
   bluetooth: 'Bluetooth',
   multiroom: 'Multiroom',
 }
 
-export const SOURCE_ORDER: SourceKind[] = ['dab', 'spotify', 'bluetooth', 'multiroom']
+export const SOURCE_ORDER: SourceKind[] = ['dab', 'spotify', 'radio', 'bluetooth', 'multiroom']
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init)
@@ -259,4 +260,56 @@ export function spotifySetRepeat(mode: 'off' | 'context' | 'track'): Promise<Spo
 
 export function spotifyActivate(): Promise<SpotifyState> {
   return postJson<SpotifyState>('/api/spotify/activate', {})
+}
+
+// --- Source radio internet (playlists VLC / M3U) ---
+
+export interface RadioStation {
+  name: string
+  url: string
+  favorite: boolean
+}
+
+export interface RadioCurrent {
+  name: string
+  url: string
+}
+
+export interface RadioStatus {
+  playing: RadioCurrent | null
+  stations: number
+  favorites: number
+}
+
+export function fetchRadioStatus(): Promise<RadioStatus> {
+  return requestJson<RadioStatus>('/api/radio')
+}
+
+export function fetchRadioStations(): Promise<RadioStation[]> {
+  return requestJson<RadioStation[]>('/api/radio/stations')
+}
+
+/** Importe une playlist (export VLC XSPF ou M3U) et fusionne les stations. */
+export function importRadioPlaylist(url: string): Promise<RadioStation[]> {
+  return postJson<RadioStation[]>('/api/radio/stations', { url })
+}
+
+export function toggleRadioFavorite(url: string): Promise<RadioStation[]> {
+  return postJson<RadioStation[]>('/api/radio/favorite', { url })
+}
+
+export function removeRadioStation(url: string): Promise<RadioStation[]> {
+  return requestJson<RadioStation[]>('/api/radio/stations', {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url }),
+  })
+}
+
+export function playRadio(url: string): Promise<RadioStatus> {
+  return postJson<RadioStatus>('/api/radio/play', { url })
+}
+
+export function stopRadioPlayback(): Promise<RadioStatus> {
+  return requestJson<RadioStatus>('/api/radio/play', { method: 'DELETE' })
 }

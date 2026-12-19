@@ -59,6 +59,11 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         config.clone(),
         event_tx.clone(),
     ));
+    let radio = Arc::new(sources::radio::RadioManager::new(
+        config.clone(),
+        config_path.clone(),
+        event_tx.clone(),
+    ));
     // Les stations trouvées par le dernier scan sont conservées entre deux
     // démarrages du serveur.
     dab.restore_last_scan().await;
@@ -72,6 +77,7 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         events: event_tx,
         dab,
         spotify,
+        radio,
     };
 
     let app = api::router(state.clone());
@@ -87,6 +93,7 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!("arrêt : libération des processus enfants");
     state.dab.stop().await;
     state.spotify.stop().await;
+    state.radio.stop_playback().await;
 
     result?;
     Ok(())

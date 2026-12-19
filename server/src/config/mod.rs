@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::sources::{dab::DabFavorite, dab::DabScanResult, SourceKind};
+use crate::sources::{dab::DabFavorite, dab::DabScanResult, radio::RadioStation, SourceKind};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -48,8 +48,11 @@ pub struct Config {
     pub welle_cli_path: String,
     /// Port du serveur HTTP embarqué de welle-cli (mux.json, flux mp3).
     pub welle_http_port: u16,
-    /// Lecteur audio consommant le flux MP3 de welle-cli (sort vers PipeWire).
-    pub dab_player_path: String,
+    /// Lecteur audio externe (mpv) : flux MP3 de welle-cli et radios internet.
+    pub media_player_path: String,
+    /// Stations de radio internet importées (playlists XSPF/M3U).
+    #[serde(default)]
+    pub radio_stations: Vec<RadioStation>,
     /// Radios DAB+ favorites (persistées).
     #[serde(default)]
     pub dab_favorites: Vec<DabFavorite>,
@@ -79,7 +82,8 @@ impl Default for Config {
             bluetooth_name: String::from("PiOndes"),
             welle_cli_path: String::from("welle-cli"),
             welle_http_port: 7979,
-            dab_player_path: String::from("mpv"),
+            media_player_path: String::from("mpv"),
+            radio_stations: Vec::new(),
             dab_favorites: Vec::new(),
             dab_last_scan: None,
         }
@@ -122,10 +126,17 @@ impl Config {
         if self.welle_http_port == 0 {
             return Err(String::from("welle_http_port doit être différent de zéro"));
         }
-        if self.welle_cli_path.trim().is_empty() || self.dab_player_path.trim().is_empty() {
+        if self.welle_cli_path.trim().is_empty() || self.media_player_path.trim().is_empty() {
             return Err(String::from(
-                "les chemins welle_cli_path et dab_player_path ne peuvent pas être vides",
+                "les chemins welle_cli_path et media_player_path ne peuvent pas être vides",
             ));
+        }
+        for station in &self.radio_stations {
+            if station.name.trim().is_empty() || station.url.trim().is_empty() {
+                return Err(String::from(
+                    "les stations de radio internet doivent avoir un nom et une URL non vides",
+                ));
+            }
         }
         for favorite in &self.dab_favorites {
             if favorite.channel.trim().is_empty() || favorite.sid.trim().is_empty() {

@@ -7,6 +7,7 @@ Dépôt : https://github.com/piondes/piondes-app
 Application web à installer sur un Raspberry Pi sous Raspberry Pi OS (Bookworm, 64 bits) qui transforme le Pi en plateforme audio multi-sources :
 
 - **Radio DAB+** via un dongle RTL-SDR (RTL2832U) et `welle-cli` (welle.io) ;
+- **Radio internet** : import de playlists VLC (XSPF) ou M3U depuis une URL, favoris persistés, lecture des flux par mpv ;
 - **Spotify Connect** via **Soloist**, le client headless officiel de Spotify ;
 - **Point d'accès Bluetooth** : le Pi se comporte comme une enceinte A2DP (téléphones qui s'y connectent et streament leur audio) ;
 - **Multiroom Snapcast** : le Pi rejoint un snapserver existant (snapclient) et peut, de façon configurable, partager ses propres sources (DAB+, Spotify, Bluetooth) dans le multiroom.
@@ -20,7 +21,7 @@ Client : application web **Vue 3 + TypeScript + Tailwind CSS** (Vite).
 - Dongle RTL-SDR RTL2832U pour le DAB+.
 - DAC I2S de type HAT (HiFiBerry DAC+/DAC2, IQaudio, etc.), activé via overlay device-tree.
 - Pile audio : **PipeWire + WirePlumber** (défaut sur Bookworm). Tous les flux audio passent par PipeWire ; l'ALSA du DAC est exposé via `pipewire-alsa`.
-- Nécessite `welle-cli`, `soloist`, `snapclient`, `bluez` (installés par le script d'installation, voir plus bas).
+- Nécessite `welle-cli`, `soloist`, `snapclient`, `bluez`, `mpv` (installés par le script d'installation, voir plus bas).
 
 ## Architecture
 
@@ -58,7 +59,7 @@ Client : application web **Vue 3 + TypeScript + Tailwind CSS** (Vite).
 2. **Multiroom — client** : le Pi joint un snapserver distant ; l'audio du multiroom sort sur le DAC.
 3. **Multiroom — partage** : les sources du Pi sont routées vers le sink virtuel « multiroom » dont le monitor est poussé (PCM sur TCP) vers la source TCP du snapserver distant, pour diffusion dans toutes les pièces.
 
-Une seule source « logique » active à la fois dans l'UI (DAB+, Spotify ou Bluetooth), même si techniquement PipeWire autorise le mixage. L'état des sources doit refléter ce qui est réellement joué, obtenu en interrogeant les processus et API sous-jacents, jamais seulement l'état interne de l'application.
+Une seule source « logique » active à la fois dans l'UI (DAB+, radio internet, Spotify ou Bluetooth), même si techniquement PipeWire autorise le mixage. L'état des sources doit refléter ce qui est réellement joué, obtenu en interrogeant les processus et API sous-jacents, jamais seulement l'état interne de l'application.
 
 **UX DAB+** : le canal DAB+ est un détail d'implémentation, jamais exposé dans l'UI. L'utilisateur choisit une station (favoris + résultats du dernier scan, une seule liste) ; l'accord du canal et sa commutation lors d'un changement de station sont transparents, gérés par le backend (`POST /api/dab/play` avec le canal cible).
 
@@ -90,7 +91,7 @@ Une seule source « logique » active à la fois dans l'UI (DAB+, Spotify ou Blu
 │   └── src/
 │       ├── main.rs
 │       ├── api/       # routes REST + WebSocket
-│       ├── sources/   # un module par source : dab/, spotify/, bluetooth/, snapcast/
+│       ├── sources/   # un module par source : dab/, radio/, spotify/, bluetooth/, snapcast/
 │       ├── audio/     # PipeWire : volume, sinks, routage
 │       └── config/     # configuration persistante (TOML/JSON dans /etc ou ~/.config)
 ├── web/               # Front Vue 3 + TS + Tailwind
@@ -106,16 +107,17 @@ Une seule source « logique » active à la fois dans l'UI (DAB+, Spotify ou Blu
 
 ## Intégrations externes et contraintes
 
-- **welle-cli** (welle.io) : décode le DAB+ depuis un RTL-SDR. Implémentation retenue (voir `server/src/sources/dab/`) : un processus `welle-cli -c <canal> -w <port>` persistant possède le dongle, décode la FIC (liste des services) en continu et ne décode un programme qu'à la demande via son flux `/mp3/<SID>`. La lecture consomme ce flux par un lecteur externe (mpv par défaut, configurable via `dab_player_path`) qui sort vers PipeWire. Métadonnées : `/mux.json` (services, DLS, SNR, synchronisation), changement de canal par `POST /channel`. Le backend fournit aussi : le scan de toute la bande III (5A–13F) en tâche de fond avec progression (`/api/dab/scan`) et les radios favorites persistées en configuration (`/api/dab/favorites`, protégées contre l'écrasement par `PUT /api/config`). Le serveur s'arrête proprement sur SIGTERM/SIGINT en tuant ses processus enfants (sinon welle-cli garde le dongle en orphelin). Documentation : https://github.com/AlbrechtL/welle.io (docs/user-guide/welle-cli.md).
+- **welle-cli** (welle.io) : décode le DAB+ depuis un RTL-SDR. Implémentation retenue (voir `server/src/sources/dab/`) : un processus `welle-cli -c <canal> -w <port>` persistant possède le dongle, décode la FIC (liste des services) en continu et ne décode un programme qu'à la demande via son flux `/mp3/<SID>`. La lecture consomme ce flux par un lecteur externe (mpv par défaut, configurable via `media_player_path`, partagé avec la radio internet) qui sort vers PipeWire. Métadonnées : `/mux.json` (services, DLS, SNR, synchronisation), changement de canal par `POST /channel`. Le backend fournit aussi : le scan de toute la bande III (5A–13F) en tâche de fond avec progression (`/api/dab/scan`) et les radios favorites persistées en configuration (`/api/dab/favorites`, protégées contre l'écrasement par `PUT /api/config`). Le serveur s'arrête proprement sur SIGTERM/SIGINT en tuant ses processus enfants (sinon welle-cli garde le dongle en orphelin). Documentation : https://github.com/AlbrechtL/welle.io (docs/user-guide/welle-cli.md).
 - **Soloist** (https://github.com/spotify/soloist) : client Spotify Connect officiel headless. **Le binaire n'est pas redistribuable** : il doit être téléchargé au moment de l'installation depuis Spotify for Developers, qui délivre aussi le credential de l'appareil (compte Spotify for Developers + compte Premium requis pour l'installation initiale). Implémentation (voir `server/src/sources/spotify/`) : le backend lance `soloist -n <nom> --ws 127.0.0.1:<port> --api-key <clé> [-i volume initial] [-D/-C/--cache-size/--audio-device]`, maintient une connexion WebSocket persistante à son API (événements `auth_state`, `playback_state`, granulaires) et envoie les commandes de transport via des connexions ponctuelles. Tous les paramètres sont configurables dans l'UI (`soloist_*` dans la configuration) ; la clé d'API est un secret : jamais committée, **masquée par l'API REST** (`***masqué***` soumis = inchangée, chaîne vide = effacée). Ne jamais committer le credential ni le binaire dans le dépôt.
 - **Snapcast** (https://github.com/badaix/snapcast) : `snapclient` pour rejoindre un multiroom ; source `tcp` côté snapserver pour recevoir les sources du Pi. Le pilotage du snapserver distant passe par son protocole JSON-RPC (port 1705).
 - **BlueZ + PipeWire** : le Pi est une *sink* A2DP. Pairing et visibilité via D-Bus (zbus) ; l'audio est géré par PipeWire/WirePlumber sans code spécifique côté backend.
+- **Radio internet** (voir `server/src/sources/radio/`) : import d'une playlist par URL — XSPF (« export VLC », parsing via `roxmltree`, locations percent-décodées) ou M3U/M3U8 (`#EXTINF`), seules les URLs http(s) sont retenues. Les stations importées sont fusionnées (dédupliquées par URL) et **persistées en configuration** (`radio_stations`), avec favoris (`favorite`) — tout survit aux redémarrages. La lecture lance mpv (`media_player_path`, `--no-video`) sur l'URL du flux, vers PipeWire. Routes : `GET /api/radio`, `GET/POST/DELETE /api/radio/stations` (liste / import / suppression), `POST /api/radio/favorite`, `POST/DELETE /api/radio/play`. Note : certains portails (ex. fluxradios.com) servent du HTML bot-protégé — utiliser le lien direct du fichier (souvent sur Dropbox, `dl=1` pour forcer le téléchargement).
 - **PipeWire + WirePlumber** : PipeWire est une session utilisateur. Le backend doit tourner dans la même session utilisateur que PipeWire : unité systemd `--user` avec `loginctl enable-linger` activé, jamais en service système sous root. Volume et routage pilotés via `pw-cli`/`pactl` (ou `pw-dump` en lecture).
 - Udev/rules RTL-SDR : l'utilisateur du service doit avoir accès au dongle (règle udev ou groupe approprié) — traité par le script d'installation.
 
 ## Configuration
 
-Persistée côté serveur (pas dans le localStorage du navigateur) — le Pi doit retrouver son état après redémarrage. Emplacement : `PIONDES_CONFIG_PATH` si définie, sinon `$XDG_CONFIG_HOME/piondes/config.toml` (typiquement `~/.config/piondes/config.toml`). Le parsing est tolérant : un champ inconnu (autre version du serveur) ne réinitialise pas la configuration. Contient notamment : canal/ensemble DAB+ par défaut, favoris et dernier scan DAB+, adresse du snapserver, mode de diffusion actif, volumes (global et Soloist), réglages Bluetooth (nom, visibilité), réglages Soloist complets (chemin du binaire, nom d'appareil, clé d'API — stockée en clair dans ce fichier local, jamais renvoyée par l'API).
+Persistée côté serveur (pas dans le localStorage du navigateur) — le Pi doit retrouver son état après redémarrage. Emplacement : `PIONDES_CONFIG_PATH` si définie, sinon `$XDG_CONFIG_HOME/piondes/config.toml` (typiquement `~/.config/piondes/config.toml`). Le parsing est tolérant : un champ inconnu (autre version du serveur) ne réinitialise pas la configuration. Contient notamment : canal/ensemble DAB+ par défaut, favoris et dernier scan DAB+, stations de radio internet importées et leurs favoris, adresse du snapserver, mode de diffusion actif, volumes (global et Soloist), réglages Bluetooth (nom, visibilité), réglages Soloist complets (chemin du binaire, nom d'appareil, clé d'API — stockée en clair dans ce fichier local, jamais renvoyée par l'API).
 
 Le backend expose l'état réel des services externes (soloist lancé ? dongle présent ? snapclient connecté ?) via l'API pour que l'UI affiche des diagnostics honnêtes.
 
@@ -151,5 +153,5 @@ Déploiement sur le Pi : `install/` contient le script d'installation (paquets s
 ## Hors périmètre (pour l'instant)
 
 - Pas de streaming vers des enceintes AirPlay/Chromecast.
-- Pas de lecteur audio générique (fichiers, webradiis IP) — possible évolution future, garder l'abstraction « source » extensible pour ça.
+- Pas de lecteur audio générique (fichiers locaux) — possible évolution future, garder l'abstraction « source » extensible pour ça.
 - Pas de multi-utilisateurs ni d'authentification (usage domestique sur réseau local).
