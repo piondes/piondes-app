@@ -20,9 +20,11 @@ sudo install -m 0755 server/target/release/piondes /usr/local/bin/
 1. **DAC I2S** : activer l'overlay dans `/boot/firmware/config.txt`
    (ex. `dtoverlay=hifiberry-dacplus`), puis redémarrer.
 2. **Soloist** : télécharger le binaire depuis Spotify for Developers
-   (compte requis) et le credential associé. Le binaire n'est pas
-   redistribuable : il ne peut pas être inclus dans ce dépôt ni téléchargé
-   par le script. https://developer.spotify.com/documentation/soloist
+   (compte requis) et le credential associé (clé d'API). Le binaire n'est
+   pas redistribuable : il ne peut pas être inclus dans ce dépôt ni
+   téléchargé par le script. Déposez-le dans `/usr/local/bin/soloist`
+   (valeur par défaut de la configuration, modifiable dans l'UI).
+   https://developer.spotify.com/documentation/soloist
 3. **welle-cli** : pas de paquet Raspberry Pi OS officiel ; compiler depuis
    https://github.com/AlbrechtL/welle.io avec `-DBUILD_WELLE_IO=OFF`.
 

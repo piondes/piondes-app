@@ -8,7 +8,8 @@
 #    (ex. dtoverlay=hifiberry-dacplus pour un HiFiBerry DAC+).
 #  - Binaire Soloist téléchargé depuis Spotify for Developers
 #    (https://developer.spotify.com) : il n'est pas redistribuable et ne peut
-#    pas être récupéré par ce script. Le déposer dans ~/.local/bin/.
+#    pas être récupéré par ce script. Le déposer dans /usr/local/bin/ (défaut de la
+#    configuration piondes, modifiable dans l'UI).
 #  - welle-cli : pas de paquet Raspberry Pi OS officiel, il faut le compiler
 #    depuis les sources (https://github.com/AlbrechtL/welle.io) :
 #      cmake -B build -DBUILD_WELLE_IO=OFF && cmake --build build

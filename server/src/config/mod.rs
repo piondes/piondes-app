@@ -68,7 +68,7 @@ impl Default for Config {
             snapserver_host: None,
             multiroom_sharing: false,
             soloist_ws_port: 8300,
-            soloist_path: String::from("/usr/bin/soloist"),
+            soloist_path: String::from("/usr/local/bin/soloist"),
             soloist_device_name: String::from("PiOndes"),
             soloist_api_key: None,
             soloist_data_dir: None,
