@@ -1,0 +1,142 @@
+import { computed, ref } from 'vue'
+import { defineStore } from 'pinia'
+
+import {
+  fetchSpotify,
+  spotifyActivate,
+  spotifyNext,
+  spotifyPause,
+  spotifyPlay,
+  spotifyPrev,
+  spotifySeek,
+  spotifySetRepeat,
+  spotifySetShuffle,
+  spotifySetVolume,
+  startSpotify,
+  stopSpotify,
+  updateConfig,
+  type AppConfig,
+  type SpotifyState,
+} from '@/api/client'
+
+export const useSpotifyStore = defineStore('spotify', () => {
+  const state = ref<SpotifyState | null>(null)
+  const loading = ref(false)
+  const error = ref<string | null>(null)
+
+  const isPlaying = computed(() => state.value?.status === 'playing' || state.value?.status === 'buffering')
+
+  async function load() {
+    try {
+      state.value = await fetchSpotify()
+    } catch {
+      // silencieux : rafraîchi par le polling
+    }
+  }
+
+  async function run(action: () => Promise<SpotifyState>) {
+    loading.value = true
+    error.value = null
+    try {
+      state.value = await action()
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+    } finally {
+      loading.value = false
+    }
+  }
+
+  function start() {
+    void run(startSpotify)
+  }
+
+  function stop() {
+    void run(stopSpotify)
+  }
+
+  function play(uri?: string) {
+    void run(() => spotifyPlay(uri))
+  }
+
+  function pause() {
+    void run(spotifyPause)
+  }
+
+  function next() {
+    void run(spotifyNext)
+  }
+
+  function prev() {
+    void run(spotifyPrev)
+  }
+
+  function seek(positionMs: number) {
+    void run(() => spotifySeek(positionMs))
+  }
+
+  function setVolume(volume: number) {
+    void run(() => spotifySetVolume(volume))
+  }
+
+  function setShuffle(enabled: boolean) {
+    void run(() => spotifySetShuffle(enabled))
+  }
+
+  function setRepeat(mode: 'off' | 'context' | 'track') {
+    void run(() => spotifySetRepeat(mode))
+  }
+
+  function activate() {
+    void run(spotifyActivate)
+  }
+
+  /** Enregistre les paramètres Soloist ; redémarre Soloist s'il tourne.
+   * Les champs texte vides deviennent null (Sinon Soloist recevrait des
+   * options vides) ; la clé d'API vide efface la clé existante. */
+  async function saveSettings(raw: AppConfig) {
+    const config: AppConfig = {
+      ...raw,
+      soloist_data_dir: raw.soloist_data_dir || null,
+      soloist_cache_dir: raw.soloist_cache_dir || null,
+      soloist_audio_device: raw.soloist_audio_device || null,
+      soloist_api_key: raw.soloist_api_key || null,
+      soloist_cache_size_mb:
+        raw.soloist_cache_size_mb === null || raw.soloist_cache_size_mb === ('' as unknown)
+          ? null
+          : Number(raw.soloist_cache_size_mb) || null,
+    }
+    loading.value = true
+    error.value = null
+    try {
+      await updateConfig(config)
+      if (state.value?.running) {
+        await stopSpotify()
+        state.value = await startSpotify()
+      }
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+    } finally {
+      loading.value = false
+    }
+  }
+
+  return {
+    state,
+    loading,
+    error,
+    isPlaying,
+    load,
+    start,
+    stop,
+    play,
+    pause,
+    next,
+    prev,
+    seek,
+    setVolume,
+    setShuffle,
+    setRepeat,
+    activate,
+    saveSettings,
+  }
+})

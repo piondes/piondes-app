@@ -1,4 +1,5 @@
 pub mod dab;
+pub mod spotify;
 pub mod ws;
 
 use std::{path::PathBuf, sync::Arc};
@@ -15,7 +16,7 @@ use tokio::sync::{broadcast, RwLock};
 
 use crate::{
     config::Config,
-    sources::{self, dab::DabManager},
+    sources::{self, dab::DabManager, spotify::SpotifyManager},
 };
 
 #[derive(Clone)]
@@ -24,6 +25,7 @@ pub struct AppState {
     pub config: Arc<RwLock<Config>>,
     pub events: broadcast::Sender<ws::Event>,
     pub dab: Arc<DabManager>,
+    pub spotify: Arc<SpotifyManager>,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -33,6 +35,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/sources", get(list_sources))
         .route("/api/ws", get(ws::handler))
         .merge(dab::routes())
+        .merge(spotify::routes())
         .fallback(static_handler)
         .with_state(state)
 }
@@ -41,18 +44,34 @@ async fn health() -> Json<serde_json::Value> {
     Json(json!({ "status": "ok" }))
 }
 
+/// Valeur renvoyée par l'API à la place de la clé d'API Soloist.
+pub const SOLOIST_API_KEY_MASK: &str = "***masqué***";
+
 async fn get_config(State(state): State<AppState>) -> Json<Config> {
-    Json(state.config.read().await.clone())
+    let mut config = state.config.read().await.clone();
+    if config
+        .soloist_api_key
+        .as_deref()
+        .is_some_and(|key| !key.is_empty())
+    {
+        config.soloist_api_key = Some(SOLOIST_API_KEY_MASK.to_string());
+    }
+    Json(config)
 }
 
 async fn put_config(
     State(state): State<AppState>,
-    Json(new_config): Json<Config>,
+    Json(mut new_config): Json<Config>,
 ) -> Result<Json<Config>, ApiError> {
     new_config.validate()?;
 
     let applied = {
         let mut config = state.config.write().await;
+        // La clé d'API Soloist n'est pas renvoyée en clair par GET : le masque
+        // soumis signifie « inchangée ». Une chaîne vide efface la clé.
+        if new_config.soloist_api_key.as_deref() == Some(SOLOIST_API_KEY_MASK) {
+            new_config.soloist_api_key = config.soloist_api_key.clone();
+        }
         // Les champs pilotés par le serveur ne peuvent pas être écrasés par
         // une copie périmée du front : favoris et dernier scan DAB+ (routes
         // dédiées), canal DAB+ (modifié par la lecture d'un favori).
@@ -85,7 +104,7 @@ async fn put_config(
 }
 
 async fn list_sources(State(state): State<AppState>) -> Json<Vec<sources::SourceStatus>> {
-    Json(sources::all_statuses(&state.dab).await)
+    Json(sources::all_statuses(&state.dab, &state.spotify).await)
 }
 
 /// Erreurs API mappées sur des codes HTTP.
@@ -173,11 +192,13 @@ pub mod tests {
             config_path.clone(),
             events.clone(),
         ));
+        let spotify = Arc::new(SpotifyManager::new(config.clone(), events.clone()));
         AppState {
             config_path,
             config,
             events,
             dab,
+            spotify,
         }
     }
 

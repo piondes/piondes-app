@@ -26,6 +26,22 @@ pub struct Config {
     pub multiroom_sharing: bool,
     /// Port de l'API WebSocket locale de Soloist (cf. sa documentation).
     pub soloist_ws_port: u16,
+    /// Chemin du binaire Soloist (téléchargé depuis Spotify for Developers).
+    pub soloist_path: String,
+    /// Nom de l'appareil visible dans Spotify Connect (requis par Soloist).
+    pub soloist_device_name: String,
+    /// Clé d'API Soloist (credential d'appareil, secret : masquée par l'API).
+    pub soloist_api_key: Option<String>,
+    /// Répertoire de données persistantes de Soloist (None = défaut Soloist).
+    pub soloist_data_dir: Option<String>,
+    /// Répertoire de cache de Soloist (None = défaut Soloist).
+    pub soloist_cache_dir: Option<String>,
+    /// Taille max du cache en Mo (None = illimité ; 100 minimum selon Soloist).
+    pub soloist_cache_size_mb: Option<u32>,
+    /// Nœud PipeWire de sortie audio (None = sink par défaut).
+    pub soloist_audio_device: Option<String>,
+    /// Volume initial de Soloist (0-100).
+    pub soloist_initial_volume: u8,
     /// Nom Bluetooth visible des téléphones.
     pub bluetooth_name: String,
     /// Chemin du binaire welle-cli (welle.io).
@@ -52,6 +68,14 @@ impl Default for Config {
             snapserver_host: None,
             multiroom_sharing: false,
             soloist_ws_port: 8300,
+            soloist_path: String::from("/usr/bin/soloist"),
+            soloist_device_name: String::from("PiOndes"),
+            soloist_api_key: None,
+            soloist_data_dir: None,
+            soloist_cache_dir: None,
+            soloist_cache_size_mb: None,
+            soloist_audio_device: None,
+            soloist_initial_volume: 40,
             bluetooth_name: String::from("PiOndes"),
             welle_cli_path: String::from("welle-cli"),
             welle_http_port: 7979,
@@ -112,6 +136,23 @@ impl Config {
         }
         if self.volume > 100 {
             return Err(String::from("volume doit être entre 0 et 100"));
+        }
+        if self.soloist_initial_volume > 100 {
+            return Err(String::from(
+                "soloist_initial_volume doit être entre 0 et 100",
+            ));
+        }
+        if self.soloist_device_name.trim().is_empty() {
+            return Err(String::from(
+                "soloist_device_name est requis par Soloist (-n)",
+            ));
+        }
+        if let Some(size) = self.soloist_cache_size_mb {
+            if size != 0 && size < 100 {
+                return Err(String::from(
+                    "soloist_cache_size_mb doit valoir 0 (illimité) ou au moins 100",
+                ));
+            }
         }
         if self.dab_channel.trim().is_empty() {
             return Err(String::from("dab_channel ne peut pas être vide"));

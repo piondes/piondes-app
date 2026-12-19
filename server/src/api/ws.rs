@@ -35,7 +35,7 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
         json!({
             "type": "init",
             "config": config,
-            "sources": crate::sources::all_statuses(&state.dab).await,
+            "sources": crate::sources::all_statuses(&state.dab, &state.spotify).await,
         })
     };
     if socket

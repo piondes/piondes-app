@@ -11,6 +11,7 @@ pub mod spotify;
 use serde::{Deserialize, Serialize};
 
 use dab::DabManager;
+use spotify::SpotifyManager;
 
 /// Source « logique » active dans l'UI. Une seule à la fois.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,10 +37,10 @@ pub struct SourceStatus {
 }
 
 /// Statuts de toutes les sources, dans l'ordre d'affichage de l'UI.
-pub async fn all_statuses(dab: &DabManager) -> Vec<SourceStatus> {
+pub async fn all_statuses(dab: &DabManager, spotify: &SpotifyManager) -> Vec<SourceStatus> {
     vec![
         dab.source_status().await,
-        spotify::SpotifySource.status(),
+        spotify.source_status().await,
         bluetooth::BluetoothSource.status(),
         snapcast::SnapcastSource.status(),
     ]
@@ -82,12 +83,16 @@ mod tests {
             SourceKind::Multiroom,
         ];
         let (events, _rx) = tokio::sync::broadcast::channel(16);
-        let manager = DabManager::new(
+        let dab = DabManager::new(
             std::sync::Arc::new(tokio::sync::RwLock::new(crate::api::tests::test_config())),
             std::env::temp_dir().join("piondes-sources-test.toml"),
-            events,
+            events.clone(),
         );
-        let statuses = all_statuses(&manager).await;
+        let spotify = SpotifyManager::new(
+            std::sync::Arc::new(tokio::sync::RwLock::new(crate::config::Config::default())),
+            events.clone(),
+        );
+        let statuses = all_statuses(&dab, &spotify).await;
         assert_eq!(statuses.len(), kinds.len());
         for (status, kind) in statuses.iter().zip(kinds) {
             assert_eq!(status.kind, kind);

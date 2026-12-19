@@ -19,6 +19,7 @@ const statusesByKind = computed(() => {
 function selectSource(kind: SourceKind) {
   void store.setActiveSource(kind)
   if (kind === 'dab') void router.push('/dab')
+  if (kind === 'spotify') void router.push('/spotify')
 }
 </script>
 

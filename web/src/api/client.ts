@@ -19,6 +19,15 @@ export interface AppConfig {
   snapserver_host: string | null
   multiroom_sharing: boolean
   soloist_ws_port: number
+  soloist_path: string
+  soloist_device_name: string
+  /** Masquée par l'API : « ***masqué*** » = inchangée, « » = effacée. */
+  soloist_api_key: string | null
+  soloist_data_dir: string | null
+  soloist_cache_dir: string | null
+  soloist_cache_size_mb: number | null
+  soloist_audio_device: string | null
+  soloist_initial_volume: number
   bluetooth_name: string
 }
 
@@ -169,4 +178,80 @@ export function removeDabFavorite(channel: string, sid: string): Promise<DabFavo
   return requestJson<DabFavorite[]>(`/api/dab/favorites/${encodeURIComponent(channel)}/${encodeURIComponent(sid)}`, {
     method: 'DELETE',
   })
+}
+
+// --- Source Spotify (Soloist) ---
+
+export interface SpotifyTrack {
+  uri: string
+  name: string | null
+  album: string | null
+  artists: string[]
+  cover_url: string | null
+  duration_ms: number | null
+}
+
+export interface SpotifyState {
+  running: boolean
+  logged_in: boolean
+  is_active: boolean
+  device_name: string | null
+  /** idle, playing, paused, buffering. */
+  status: string | null
+  track: SpotifyTrack | null
+  context_name: string | null
+  position_ms: number | null
+  position_timestamp_ms: number | null
+  position_speed: number | null
+  volume: number | null
+  shuffle: boolean | null
+  repeat: string | null
+}
+
+export function fetchSpotify(): Promise<SpotifyState> {
+  return requestJson<SpotifyState>('/api/spotify')
+}
+
+export function startSpotify(): Promise<SpotifyState> {
+  return postJson<SpotifyState>('/api/spotify', {})
+}
+
+export function stopSpotify(): Promise<SpotifyState> {
+  return requestJson<SpotifyState>('/api/spotify', { method: 'DELETE' })
+}
+
+export function spotifyPlay(uri?: string): Promise<SpotifyState> {
+  return postJson<SpotifyState>('/api/spotify/play', { uri: uri ?? null })
+}
+
+export function spotifyPause(): Promise<SpotifyState> {
+  return postJson<SpotifyState>('/api/spotify/pause', {})
+}
+
+export function spotifyNext(): Promise<SpotifyState> {
+  return postJson<SpotifyState>('/api/spotify/next', {})
+}
+
+export function spotifyPrev(): Promise<SpotifyState> {
+  return postJson<SpotifyState>('/api/spotify/prev', {})
+}
+
+export function spotifySeek(positionMs: number): Promise<SpotifyState> {
+  return postJson<SpotifyState>('/api/spotify/seek', { position_ms: positionMs })
+}
+
+export function spotifySetVolume(volume: number): Promise<SpotifyState> {
+  return postJson<SpotifyState>('/api/spotify/volume', { volume })
+}
+
+export function spotifySetShuffle(enabled: boolean): Promise<SpotifyState> {
+  return postJson<SpotifyState>('/api/spotify/shuffle', { enabled })
+}
+
+export function spotifySetRepeat(mode: 'off' | 'context' | 'track'): Promise<SpotifyState> {
+  return postJson<SpotifyState>('/api/spotify/repeat', { mode })
+}
+
+export function spotifyActivate(): Promise<SpotifyState> {
+  return postJson<SpotifyState>('/api/spotify/activate', {})
 }

@@ -40,6 +40,10 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         config_path.clone(),
         event_tx.clone(),
     ));
+    let spotify = Arc::new(sources::spotify::SpotifyManager::new(
+        config.clone(),
+        event_tx.clone(),
+    ));
     // Les stations trouvées par le dernier scan sont conservées entre deux
     // démarrages du serveur.
     dab.restore_last_scan().await;
@@ -52,6 +56,7 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         config,
         events: event_tx,
         dab,
+        spotify,
     };
 
     let app = api::router(state.clone());
@@ -66,6 +71,7 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     // processus enfants survivent en orphelins (welle-cli garderait le dongle).
     tracing::info!("arrêt : libération des processus enfants");
     state.dab.stop().await;
+    state.spotify.stop().await;
 
     result?;
     Ok(())

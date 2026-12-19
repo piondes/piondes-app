@@ -1,0 +1,330 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+
+import type { AppConfig } from '@/api/client'
+import { useSpotifyStore } from '@/stores/spotify'
+import { useSourcesStore } from '@/stores/sources'
+
+const spotify = useSpotifyStore()
+const sources = useSourcesStore()
+
+const settings = ref<AppConfig | null>(null)
+const settingsOpen = ref(false)
+let pollTimer: ReturnType<typeof setInterval> | null = null
+let tickTimer: ReturnType<typeof setInterval> | null = null
+const now = ref(Date.now())
+
+// Copie locale de la configuration pour le formulaire de réglages.
+async function openSettings() {
+  if (!sources.config) await sources.load()
+  settings.value = sources.config ? { ...sources.config } : null
+  settingsOpen.value = true
+}
+
+function saveSettings() {
+  if (settings.value) void spotify.saveSettings(settings.value)
+  settingsOpen.value = false
+}
+
+onMounted(async () => {
+  await spotify.load()
+  pollTimer = setInterval(() => void spotify.load(), 2000)
+  tickTimer = setInterval(() => (now.value = Date.now()), 500)
+})
+
+onUnmounted(() => {
+  if (pollTimer) clearInterval(pollTimer)
+  if (tickTimer) clearInterval(tickTimer)
+})
+
+/** Position interpolée entre les mises à jour (toutes les 2 s côté serveur). */
+const positionMs = computed(() => {
+  const state = spotify.state
+  if (!state?.track || state.position_ms === null) return null
+  const playing = state.status === 'playing' || state.status === 'buffering'
+  if (!playing || !state.position_timestamp_ms || !state.position_speed) return state.position_ms
+  const elapsed = Math.max(0, now.value - state.position_timestamp_ms)
+  return state.position_ms + elapsed * state.position_speed
+})
+
+const progressPercent = computed(() => {
+  if (positionMs.value === null || !spotify.state?.track?.duration_ms) return 0
+  return Math.min(100, (positionMs.value / spotify.state.track.duration_ms) * 100)
+})
+
+const isLastRepeat = computed(() => spotify.state?.repeat === 'track')
+
+function formatTime(ms: number): string {
+  const totalSeconds = Math.floor(ms / 1000)
+  const minutes = Math.floor(totalSeconds / 60)
+  const seconds = totalSeconds % 60
+  return `${minutes}:${seconds.toString().padStart(2, '0')}`
+}
+
+function onSeek(event: Event) {
+  const target = event.target as HTMLInputElement
+  const duration = spotify.state?.track?.duration_ms
+  if (duration) spotify.seek(Math.round((Number(target.value) / 100) * duration))
+}
+</script>
+
+<template>
+  <div v-if="spotify.error" class="mb-4 rounded border border-red-500/50 bg-red-500/10 p-3 text-sm text-red-300">
+    {{ spotify.error }}
+  </div>
+
+  <!-- État de la source -->
+  <section aria-label="État Spotify" class="rounded-lg border border-slate-800 bg-slate-900 p-4">
+    <div class="flex flex-wrap items-center gap-3">
+      <button
+        v-if="!spotify.state?.running"
+        type="button"
+        class="rounded bg-emerald-600 px-3 py-1 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+        :disabled="spotify.loading"
+        @click="spotify.start()"
+      >
+        Démarrer Soloist
+      </button>
+      <button
+        v-else
+        type="button"
+        class="rounded border border-slate-600 px-3 py-1 text-sm text-slate-200 hover:border-slate-400 disabled:opacity-50"
+        :disabled="spotify.loading"
+        @click="spotify.stop()"
+      >
+        Arrêter Soloist
+      </button>
+      <span class="ml-auto text-sm">
+        <template v-if="!spotify.state?.running">
+          <span class="text-slate-500">Soloist arrêté</span>
+        </template>
+        <template v-else-if="!spotify.state.logged_in">
+          <span class="text-amber-400">Lancé, Spotify non connecté — lancez Spotify et choisissez « {{ spotify.state.device_name ?? 'PiOndes' }} »</span>
+        </template>
+        <template v-else-if="!spotify.state.is_active">
+          <span class="text-slate-400">Connecté, en attente —
+            <button type="button" class="underline hover:text-slate-100" @click="spotify.activate()">
+              devenir l'appareil actif
+            </button>
+          </span>
+        </template>
+        <template v-else>
+          <span class="text-emerald-400">Appareil Spotify Connect actif</span>
+        </template>
+      </span>
+    </div>
+  </section>
+
+  <!-- Lecture en cours -->
+  <section v-if="spotify.state?.track" aria-label="Lecture en cours" class="mt-4 rounded-lg border border-emerald-500/50 bg-emerald-500/10 p-4">
+    <div class="flex gap-4">
+      <img
+        v-if="spotify.state.track.cover_url"
+        :src="spotify.state.track.cover_url"
+        alt=""
+        class="h-24 w-24 shrink-0 rounded object-cover"
+      >
+      <div class="min-w-0 flex-1">
+        <h2 class="truncate text-base font-medium text-emerald-200">
+          {{ spotify.state.track.name ?? 'Morceau inconnu' }}
+        </h2>
+        <p class="mt-1 truncate text-sm text-slate-300">
+          {{ spotify.state.track.artists.join(', ') }}
+        </p>
+        <p v-if="spotify.state.track.album || spotify.state.context_name" class="mt-0.5 truncate text-xs text-slate-400">
+          {{ spotify.state.track.album ?? spotify.state.context_name }}
+        </p>
+        <div v-if="spotify.state.track.duration_ms" class="mt-3">
+          <input
+            type="range"
+            min="0"
+            max="100"
+            step="0.1"
+            :value="progressPercent"
+            aria-label="Position dans le morceau"
+            class="w-full accent-emerald-500"
+            @input="onSeek"
+          >
+          <div class="flex justify-between text-xs tabular-nums text-slate-400">
+            <span>{{ formatTime(positionMs ?? 0) }}</span>
+            <span>{{ formatTime(spotify.state.track.duration_ms) }}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Commandes -->
+    <div class="mt-4 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-2">
+        <button
+          type="button"
+          class="rounded-full bg-slate-800 px-3 py-1.5 text-sm text-slate-100 hover:bg-slate-700"
+          :disabled="spotify.loading"
+          @click="spotify.prev()"
+        >
+          Préc.
+        </button>
+        <button
+          type="button"
+          class="rounded-full bg-emerald-600 px-4 py-1.5 text-sm text-white hover:bg-emerald-500 disabled:opacity-50"
+          :disabled="spotify.loading || !spotify.state.logged_in"
+          @click="spotify.isPlaying ? spotify.pause() : spotify.play()"
+        >
+          {{ spotify.isPlaying ? 'Pause' : 'Lecture' }}
+        </button>
+        <button
+          type="button"
+          class="rounded-full bg-slate-800 px-3 py-1.5 text-sm text-slate-100 hover:bg-slate-700"
+          :disabled="spotify.loading"
+          @click="spotify.next()"
+        >
+          Suiv.
+        </button>
+      </div>
+      <div class="flex items-center gap-2 text-sm">
+        <button
+          type="button"
+          class="rounded px-2 py-1"
+          :class="spotify.state.shuffle ? 'bg-emerald-500/20 text-emerald-300' : 'text-slate-500 hover:text-slate-300'"
+          :disabled="spotify.loading"
+          @click="spotify.setShuffle(!spotify.state.shuffle)"
+        >
+          Aléatoire
+        </button>
+        <button
+          type="button"
+          class="rounded px-2 py-1"
+          :class="spotify.state.repeat !== 'off' ? 'bg-emerald-500/20 text-emerald-300' : 'text-slate-500 hover:text-slate-300'"
+          :disabled="spotify.loading"
+          :title="isLastRepeat ? 'Répète le morceau' : 'Répète le contexte'"
+          @click="spotify.setRepeat(isLastRepeat ? 'off' : 'context')"
+        >
+          {{ isLastRepeat ? 'Répéter 1' : 'Répéter' }}
+        </button>
+        <div class="flex w-32 items-center gap-2" aria-label="Volume Spotify">
+          <input
+            type="range"
+            min="0"
+            max="100"
+            :value="spotify.state.volume ?? 50"
+            class="w-full accent-emerald-500"
+            @input="spotify.setVolume(Number(($event.target as HTMLInputElement).value))"
+          >
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Configuration Soloist -->
+  <section aria-label="Configuration Soloist" class="mt-4 rounded-lg border border-slate-800 bg-slate-900 p-4">
+    <div class="flex items-center justify-between">
+      <h2 class="text-sm text-slate-400">Configuration Soloist</h2>
+      <button
+        type="button"
+        class="rounded border border-slate-600 px-2 py-1 text-xs text-slate-200 hover:border-slate-400"
+        @click="settingsOpen ? (settingsOpen = false) : openSettings()"
+      >
+        {{ settingsOpen ? 'Fermer' : 'Modifier' }}
+      </button>
+    </div>
+    <p v-if="!settingsOpen" class="mt-2 text-sm text-slate-500">
+      Clé d'API, nom d'appareil, chemins et options de Soloist.
+    </p>
+
+    <form v-else-if="settings" class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2" @submit.prevent="saveSettings">
+      <label class="text-sm text-slate-400">
+        Clé d'API Soloist
+        <input
+          v-model="settings.soloist_api_key"
+          type="password"
+          autocomplete="off"
+          class="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+        >
+        <span class="mt-1 block text-xs text-slate-600">Laisser masqué pour conserver la clé actuelle ; vider pour l'effacer.</span>
+      </label>
+      <label class="text-sm text-slate-400">
+        Nom d'appareil Spotify Connect
+        <input
+          v-model="settings.soloist_device_name"
+          type="text"
+          required
+          class="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+        >
+      </label>
+      <label class="text-sm text-slate-400">
+        Chemin du binaire Soloist
+        <input
+          v-model="settings.soloist_path"
+          type="text"
+          required
+          class="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+        >
+      </label>
+      <label class="text-sm text-slate-400">
+        Port de l'API WebSocket Soloist
+        <input
+          v-model.number="settings.soloist_ws_port"
+          type="number"
+          min="1"
+          max="65535"
+          required
+          class="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+        >
+      </label>
+      <label class="text-sm text-slate-400">
+        Répertoire de données (vide = défaut)
+        <input
+          v-model="settings.soloist_data_dir"
+          type="text"
+          class="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+        >
+      </label>
+      <label class="text-sm text-slate-400">
+        Répertoire de cache (vide = défaut)
+        <input
+          v-model="settings.soloist_cache_dir"
+          type="text"
+          class="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+        >
+      </label>
+      <label class="text-sm text-slate-400">
+        Cache max (Mo, vide = illimité, 0 = illimité)
+        <input
+          v-model.number="settings.soloist_cache_size_mb"
+          type="number"
+          min="0"
+          class="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+        >
+      </label>
+      <label class="text-sm text-slate-400">
+        Nœud PipeWire de sortie (vide = défaut)
+        <input
+          v-model="settings.soloist_audio_device"
+          type="text"
+          class="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+        >
+      </label>
+      <label class="text-sm text-slate-400">
+        Volume initial (0-100)
+        <input
+          v-model.number="settings.soloist_initial_volume"
+          type="number"
+          min="0"
+          max="100"
+          required
+          class="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+        >
+      </label>
+      <div class="flex items-end">
+        <button
+          type="submit"
+          class="rounded bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+          :disabled="spotify.loading"
+        >
+          Enregistrer
+        </button>
+      </div>
+    </form>
+    <p v-else class="mt-3 text-sm text-slate-500">Configuration indisponible.</p>
+  </section>
+</template>

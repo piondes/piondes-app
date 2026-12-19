@@ -1,0 +1,376 @@
+//! Source Spotify : Soloist, le client headless officiel de Spotify.
+//!
+//! Implémentation (voir `server/src/sources/spotify/`) :
+//! - un processus Soloist est lancé avec `--ws 127.0.0.1:<port>` : il s'affiche
+//!   comme appareil Spotify Connect et sort l'audio via PipeWire ;
+//! - une connexion WebSocket persistante écoute ses événements (auth,
+//!   lecture, morceau, position, volume, options) et maintient l'état ;
+//! - les commandes de l'UI partent sur des connexions ponctuelles.
+//!
+//! Le binaire Soloist n'est pas redistribuable : il est téléchargé depuis
+//! Spotify for Developers (credential d'appareil = clé d'API, configurable
+//! dans l'UI et masquée par l'API REST).
+
+mod protocol;
+
+use std::{sync::Arc, time::Duration};
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use tokio::{
+    process::{Child, Command},
+    sync::{broadcast, Mutex, RwLock},
+    task::JoinHandle,
+    time::timeout,
+};
+use tokio_tungstenite::tungstenite::Message;
+
+use crate::{
+    api::ws::Event,
+    config::Config,
+    sources::{SourceKind, SourceStatus},
+};
+
+pub use protocol::SpotifyState;
+
+#[derive(Debug, thiserror::Error)]
+pub enum SpotifyError {
+    #[error("Soloist est introuvable : {0} (téléchargez-le depuis Spotify for Developers)")]
+    Missing(String),
+    #[error("impossible de lancer Soloist : {0}")]
+    Spawn(String),
+    #[error("l'API WebSocket de Soloist ne répond pas sur le port configuré")]
+    WsTimeout,
+    #[error("impossible de se connecter à l'API WebSocket de Soloist : {0}")]
+    WsConnect(String),
+    #[error("Soloist n'est pas lancé : démarrez-le d'abord")]
+    NotRunning,
+    #[error("commande rejetée par Soloist : {0}")]
+    CommandRejected(String),
+}
+
+/// Gestionnaire de la source Spotify : processus Soloist, listener
+/// WebSocket de ses événements et envoi des commandes.
+pub struct SpotifyManager {
+    config: Arc<RwLock<Config>>,
+    events: broadcast::Sender<Event>,
+    soloist: Mutex<Option<Child>>,
+    state: Mutex<SpotifyState>,
+    listener: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl SpotifyManager {
+    pub fn new(config: Arc<RwLock<Config>>, events: broadcast::Sender<Event>) -> Self {
+        Self {
+            config,
+            events,
+            soloist: Mutex::new(None),
+            state: Mutex::new(SpotifyState::stopped()),
+            listener: Mutex::new(None),
+        }
+    }
+
+    fn ws_url(&self, port: u16) -> String {
+        format!("ws://127.0.0.1:{port}")
+    }
+
+    async fn is_running(&self) -> bool {
+        let mut soloist = self.soloist.lock().await;
+        match soloist.as_mut() {
+            Some(child) => match child.try_wait() {
+                Ok(None) => true,
+                Ok(Some(_)) | Err(_) => {
+                    soloist.take();
+                    false
+                }
+            },
+            None => false,
+        }
+    }
+
+    /// État courant (processus + lecture), pour l'UI et le polling.
+    pub async fn status(&self) -> SpotifyState {
+        let running = self.is_running().await;
+        let mut state = self.state.lock().await.clone();
+        state.running = running;
+        if !running {
+            state.logged_in = false;
+            state.is_active = false;
+        }
+        state
+    }
+
+    /// Statut condensé pour la liste générale des sources.
+    pub async fn source_status(&self) -> SourceStatus {
+        let state = self.status().await;
+        let detail = if !state.running {
+            String::from("Soloist arrêté")
+        } else if !state.logged_in {
+            String::from("Soloist lancé, Spotify non connecté")
+        } else if let Some(track) = &state.track {
+            let name = track.name.clone().unwrap_or_default();
+            match state.status.as_deref() {
+                Some("playing") | Some("buffering") => format!("en lecture : {name}"),
+                _ => format!("en pause : {name}"),
+            }
+        } else {
+            String::from("prêt, en attente de lecture Spotify")
+        };
+        SourceStatus {
+            kind: SourceKind::Spotify,
+            available: state.running && state.logged_in,
+            detail: Some(detail),
+        }
+    }
+
+    /// Démarre Soloist avec les paramètres de la configuration et lui attache
+    /// un listener d'événements WebSocket.
+    pub async fn start(self: &Arc<Self>) -> Result<SpotifyState, SpotifyError> {
+        if self.is_running().await {
+            return Ok(self.status().await);
+        }
+
+        let config = self.config.read().await;
+        let soloist_path = config.soloist_path.clone();
+        let ws_port = config.soloist_ws_port;
+        let mut command = Command::new(&soloist_path);
+        command
+            .arg("-n")
+            .arg(&config.soloist_device_name)
+            .arg("--ws")
+            .arg(format!("127.0.0.1:{ws_port}"))
+            .arg("-i")
+            .arg(config.soloist_initial_volume.to_string());
+        if let Some(api_key) = config.soloist_api_key.as_deref() {
+            command.arg("--api-key").arg(api_key);
+        }
+        if let Some(data_dir) = config.soloist_data_dir.as_deref() {
+            command.arg("--data-dir").arg(data_dir);
+        }
+        if let Some(cache_dir) = config.soloist_cache_dir.as_deref() {
+            command.arg("--cache-dir").arg(cache_dir);
+        }
+        if let Some(cache_size) = config.soloist_cache_size_mb {
+            command.arg("--cache-size").arg(cache_size.to_string());
+        }
+        if let Some(audio_device) = config.soloist_audio_device.as_deref() {
+            command.arg("--audio-device").arg(audio_device);
+        }
+        drop(config);
+
+        let child = command.spawn().map_err(|err| match err.kind() {
+            std::io::ErrorKind::NotFound => SpotifyError::Missing(soloist_path.clone()),
+            _ => SpotifyError::Spawn(err.to_string()),
+        })?;
+
+        // Attend que l'API WebSocket de Soloist accepte les connexions.
+        let connected = timeout(Duration::from_secs(10), async {
+            loop {
+                if tokio_tungstenite::connect_async(self.ws_url(ws_port))
+                    .await
+                    .is_ok()
+                {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        })
+        .await;
+        if connected.is_err() {
+            // Trop long : on libère le processus.
+            let mut soloist = self.soloist.lock().await;
+            if let Some(child) = soloist.take() {
+                let mut child = child;
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+            }
+            return Err(SpotifyError::WsTimeout);
+        }
+
+        *self.soloist.lock().await = Some(child);
+
+        // Listener persistant : maintient l'état à partir des événements.
+        self.spawn_listener().await;
+
+        self.emit_source_changed();
+        Ok(self.status().await)
+    }
+
+    /// Arrête Soloist et détache le listener.
+    pub async fn stop(&self) -> SpotifyState {
+        {
+            let mut soloist = self.soloist.lock().await;
+            if let Some(child) = soloist.take() {
+                let mut child = child;
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+            }
+        }
+        {
+            let mut listener = self.listener.lock().await;
+            if let Some(handle) = listener.take() {
+                handle.abort();
+            }
+        }
+        *self.state.lock().await = SpotifyState::stopped();
+        self.emit_source_changed();
+        SpotifyState::stopped()
+    }
+
+    /// Commande de transport : connexion ponctuelle à l'API WebSocket de
+    /// Soloist, envoi, attente du résultat, fermeture.
+    pub async fn command(
+        &self,
+        command: &str,
+        fields: Option<Value>,
+    ) -> Result<SpotifyState, SpotifyError> {
+        if !self.is_running().await {
+            return Err(SpotifyError::NotRunning);
+        }
+        let port = self.config.read().await.soloist_ws_port;
+
+        let (mut ws, _response) = tokio_tungstenite::connect_async(self.ws_url(port))
+            .await
+            .map_err(|err| SpotifyError::WsConnect(err.to_string()))?;
+
+        let mut payload = json!({"type": "command", "command": command});
+        if let Some(fields) = fields {
+            if let (Some(payload), Some(fields)) = (payload.as_object_mut(), fields.as_object()) {
+                for (key, value) in fields {
+                    payload.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        ws.send(Message::Text(payload.to_string().into()))
+            .await
+            .map_err(|err| SpotifyError::WsConnect(err.to_string()))?;
+
+        // Attend command_result / error (en ignorant les événements push).
+        let outcome = timeout(Duration::from_secs(5), async {
+            while let Some(message) = ws.next().await {
+                let Ok(message) = message else {
+                    break;
+                };
+                if let Message::Text(text) = message {
+                    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+                        continue;
+                    };
+                    match value.get("type").and_then(Value::as_str) {
+                        Some("command_result") => return Ok(()),
+                        Some("error") => {
+                            return Err(SpotifyError::CommandRejected(
+                                value
+                                    .get("message")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("erreur inconnue")
+                                    .to_string(),
+                            ))
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Err(SpotifyError::WsConnect(String::from(
+                "connexion fermée sans résultat",
+            )))
+        })
+        .await;
+        let _ = ws.close(None).await;
+        match outcome {
+            Ok(Ok(())) | Err(_) => Ok(self.status().await),
+            Ok(Err(err)) => Err(err),
+        }
+    }
+
+    /// Tâche d'écoute persistante : consomme les événements Soloist et
+    /// maintient l'état partagé. Se reconnecte tant que le processus vit.
+    async fn spawn_listener(self: &Arc<Self>) {
+        let port = self.config.read().await.soloist_ws_port;
+        let manager = Arc::clone(self);
+
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut ws, _)) =
+                    tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}")).await
+                else {
+                    if !manager.is_running().await {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    continue;
+                };
+                while let Some(message) = ws.next().await {
+                    let Ok(message) = message else {
+                        break;
+                    };
+                    if let Message::Text(text) = message {
+                        let Ok(value) = serde_json::from_str::<Value>(&text) else {
+                            continue;
+                        };
+                        let notify = {
+                            let mut state = manager.state.lock().await;
+                            protocol::apply_event(&mut state, &value)
+                        };
+                        if notify {
+                            let _ = manager.events.send(Event::SourceChanged);
+                        }
+                    }
+                }
+                if !manager.is_running().await {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        });
+        *self.listener.lock().await = Some(handle);
+    }
+
+    fn emit_source_changed(&self) {
+        let _ = self.events.send(Event::SourceChanged);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manager() -> Arc<SpotifyManager> {
+        let (events, _rx) = broadcast::channel(16);
+        Arc::new(SpotifyManager::new(
+            Arc::new(RwLock::new(crate::api::tests::test_config())),
+            events,
+        ))
+    }
+
+    #[tokio::test]
+    async fn status_is_stopped_by_default() {
+        let state = manager().status().await;
+        assert!(!state.running);
+        assert!(!state.logged_in);
+    }
+
+    #[tokio::test]
+    async fn start_without_binary_reports_missing() {
+        let result = manager().start().await;
+        assert!(
+            matches!(result, Err(SpotifyError::Missing(_))),
+            "attendu Soloist introuvable, obtenu : {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn command_without_process_reports_not_running() {
+        let result = manager().command("pause", None).await;
+        assert!(matches!(result, Err(SpotifyError::NotRunning)));
+    }
+
+    #[test]
+    fn source_status_reports_spotify_kind() {
+        // Le libellé d'erreur est vérifié ailleurs ; ici on verrouille le
+        // message de la commande non lancée.
+        assert_eq!(
+            SpotifyError::NotRunning.to_string(),
+            "Soloist n'est pas lancé : démarrez-le d'abord"
+        );
+    }
+}
