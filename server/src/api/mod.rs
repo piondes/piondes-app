@@ -122,7 +122,7 @@ mod tests {
         let (events, _rx) = broadcast::channel(16);
         AppState {
             config_path: std::env::temp_dir()
-                .join(format!("rad-api-test-{}.toml", std::process::id())),
+                .join(format!("sonora-api-test-{}.toml", std::process::id())),
             config: Arc::new(RwLock::new(Config::default())),
             events,
         }

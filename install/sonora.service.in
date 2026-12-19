@@ -1,15 +1,15 @@
 [Unit]
-Description=RaspberryAudioDAB - serveur audio multi-sources
+Description=Sonora - serveur audio multi-sources
 # Le backend doit tourner dans la même session utilisateur que PipeWire :
 # unité systemd --user, jamais en service système sous root.
-Documentation=file:///usr/share/doc/raspberryaudiodab/README.md
+Documentation=file:///usr/share/doc/sonora/README.md
 After=pipewire.service wireplumber.service
 Wants=pipewire.service
 
 [Service]
 Type=simple
-Environment=RAD_CONFIG_PATH=@CONFIG@
-ExecStart=/usr/local/bin/raspberryaudiodab
+Environment=SONORA_CONFIG_PATH=@CONFIG@
+ExecStart=/usr/local/bin/sonora
 Restart=on-failure
 RestartSec=3
 

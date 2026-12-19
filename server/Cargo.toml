@@ -1,5 +1,5 @@
 [package]
-name = "raspberryaudiodab"
+name = "sonora"
 version = "0.1.0"
 edition = "2021"
 description = "Serveur web audio multi-sources pour Raspberry Pi (DAB+, Spotify Soloist, Bluetooth A2DP, Snapcast)"

@@ -560,24 +560,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "raspberryaudiodab"
-version = "0.1.0"
-dependencies = [
- "axum",
- "http-body-util",
- "mime_guess",
- "rust-embed",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "toml",
- "tower",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -795,6 +777,24 @@ checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
 dependencies = [
  "libc",
  "windows-sys",
+]
+
+[[package]]
+name = "sonora"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "http-body-util",
+ "mime_guess",
+ "rust-embed",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "toml",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

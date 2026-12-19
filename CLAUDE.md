@@ -1,4 +1,4 @@
-# CLAUDE.md — RaspberryAudioDAB
+# CLAUDE.md — Sonora
 
 ## Vue d'ensemble
 
