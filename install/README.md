@@ -17,8 +17,11 @@ sudo install -m 0755 server/target/release/piondes /usr/local/bin/
 
 ## Points manuels, hors périmètre du script
 
-1. **DAC I2S** : activer l'overlay dans `/boot/firmware/config.txt`
-   (ex. `dtoverlay=hifiberry-dacplus`), puis redémarrer.
+1. **DAC I2S** : réglable depuis l'interface (page Réglages, section
+   « DAC et audio du Pi ») grâce au helper `piondes-boot-config` posé par
+   le script (entrée sudoers NOPASSWD dédiée) — ou à la main dans
+   `/boot/firmware/config.txt` (ex. `dtoverlay=hifiberry-dacplus`),
+   puis redémarrer. Voir `INSTALL.md` à la racine.
 2. **Soloist** : télécharger le binaire depuis Spotify for Developers
    (compte requis) et le credential associé (clé d'API). Le binaire n'est
    pas redistribuable : il ne peut pas être inclus dans ce dépôt ni

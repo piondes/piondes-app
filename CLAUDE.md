@@ -1,6 +1,6 @@
 # CLAUDE.md — PiOndes
 
-Dépôt : https://github.com/piondes/piondes-app
+Dépôt : https://github.com/piondes/piondes-app — guide d'installation : `INSTALL.md`
 
 ## Vue d'ensemble
 
@@ -126,6 +126,8 @@ Persistée côté serveur (pas dans le localStorage du navigateur) — le Pi doi
 Le backend expose l'état réel des services externes (soloist lancé ? dongle présent ? snapclient connecté ?) via l'API pour que l'UI affiche des diagnostics honnêtes.
 
 **Sémantique de `available`** (`SourceStatus`, liste `GET /api/sources` et menu principal) : « Disponible » = la source est **utilisable** (outil installé), pas « en lecture ». DAB+ est disponible dès que welle-cli est trouvé, multiroom dès qu'un binaire snapcast (client ou serveur) l'est ; Spotify reste disponible seulement lorsque Soloist tourne et est connecté. La détection (`sources::binary_available`) accepte un chemin complet ou un nom nu résolu via le PATH. **`GET /api/tools`** expose cette disponibilité pour chaque outil externe (welle-cli, soloist, snapclient, snapserver, mpv) avec le chemin configuré — la vue **Réglages** (`/settings`, lien dans l'en-tête) édite les chemins de ces outils (`welle_cli_path`, `soloist_path`, `snapclient_path`, `snapserver_path`, `media_player_path` via `PUT /api/config`) et affiche les badges « Installé / Introuvable » recalculés après sauvegarde.
+
+**Réglage de `/boot/firmware/config.txt`** (`server/src/boot_config.rs`, routes `GET/PUT /api/boot-config`, section « DAC et audio du Pi » de la vue Réglages) : PiOndes y gère **uniquement un bloc délimité** (`# --- PiOndes …` / `# --- fin PiOndes ---`) contenant `dtparam=audio=…` et les `dtoverlay=…` du DAC I2S — le reste du fichier est préservé, le bloc est réécrit à chaque application (idempotent) et placé **en fin de fichier** pour que ses lignes priment sur d'éventuelles lignes manuelles. Écriture : directe si le processus peut écrire (root), sinon via le helper root `/usr/local/bin/piondes-boot-config` appelé par `sudo -n` avec une entrée NOPASSWD limitée à ce seul binaire (`/etc/sudoers.d/piondes`, posée par `install/install.sh`, validée par `visudo -cf`) ; le helper sauvegarde `config.txt.piondes-bak` et écrit de façon quasi atomique (fichier temporaire + renommage). Les overlays sont validés (jeu de caractères restreint, pas de retour à la ligne). Surcharge pour les tests : `PIONDES_BOOT_CONFIG` (chemin du fichier) et `PIONDES_BOOT_HELPER`. Les changements ne prennent effet qu'après redémarrage — l'UI l'affiche.
 
 ## Conventions
 

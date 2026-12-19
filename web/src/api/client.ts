@@ -50,6 +50,33 @@ export function fetchTools(): Promise<ToolStatus[]> {
   return requestJson<ToolStatus[]>('/api/tools')
 }
 
+/** État du boot (config.txt) : bloc géré par PiOndes + capacité d'écriture. */
+export interface BootConfigStatus {
+  readable: boolean
+  writable: boolean
+  mode: 'direct' | 'sudo' | null
+  detail: string | null
+  audio: boolean
+  overlays: string[]
+  external_lines: string[]
+}
+
+export function fetchBootConfig(): Promise<BootConfigStatus> {
+  return requestJson<BootConfigStatus>('/api/boot-config')
+}
+
+/** Applique les réglages DAC/audio (effective après redémarrage du Pi). */
+export function updateBootConfig(patch: {
+  audio: boolean
+  overlays: string[]
+}): Promise<BootConfigStatus> {
+  return requestJson<BootConfigStatus>('/api/boot-config', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  })
+}
+
 /** Libellés affichés dans l'UI (interface en français). */
 export const SOURCE_LABELS: Record<SourceKind, string> = {
   dab: 'Radio DAB+',

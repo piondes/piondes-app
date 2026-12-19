@@ -42,13 +42,15 @@ Navigateur ──── HTTP/WS ────> piondes (Rust)
 
 ## Installation
 
-Sur le Pi, dans le dépôt :
+Le guide complet d'installation (préparation de l'OS, DAC I2S, Soloist, welle-cli, Snapcast, vérification, mise à jour, dépannage) se trouve dans [INSTALL.md](INSTALL.md).
+
+En résumé, sur le Pi, dans le dépôt :
 
 ```bash
 install/install.sh
 ```
 
-Le script installe les paquets système (PipeWire, WirePlumber, BlueZ, snapclient, codecs Bluetooth), la règle udev pour le dongle RTL-SDR, la configuration initiale, compile et installe le backend, pose l'unité systemd utilisateur et active le démarrage automatique sans session ouverte (linger).
+Le script installe les paquets système (PipeWire, WirePlumber, BlueZ, snapclient, codecs Bluetooth), la règle udev pour le dongle RTL-SDR, la configuration initiale, compile et installe le backend, pose le helper d'écriture de `config.txt` (réglage du DAC depuis l'interface), l'unité systemd utilisateur et active le démarrage automatique sans session ouverte (linger).
 
 Démarrage :
 

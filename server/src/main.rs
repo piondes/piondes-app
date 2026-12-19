@@ -1,5 +1,6 @@
 mod api;
 mod audio;
+mod boot_config;
 mod config;
 mod sources;
 mod stale;

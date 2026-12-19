@@ -59,14 +59,25 @@ sudo install -m 0755 \
 #    l'étape 4 dans une installation complète.)
 echo "NOTE : pour un binaire complet, builder le front d'abord : (cd web && npm install && npm run build)"
 
-# 6. Service systemd utilisateur : même session que PipeWire.
+# 6. Helper root d'écriture de /boot/firmware/config.txt : l'UI règle
+#    l'overlay du DAC I2S (ex. dtoverlay=hifiberry-dacplus) sans être root,
+#    via une entrée sudoers NOPASSWD limitée à ce seul binaire.
+sudo install -m 0755 \
+  "${REPO_DIR}/install/piondes-boot-config.sh" \
+  /usr/local/bin/piondes-boot-config
+echo "${INSTALL_USER} ALL=(root) NOPASSWD: /usr/local/bin/piondes-boot-config" \
+  | sudo tee /etc/sudoers.d/piondes >/dev/null
+sudo chmod 0440 /etc/sudoers.d/piondes
+sudo visudo -cf /etc/sudoers.d/piondes
+
+# 7. Service systemd utilisateur : même session que PipeWire.
 mkdir -p "/home/${INSTALL_USER}/.config/systemd/user"
 sed "s|@CONFIG@|${CONFIG_DIR}/config.toml|" \
   "${REPO_DIR}/install/piondes.service.in" \
   > "/home/${INSTALL_USER}/.config/systemd/user/piondes.service"
 chown -R "${INSTALL_USER}:${INSTALL_GROUP}" "/home/${INSTALL_USER}/.config/systemd/user"
 
-# 7. Démarrage automatique sans session ouverte.
+# 8. Démarrage automatique sans session ouverte.
 sudo loginctl enable-linger "${INSTALL_USER}"
 
 echo "=== Installation terminée ==="

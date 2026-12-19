@@ -1,0 +1,182 @@
+# Installation de PiOndes — Raspberry Pi OS Trixie (Debian 13)
+
+Guide complet d'installation sur un Raspberry Pi 4 ou 5 (aarch64).
+Pour l'architecture générale, voir le [README](README.md) ; ce document
+détaille la mise en service sur le Pi.
+
+## 1. Prérequis
+
+| Élément | Rôle | Obligatoire |
+|---|---|---|
+| Raspberry Pi 4 ou 5, OS Trixie 64 bits | hôte | oui |
+| Dongle RTL-SDR RTL2832U (ex. RTL2832U + R820T2) | radio DAB+ | pour le DAB+ |
+| DAC I2S type HAT (HiFiBerry, IQaudio, Allo…) | sortie audio de qualité | recommandé |
+| Compte Spotify Premium + binaire Soloist | Spotify Connect | pour Spotify |
+| Un serveur Snapcast existant | multiroom | pour le multiroom |
+
+Le Pi doit avoir un accès réseau (Ethernet ou Wi-Fi) : l'interface web
+est servie sur le port 8080.
+
+## 2. Préparation de l'OS
+
+1. Flashez Raspberry Pi OS **Trixie (Debian 13) 64 bits** avec
+   [Raspberry Pi Imager](https://www.raspberrypi.com/software/) :
+   configurez au passage le SSH, le nom d'hôte et l'utilisateur.
+2. Au premier démarrage, mettez à jour :
+
+   ```sh
+   sudo apt update && sudo apt full-upgrade -y
+   sudo reboot
+   ```
+
+3. Installez Rust (rustup) et Node.js (nécessaires pour compiler) :
+
+   ```sh
+   sudo apt install -y git curl build-essential
+   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+   sudo apt install -y nodejs npm
+   ```
+
+## 3. DAC I2S et audio
+
+Depuis la version courante, le réglage du DAC se fait **depuis
+l'interface web** (page Réglages, section « DAC et audio du Pi ») :
+choisissez votre carte dans la liste (HiFiBerry DAC+, IQaudio, Allo…),
+l'overlay (`dtoverlay=…`) est écrit dans
+`/boot/firmware/config.txt` dans un bloc géré par PiOndes, puis
+redémarrez le Pi. Une sauvegarde `config.txt.piondes-bak` est créée à
+chaque modification.
+
+À la main, cela revient à ajouter dans `/boot/firmware/config.txt` :
+
+```
+dtparam=audio=off        # libère l'audio intégré au profit du DAC
+dtoverlay=hifiberry-dacplus
+```
+
+Exemples d'overlays courants : `hifiberry-dac`, `hifiberry-dacplus`,
+`hifiberry-dacplusadc`, `hifiberry-digi`, `iqaudio-dacplus`,
+`allo-boss-dac`, `adafruit-max98357a`.
+
+## 4. Installation de PiOndes
+
+```sh
+git clone https://github.com/piondes/piondes-app.git
+cd piondes-app
+install/install.sh
+```
+
+Le script effectue :
+
+- **paquets système** : PipeWire + WirePlumber (pile audio), BlueZ et
+  les codecs Bluetooth A2DP (`libspa-0.2-bluetooth`), `snapclient`,
+  outils USB ;
+- **règle udev** pour l'accès au dongle RTL-SDR sans root ;
+- **configuration initiale** dans `~/.config/piondes/config.toml` ;
+- **compilation** du backend Rust (le front `web/dist` doit être
+  construit avant : `cd web && npm install && npm run build`, le script
+  le rappelle) et installation dans `/usr/local/bin/piondes` ;
+- **helper root** `piondes-boot-config` + entrée sudoers
+  `/etc/sudoers.d/piondes` : c'est ce qui permet à l'interface de
+  modifier `config.txt` sans mot de passe (droit limité à ce seul
+  binaire) ;
+- **service systemd utilisateur** `piondes.service` (même session que
+  PipeWire) et `loginctl enable-linger` pour un démarrage sans session
+  ouverte.
+
+Démarrage :
+
+```sh
+systemctl --user daemon-reload && systemctl --user enable --now piondes
+journalctl --user -u piondes -f      # suivi des logs
+```
+
+L'interface est disponible sur `http://<ip-du-pi>:8080/`.
+
+## 5. Outils hors périmètre du script
+
+### 5.1 Soloist (Spotify Connect)
+
+Soloist n'est pas redistribuable : téléchargez-le depuis
+[Spotify for Developers](https://developer.spotify.com/documentation/soloist)
+(compte Spotify requis) et déposez le binaire dans
+`/usr/local/bin/soloist`.
+
+```sh
+sudo install -m 0755 soloist /usr/local/bin/soloist
+```
+
+Tous les autres paramètres (nom d'appareil, clé d'API, cache…) se règlent
+dans l'interface, page Spotify. Soloist démarre automatiquement avec le
+serveur dès qu'il est configuré.
+
+### 5.2 welle-cli (radio DAB+)
+
+Pas de paquet Raspberry Pi OS officiel : compiler depuis les sources
+([welle.io](https://github.com/AlbrechtL/welle.io)).
+
+```sh
+sudo apt install -y git cmake build-essential \
+  libusb-1.0-0-dev libfftw3-dev librtlsdr-dev
+git clone https://github.com/AlbrechtL/welle.io.git
+cd welle.io
+cmake -B build -DBUILD_WELLE_IO=OFF     # construit welle-cli uniquement
+cmake --build build -j"$(nproc)"
+sudo install -m 0755 build/welle-cli /usr/local/bin/welle-cli
+```
+
+Branchez le dongle RTL-SDR, puis vérifiez dans l'interface (page DAB+)
+que la source apparaît « disponible » — la page Réglages affiche aussi
+la disponibilité de chaque outil.
+
+### 5.3 Snapcast (multiroom)
+
+- **Client** (le Pi joue le multiroom) : installé par le script.
+- **Serveur local** (les autres pièces rejoignent le Pi) : le paquet
+  Debian existe, installez-le si vous voulez ce mode :
+
+  ```sh
+  sudo apt install -y snapserver
+  sudo systemctl disable --now snapserver snapclient 2>/dev/null || true
+  ```
+
+  PiOndes lance et arrête le snapserver **depuis l'interface** (page
+  Multiroom) : désactivez les services système pour éviter les
+  conflits de ports.
+
+Les serveurs Snapcast d'autres machines restent utilisables tel quels :
+renseignez simplement leur adresse dans la page Multiroom.
+
+## 6. Vérification
+
+1. Ouvrez `http://<ip-du-pi>:8080/`.
+2. Page Réglages : tous les outils installés doivent afficher
+   « Installé ».
+3. Volume global fonctionnel (curseur en haut à droite) : PipeWire est
+   opérationnel.
+4. Page DAB+ : lancez un scan de la bande III, ajoutez des favoris.
+5. Page Multiroom : démarrez le serveur local, activez le partage —
+   l'audio du Pi est poussé vers les autres pièces.
+
+## 7. Mise à jour
+
+```sh
+cd piondes-app
+git pull
+cd web && npm install && npm run build && cd ..
+cd server && cargo build --release
+sudo install -m 0755 target/release/piondes /usr/local/bin/piondes
+systemctl --user restart piondes
+```
+
+## 8. Dépannage
+
+| Symptôme | Piste |
+|---|---|
+| « Hors ligne » dans l'interface | `systemctl --user status piondes`, port 8080 déjà pris ? |
+| Une source reste « Indisponible » | Page Réglages : le chemin de l'outil est-il correct ? badge « Introuvable » ? |
+| Le DAB+ ne capte rien | Antenne branchée ? `journalctl --user -u piondes` ; le dongle apparaît avec `lsusb` ? |
+| Pas de son alors que la lecture avance | DAC actif ? `pactl info` et `pactl list short sinks` ; le réglage config.txt est-il appliqué (redémarrage) ? |
+| Impossible d'écrire config.txt depuis l'UI | `/etc/sudoers.d/piondes` existe ? relancez `install/install.sh` |
+| Snapcast se connecte puis coupe | Latence trop basse en Wi-Fi : augmentez-la dans la page Multiroom |
+| Soloist « another session is running » | Un soloist orphelin survit à un arrêt brutal ; il est tué au redémarrage de piondes, sinon `pkill -x soloist` |

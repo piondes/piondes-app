@@ -1,4 +1,5 @@
 pub mod bluetooth;
+pub mod boot;
 pub mod dab;
 pub mod multiroom;
 pub mod radio;
@@ -45,6 +46,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/sources", get(list_sources))
         .route("/api/ws", get(ws::handler))
         .merge(bluetooth::routes())
+        .merge(boot::routes())
         .merge(dab::routes())
         .merge(multiroom::routes())
         .merge(spotify::routes())
