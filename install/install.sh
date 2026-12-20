@@ -96,6 +96,16 @@ if [ -f "${MAIN_CONF}" ]; then
   else
     sudo sed -i "/^\[General\]/a DiscoverableTimeout = 0" "${MAIN_CONF}"
   fi
+  # Plugin sap : bluetoothd enregistre par défaut un service « SIM Access »
+  # (0x112D) — un service de TÉLÉPHONE. Les téléphones classent alors le Pi
+  # comme un téléphone après appairage (icône), au lieu d'une enceinte.
+  # Une enceinte A2DP n'a que faire de SAP : override systemd --noplugin=sap.
+  BLUETOOTHD="$(systemctl cat bluetooth 2>/dev/null | sed -n 's/^ExecStart=//p' | head -1)"
+  [ -n "${BLUETOOTHD}" ] || BLUETOOTHD=/usr/libexec/bluetooth/bluetoothd
+  sudo mkdir -p /etc/systemd/system/bluetooth.service.d
+  printf '[Service]\nExecStart=\nExecStart=%s --noplugin=sap\n' "${BLUETOOTHD}" \
+    | sudo tee /etc/systemd/system/bluetooth.service.d/piondes-nosap.conf >/dev/null
+  sudo systemctl daemon-reload
   sudo systemctl restart bluetooth
   echo "BlueZ : AutoEnable=true, Class=0x240428 (enceinte audio)"
 fi
