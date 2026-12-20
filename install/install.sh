@@ -120,6 +120,35 @@ if command -v rfkill >/dev/null 2>&1; then
   fi
 fi
 
+# 3ter. WirePlumber : par défaut le monitor BlueZ ne démarre que si le seat
+#    logind est « active » (session graphique/console ouverte). Sur un Pi
+#    headless en SSH l'état reste « online » : aucun endpoint A2DP n'est
+#    enregistré, le bit Rendering du CoD disparaît et les téléphones sont
+#    rejetés immédiatement après l'appairage. On désactive la feature
+#    seat-monitoring pour que le monitor démarre toujours, et on retire
+#    les profils casque HFP/HSP (enceinte sans micro).
+WP_CONF_DIR="/home/${INSTALL_USER}/.config/wireplumber/wireplumber.conf.d"
+mkdir -p "${WP_CONF_DIR}"
+cat > "${WP_CONF_DIR}/50-bluez.conf" <<'EOF'
+wireplumber.profiles = {
+  main = {
+    monitor.bluez.seat-monitoring = disabled
+  }
+}
+
+monitor.bluez.properties = {
+  bluez5.enable-hfphsp = false
+}
+EOF
+chown -R "${INSTALL_USER}:${INSTALL_GROUP}" "${WP_CONF_DIR}"
+WP_UID="$(id -u "${INSTALL_USER}")"
+if sudo -u "${INSTALL_USER}" XDG_RUNTIME_DIR="/run/user/${WP_UID}" \
+    systemctl --user is-active --quiet wireplumber 2>/dev/null; then
+  sudo -u "${INSTALL_USER}" XDG_RUNTIME_DIR="/run/user/${WP_UID}" \
+    systemctl --user restart wireplumber
+fi
+echo "WirePlumber : monitor BlueZ actif sans session seat (headless)"
+
 # 4. Configuration persistée de l'application.
 CONFIG_DIR="/home/${INSTALL_USER}/.config/piondes"
 mkdir -p "${CONFIG_DIR}"
