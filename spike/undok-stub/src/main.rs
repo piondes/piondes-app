@@ -232,8 +232,10 @@ async fn device(State(state): State<Shared>) -> impl IntoResponse {
 async fn dd_xml(State(state): State<Shared>) -> impl IntoResponse {
     log_request("GET", "/dd.xml", None, vec![]);
     let xml = format!(
-        r#"<?xml version="1.0"?>
-<root xmlns="urn:schemas-upnp-org:device-1-0">
+        // Pas de déclaration XML ici : xml_response en ajoute une
+        // (une double déclaration rendrait le document invalide —
+        // c'est ce qui bloquait UNDOK sur /dd.xml).
+        r#"<root xmlns="urn:schemas-upnp-org:device-1-0">
   <specVersion><major>1</major><minor>0</minor></specVersion>
   <device>
     <deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType>
