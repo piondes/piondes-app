@@ -131,6 +131,16 @@ ansible-playbook -i <ip-du-pi>, install/ansible/piondes-aarch64.yml \
 ansible-playbook -i <ip-du-pi>, install/ansible/piondes-armhf.yml -u <user-ssh> -K
 ```
 
+**Login et mot de passe sudo** : le login est l'utilisateur SSH
+(`-u <user-ssh>`, il devient aussi l'utilisateur du service piondes),
+le mot de passe sudo est demandé par `-K` au lancement. Sur Raspberry
+Pi OS, l'utilisateur créé par Raspberry Pi Imager est sudo NOPASSWD
+par défaut (`010_pi-nopasswd`) : `-K` est alors inutile. Pour éviter
+la saisie, tout peut vivre dans un inventaire — voir
+`install/ansible/inventory.example.ini` (`ansible_user`,
+`ansible_become_pass`, éventuellement chiffré avec `ansible-vault`).
+Sans clé SSH, ajoutez `-k` (mot de passe SSH) ou `ansible_ssh_pass`.
+
 Variables : `piondes_user` (utilisateur du service, défaut : user SSH),
 `piondes_binary` (binaire serveur déjà compilé, présent sur la machine
 Ansible), `piondes_reboot` (redémarrage final, défaut `false`). Pour la
