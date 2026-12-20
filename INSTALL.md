@@ -24,33 +24,63 @@ est servie sur le port 8080.
    configurez au passage le SSH, le nom d'hôte et l'utilisateur.
 2. Au premier démarrage, mettez à jour :
 
-   ```sh
+```sh
    sudo apt update && sudo apt full-upgrade -y
    sudo apt install --no-install-recommends pipewire pipewire-alsa pipewire-pulse wireplumber
    sudo apt install libspa-0.2-bluetooth
+   
+# Snapcast
    sudo apt install snapclient snapserver
    sudo systemctl disable --now snapserver
    sudo systemctl disable --now snapclient
    systemctl is-enabled snapserver
    systemctl is-enabled snapclient
+# Soloist
    wget https://soloist-builds.spotifycdn.com/soloist_release_arm64.tar.gz
    # https://soloist-builds.spotifycdn.com/soloist_release_arm32.tar.gz pour 32 bit rpi 1 et 2
    tar -xzf soloist_release_arm64.tar.gz
-   sudo mv soloist /usr/local/bin/
+#   sudo mv soloist /usr/local/bin/
+   sudo install -m 0755 soloist /usr/local/bin/soloist
+
+# welle.io
+   sudo apt install -y git cmake build-essential libusb-1.0-0-dev libfftw3-dev librtlsdr-dev
+   sudo apt-get install -y libasound2-dev
+   sudo apt-get install -y git build-essential cmake plocate libfaad-dev libmpg123-dev libfftw3-dev librtlsdr-dev libusb-1.0-0-dev mesa-common-dev libglu1-mesa-dev libpulse-dev libsoapysdr-dev libairspy-dev libmp3lame-dev xxd
+   git clone https://github.com/AlbrechtL/welle.io.git
+   cd welle.io
+   git checkout tags/v2.7
+   cmake -B build -DBUILD_WELLE_IO=OFF     # construit welle-cli uniquement
+   cmake --build build -j"$(nproc)"
+   sudo install -m 0755 build/welle-cli /usr/local/bin/welle-cli
    sudo reboot
-   ```
+```
+
+## 62bis. Outils hors périmètre du script installé ci dessus
+
+### 2.1 Soloist (Spotify Connect)
+
+Soloist n'est pas redistribuable : téléchargez-le depuis
+[Spotify for Developers](https://developer.spotify.com/documentation/soloist)
+(compte Spotify requis) et déposez le binaire dans
+`/usr/local/bin/soloist`.
+
+Tous les autres paramètres (nom d'appareil, clé d'API, cache…) se règlent
+dans l'interface, page Spotify. Soloist démarre automatiquement avec le
+serveur dès qu'il est configuré.
+
+### 2.2 welle-cli (radio DAB+)
+
+Pas de paquet Raspberry Pi OS officiel récent: compiler depuis les sources
+([welle.io](https://github.com/AlbrechtL/welle.io)).
+
+
+Branchez le dongle RTL-SDR, puis vérifiez dans l'interface (page DAB+)
+que la source apparaît « disponible » — la page Réglages affiche aussi
+la disponibilité de chaque outil.
 
 
 
-3. Installez Rust (rustup) et Node.js (nécessaires pour compiler) :
-
-   ```sh
-   sudo apt install -y git curl build-essential
-   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-   sudo apt install -y nodejs npm
-   ```
-
-## 3. DAC I2S et audio
+## 2.3 DAC I2S et audio
 
 Depuis la version courante, le réglage du DAC se fait **depuis
 l'interface web** (page Réglages, section « DAC et audio du Pi ») :
@@ -71,21 +101,64 @@ Exemples d'overlays courants : `hifiberry-dac`, `hifiberry-dacplus`,
 `hifiberry-dacplusadc`, `hifiberry-digi`, `iqaudio-dacplus`,
 `allo-boss-dac`, `adafruit-max98357a`.
 
-## 4. Installation de PiOndes
+## 3. Installation de PiOndes avec crosscompile
+
+### A. Cross-compilation depuis un PC (optionnel, plus rapide)
+
+Compiler sur le Pi est lent : un PC x86_64 peut produire le binaire
+aarch64 en quelques minutes. Le projet n'a que des dépendances Rust
+pures (rustls, zbus — pas d'openssl ni de lib C), la
+cross-compilation ne demande que le linker.
+
+Sur le PC (une seule fois) :
+
+```sh
+rustup target add aarch64-unknown-linux-gnu
+sudo apt install -y gcc-aarch64-linux-gnu
+```
+
+Le dépôt fournit `server/.cargo/config.toml` qui câble le bon
+linker. Ensuite, front d'abord (embarqué dans le binaire par
+rust-embed), puis backend :
+
+```sh
+cd web && npm install && npm run build && cd ..
+cd server && cargo build --release --target aarch64-unknown-linux-gnu
+```
+
+Le binaire est dans
+`server/target/aarch64-unknown-linux-gnu/release/piondes`. Déploiement
+sur le Pi — le plus simple est de déposer le binaire dans l'arbre du
+dépôt, le script d'installation le trouve automatiquement :
+
+```sh
+scp server/target/aarch64-unknown-linux-gnu/release/piondes pi@<ip>:/tmp
+```
+
+### B. Si Mise à jour seule du binaire (le reste est déjà installé) :
+
+```sh
+sudo install -m 0755 /tmp/piondes /usr/local/bin/piondes
+systemctl --user restart piondes
+```
+
+**Attention glibc** : le binaire est lié aux libs aarch64 du PC ; si
+le PC a une glibc plus récente que le Trixie du Pi, il refusera de
+démarrer (« version `GLIBC_2.xx' not found »). L'alternative fiable
+est [cross](https://github.com/rust-embedded/cross) (build dans
+Docker, environnement contrôlé) :
+
+```sh
+cargo install cross
+cd server && cross build --release --target aarch64-unknown-linux-gnu
+```
+
+### C. Fin de l'installation sur le pi
 
 ```sh
 git clone https://github.com/piondes/piondes-app.git
 cd piondes-app
-install/install.sh
-```
-
-Si le binaire du serveur a été compilé ailleurs (PC, cross-compilation —
-voir la section suivante), le Pi n'a besoin ni de rustup ni de Node :
-
-```sh
-install/install.sh --no-build
-# ou avec un chemin explicite :
-install/install.sh --no-build --binary /chemin/vers/piondes
+install/install.sh --no-build --binary /tmp/piondes
 ```
 
 Sans `--binary`, le script cherche le binaire dans
@@ -120,118 +193,58 @@ journalctl --user -u piondes -f      # suivi des logs
 
 L'interface est disponible sur `http://<ip-du-pi>:8080/`.
 
-## 5. Cross-compilation depuis un PC (optionnel, plus rapide)
 
-Compiler sur le Pi est lent : un PC x86_64 peut produire le binaire
-aarch64 en quelques minutes. Le projet n'a que des dépendances Rust
-pures (rustls, zbus — pas d'openssl ni de lib C), la
-cross-compilation ne demande que le linker.
+## 3bis. Installation de PiOndes sans crosscompile
 
-Sur le PC (une seule fois) :
+### Installation des outils de compilation
+
+Installez Rust (rustup) et Node.js (nécessaires pour compiler) :
 
 ```sh
-rustup target add aarch64-unknown-linux-gnu
-sudo apt install -y gcc-aarch64-linux-gnu
+sudo apt install -y git curl build-essential
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+sudo apt install -y nodejs npm
 ```
 
-Le dépôt fournit `server/.cargo/config.toml` qui câble le bon
-linker. Ensuite, front d'abord (embarqué dans le binaire par
-rust-embed), puis backend :
+Puis 
 
 ```sh
-cd web && npm install && npm run build && cd ..
-cd server && cargo build --release --target aarch64-unknown-linux-gnu
+git clone https://github.com/piondes/piondes-app.git
+cd piondes-app
+install/install.sh
 ```
 
-Le binaire est dans
-`server/target/aarch64-unknown-linux-gnu/release/piondes`. Déploiement
-sur le Pi — le plus simple est de déposer le binaire dans l'arbre du
-dépôt, le script d'installation le trouve automatiquement :
+
+Le script effectue :
+
+- **paquets système** : PipeWire + WirePlumber (pile audio), BlueZ et
+  les codecs Bluetooth A2DP (`libspa-0.2-bluetooth`), `snapclient`,
+  outils USB ;
+- **règle udev** pour l'accès au dongle RTL-SDR sans root ;
+- **configuration initiale** dans `~/.config/piondes/config.toml` ;
+- **compilation** du backend Rust (le front `web/dist` doit être
+  construit avant : `cd web && npm install && npm run build`, le script
+  le rappelle) et installation dans `/usr/local/bin/piondes` ;
+- **helper root** `piondes-boot-config` + entrée sudoers
+  `/etc/sudoers.d/piondes` : c'est ce qui permet à l'interface de
+  modifier `config.txt` sans mot de passe (droit limité à ce seul
+  binaire) ;
+- **service systemd utilisateur** `piondes.service` (même session que
+  PipeWire) et `loginctl enable-linger` pour un démarrage sans session
+  ouverte.
+
+Démarrage :
 
 ```sh
-scp server/target/aarch64-unknown-linux-gnu/release/piondes \
-  pi@<ip>:piondes-app/server/target/aarch64-unknown-linux-gnu/release/
-# puis sur le Pi :
-install/install.sh --no-build
+systemctl --user daemon-reload && systemctl --user enable --now piondes
+journalctl --user -u piondes -f      # suivi des logs
 ```
 
-Mise à jour seule du binaire (le reste est déjà installé) :
+L'interface est disponible sur `http://<ip-du-pi>:8080/`.
 
-```sh
-sudo install -m 0755 /tmp/piondes /usr/local/bin/piondes
-systemctl --user restart piondes
-```
 
-**Attention glibc** : le binaire est lié aux libs aarch64 du PC ; si
-le PC a une glibc plus récente que le Trixie du Pi, il refusera de
-démarrer (« version `GLIBC_2.xx' not found »). L'alternative fiable
-est [cross](https://github.com/rust-embedded/cross) (build dans
-Docker, environnement contrôlé) :
 
-```sh
-cargo install cross
-cd server && cross build --release --target aarch64-unknown-linux-gnu
-```
-
-## 6. Outils hors périmètre du script
-
-### 5.1 Soloist (Spotify Connect)
-
-Soloist n'est pas redistribuable : téléchargez-le depuis
-[Spotify for Developers](https://developer.spotify.com/documentation/soloist)
-(compte Spotify requis) et déposez le binaire dans
-`/usr/local/bin/soloist`.
-
-```sh
-sudo install -m 0755 soloist /usr/local/bin/soloist
-```
-
-Tous les autres paramètres (nom d'appareil, clé d'API, cache…) se règlent
-dans l'interface, page Spotify. Soloist démarre automatiquement avec le
-serveur dès qu'il est configuré.
-
-### 5.2 welle-cli (radio DAB+)
-
-Pas de paquet Raspberry Pi OS officiel : compiler depuis les sources
-([welle.io](https://github.com/AlbrechtL/welle.io)).
-
-```sh
-sudo apt install -y git cmake build-essential \
-  libusb-1.0-0-dev libfftw3-dev librtlsdr-dev
-sudo apt-get install -y libasound2-dev
-sudo apt-get install -y git build-essential cmake plocate libfaad-dev libmpg123-dev libfftw3-dev librtlsdr-dev libusb-1.0-0-dev mesa-common-dev libglu1-mesa-dev libpulse-dev libsoapysdr-dev libairspy-dev libmp3lame-dev xxd
-git clone https://github.com/AlbrechtL/welle.io.git
-cd welle.io
-git checkout tags/v2.7
-cmake -B build -DBUILD_WELLE_IO=OFF     # construit welle-cli uniquement
-cmake --build build -j"$(nproc)"
-sudo install -m 0755 build/welle-cli /usr/local/bin/welle-cli
-
-```
-
-Branchez le dongle RTL-SDR, puis vérifiez dans l'interface (page DAB+)
-que la source apparaît « disponible » — la page Réglages affiche aussi
-la disponibilité de chaque outil.
-
-### 5.3 Snapcast (multiroom)
-
-- **Client** (le Pi joue le multiroom) : installé par le script.
-- **Serveur local** (les autres pièces rejoignent le Pi) : le paquet
-  Debian existe, installez-le si vous voulez ce mode :
-
-  ```sh
-  sudo apt install -y snapserver
-  sudo systemctl disable --now snapserver snapclient 2>/dev/null || true
-  ```
-
-  PiOndes lance et arrête le snapserver **depuis l'interface** (page
-  Multiroom) : désactivez les services système pour éviter les
-  conflits de ports.
-
-Les serveurs Snapcast d'autres machines restent utilisables tel quels :
-renseignez simplement leur adresse dans la page Multiroom.
-
-## 7. Vérification
+## 4. Vérification
 
 1. Ouvrez `http://<ip-du-pi>:8080/`.
 2. Page Réglages : tous les outils installés doivent afficher
