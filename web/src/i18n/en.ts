@@ -92,7 +92,7 @@ export default {
   },
   bluetooth: {
     poweredOn: 'Adapter powered on',
-    poweredOff: 'Adapter powered off — it will be powered on automatically on the next setting change',
+    poweredOff: 'Adapter powered off — auto power-on in progress (retried every 10 s)',
     noAdapter:
       'No Bluetooth adapter detected. Check that the BlueZ service is running.',
     streaming: 'Bluetooth stream',

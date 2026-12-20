@@ -87,6 +87,10 @@ pub struct BluetoothStatus {
 #[derive(Debug, Default)]
 struct BtState {
     adapter_present: bool,
+    /// Réglages (alias/visibilité/allumage) appliqués à l'adaptateur
+    /// courant ; remis à faux quand l'adaptateur disparaît ou que
+    /// l'allumage échoue, pour retenter au prochain événement.
+    settings_applied: bool,
     adapter_path: Option<String>,
     address: Option<String>,
     alias: String,
@@ -292,6 +296,9 @@ impl BluetoothManager {
         }
 
         self.refresh(&connection).await?;
+        // Les réglages viennent d'être appliqués : le tick périodique
+        // n'a plus à les retenter.
+        self.state.write().await.settings_applied = true;
         let _ = self.events.send(Event::SourceChanged);
         Ok(self.status().await)
     }
@@ -445,19 +452,16 @@ impl BluetoothManager {
             tracing::warn!(error = %err, "agent BlueZ non déclaré par défaut");
         }
 
-        // Les réglages persistés s'appliquent à l'adaptateur (source de
-        // vérité : un renommage manuel via bluetoothctl est écrasé au
-        // redémarrage du serveur).
-        {
-            let config = self.config.read().await;
-            if let Err(err) = self.apply_adapter_settings(&connection, &config).await {
-                tracing::warn!(error = %err, "réglages Bluetooth non appliqués");
-            }
-        }
+        // Les réglages persistés s'appliquent dès que l'adaptateur est
+        // prêt (au boot du Pi, le firmware Bluetooth peut charger après
+        // piondes : maybe_apply_settings retente tant que ce n'est pas
+        // fait, via les signaux et le tick périodique ci-dessous).
+        self.maybe_apply_settings(&connection).await;
 
         if let Err(err) = self.refresh(&connection).await {
             tracing::warn!(error = %err, "état BlueZ initial non lu");
         }
+        self.maybe_apply_settings(&connection).await;
 
         // Signaux : tout changement de propriété (Device1, MediaTransport1)
         // ou ajout/retrait d'objet (appairage, départ) rafraîchit l'état.
@@ -482,6 +486,10 @@ impl BluetoothManager {
             .build();
         let mut removed =
             zbus::MessageStream::for_match_rule(objects_rule, &connection, None).await?;
+        // Tick périodique : relit l'état et retente l'application des
+        // réglages (auto-réparation, cf. maybe_apply_settings).
+        let mut tick = tokio::time::interval(Duration::from_secs(10));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
         *self.connection.lock().await = Some(connection.clone());
         tracing::info!("BlueZ connecté : source enceinte Bluetooth active");
@@ -520,12 +528,24 @@ impl BluetoothManager {
                     if let Err(err) = self.refresh(&connection).await {
                         tracing::warn!(error = %err, "état BlueZ non rafraîchi");
                     }
+                    // L'adaptateur vient peut-être d'apparaître (firmware
+                    // BT chargé après piondes) : applique les réglages.
+                    self.maybe_apply_settings(&connection).await;
                 }
                 Some(message) = removed.next() => {
                     let _ = message?;
                     if let Err(err) = self.refresh(&connection).await {
                         tracing::warn!(error = %err, "état BlueZ non rafraîchi");
                     }
+                }
+                _ = tick.tick() => {
+                    // Filet de sécurité : sans signal (adaptateur éteint,
+                    // rfkill bloquant...), retente l'application des
+                    // réglages toutes les 10 s jusqu'à ce qu'elle passe.
+                    if let Err(err) = self.refresh(&connection).await {
+                        tracing::warn!(error = %err, "état BlueZ non rafraîchi");
+                    }
+                    self.maybe_apply_settings(&connection).await;
                 }
                 else => break,
             }
@@ -537,6 +557,8 @@ impl BluetoothManager {
     /// Applique les réglages persistés à l'adaptateur (au démarrage) :
     /// nom, visibilité, appairage — et allumage (un Pi headless démarre
     /// souvent avec l'adaptateur éteint : sans lui, enceinte invisible).
+    /// L'échec de l'allumage est bloquant (Err) : les réglages seront
+    /// retentés au prochain événement (adaptateur prêt, tick périodique).
     async fn apply_adapter_settings(
         &self,
         connection: &zbus::Connection,
@@ -550,9 +572,7 @@ impl BluetoothManager {
             "org.bluez.Adapter1",
         )
         .await?;
-        if let Err(err) = self.ensure_powered(&adapter).await {
-            tracing::warn!(error = %err, "impossible d'allumer l'adaptateur Bluetooth");
-        }
+        self.ensure_powered(&adapter).await?;
         adapter
             .set_property("Alias", config.bluetooth_name.clone())
             .await
@@ -566,6 +586,32 @@ impl BluetoothManager {
             .await
             .map_err(zbus::Error::from)?;
         Ok(())
+    }
+
+    /// Applique les réglages persistés dès que l'adaptateur est prêt et
+    /// qu'ils ne sont pas encore appliqués. Auto-réparant : au boot du Pi,
+    /// le firmware Bluetooth charge APRÈS le démarrage de piondes — le
+    /// premier apply échoue (adaptateur absent), et les signaux InterfacesAdded
+    /// ou le tick périodique déclenchent la nouvelle tentative.
+    async fn maybe_apply_settings(&self, connection: &zbus::Connection) {
+        let should_apply = {
+            let state = self.state.read().await;
+            state.adapter_present && !state.settings_applied
+        };
+        if !should_apply {
+            return;
+        }
+        let config = self.config.read().await.clone();
+        match self.apply_adapter_settings(connection, &config).await {
+            Ok(()) => {
+                self.state.write().await.settings_applied = true;
+                tracing::info!("réglages Bluetooth appliqués à l'adaptateur");
+                let _ = self.events.send(Event::SourceChanged);
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "réglages Bluetooth non appliqués : nouvelle tentative plus tard");
+            }
+        }
     }
 
     /// Allume l'adaptateur (Powered) s'il est éteint.
@@ -658,6 +704,11 @@ impl BluetoothManager {
 
         let mut state = self.state.write().await;
         state.adapter_present = adapter_path.is_some();
+        if !adapter_path.is_some() {
+            // L'adaptateur a disparu : les réglages devront être
+            // réappliqués s'il revient (firmware BT qui charge tard, ...).
+            state.settings_applied = false;
+        }
         state.adapter_path = adapter_path.clone();
         state.devices = devices;
         if let Some(path) = &adapter_path {

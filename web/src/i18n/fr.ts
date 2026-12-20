@@ -90,7 +90,7 @@ export default {
   },
   bluetooth: {
     poweredOn: 'Adaptateur allumé',
-    poweredOff: 'Adaptateur éteint — il sera allumé automatiquement au prochain réglage',
+    poweredOff: 'Adaptateur éteint — allumage automatique en cours (nouvelle tentative toutes les 10 s)',
     noAdapter:
       'Aucun adaptateur Bluetooth détecté. Vérifiez que le service BlueZ est actif.',
     streaming: 'Réception Bluetooth',
