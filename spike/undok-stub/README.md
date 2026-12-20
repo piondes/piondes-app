@@ -43,8 +43,19 @@ PiOndes.
   cycle tant qu'elle n'est pas satisfaite (valeurs fausses/absentes ?).
 - UA : `okhttp/4.10.0`, `Connection: close` sur chaque requête.
 - **Valeurs à confirmer par itération** : `netRemoteVendorId` (u32, 1
-  pour l'instant), `multiroom.caps.protocolVersion` (2), `fsdca` (0),
-  format exact attendu de `validModes` (champs `key`/`label` supposés).
+  pour l'instant), `multiroom.caps.protocolVersion` (2), `fsdca` (0).
+- **Format des réponses** (2e itération, corrigé d'après FSAPI.md) :
+  toutes les réponses ont pour root `<fsapiResponse>` (y compris les
+  listes), les items de `validModes` portent les champs
+  `id` (code court : IR/Spotify/DAB/MP/FM), `selectable`, `label`,
+  `streamable`, `modetype`. Les listes de presets/nav utilisent le
+  champ `name`. `version` suit le format réel des firmwares
+  (`ir-mmi-FS2026-…_V2.5.15.…`).
+- **Référence précieuse** : `FSAPI.md` (doc leakée, ~40 Ko) dans
+  https://github.com/flammy/fsapi — inventaire quasi complet des clés
+  netRemote avec exemples réels.
+- **Codes HTTP** (FSAPI.md) : 200 = OK ; 403 = mauvais PIN ;
+  404 = sid invalide ou chemin inexistant.
 
 ## Usage
 

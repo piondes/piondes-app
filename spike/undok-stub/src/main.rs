@@ -201,11 +201,14 @@ fn xml_response(body: String) -> impl IntoResponse {
 }
 
 fn ok_get(value_xml: &str) -> String {
-    format!("<fsapiGetResponse><status>FS_OK</status><value>{value_xml}</value></fsapiGetResponse>")
+    // Format réel confirmé par la doc leakée (flammy/fsapi, FSAPI.md) :
+    // toutes les réponses FSAPI ont pour root <fsapiResponse>, y compris
+    // les listes.
+    format!("<fsapiResponse><status>FS_OK</status><value>{value_xml}</value></fsapiResponse>")
 }
 
-fn ok_empty(root: &str) -> String {
-    format!("<{root}><status>FS_OK</status></{root}>")
+fn ok_empty() -> String {
+    "<fsapiResponse><status>FS_OK</status></fsapiResponse>".to_string()
 }
 
 async fn root() -> impl IntoResponse {
@@ -264,7 +267,7 @@ fn get_value(state: &AppState, node: &str) -> String {
         "netRemote.sys.caps.volumeSteps" => "<u8>32</u8>".to_string(),
         "netRemote.sys.info.friendlyName" => format!("<c8_array>{}</c8_array>", state.name),
         "netRemote.sys.info.radioId" => "<c8_array>1234567890</c8_array>".to_string(),
-        "netRemote.sys.info.version" => "<c8_array>THBB1.0.0</c8_array>".to_string(),
+        "netRemote.sys.info.version" => "<c8_array>ir-mmi-FS2026-0500-0036_V2.5.15.EX51267-4RC2</c8_array>".to_string(),
         // Clés d'identification réclamées par UNDOK (capture du spike) :
         // vendor id Frontier Silicon — valeur à ajuster selon le comportement
         // de l'app.
@@ -291,40 +294,80 @@ fn get_value(state: &AppState, node: &str) -> String {
         "netRemote.sys.sleep" => "<u32>0</u32>".to_string(),
         other => {
             return format!(
-                "<fsapiGetResponse><status>FS_NODE_DOES_NOT_EXIST</status></fsapiGetResponse><!-- inconnu: {other} -->"
+                "<fsapiResponse><status>FS_NODE_DOES_NOT_EXIST</status></fsapiResponse><!-- inconnu: {other} -->"
             )
         }
     };
     ok_get(&xml)
 }
 
-/// LIST_GET_NEXT : petits ensembles plausibles pour que l'app affiche
-/// des listes (modes valides, presets, navigation).
-fn list_response(node: &str) -> String {
-    let items: Vec<(u32, String)> = match node {
+/// LIST_GET_NEXT : items au format réel (cf. FSAPI.md — validModes d'une
+/// vraie radio Frontier). Chaque item porte 5 champs nommés, id est un
+/// code court (« IR », « Spotify », « DAB », « MP », « FM »…).
+fn list_response(state: &AppState, node: &str) -> String {
+    let items: Vec<String> = match node {
+        // Format exact de la doc (flammy/fsapi, FSAPI.md) :
+        // id c8_array / selectable u8 / label c8_array / streamable u8 /
+        // modetype u8 — le root est <fsapiResponse>, comme partout.
         "netRemote.sys.caps.validModes" => vec![
-            (0, "Standby".into()),
-            (1, "Internet radio".into()),
-            (2, "Spotify".into()),
-            (3, "DAB".into()),
+            list_item(0, &[
+                ("id", "IR", "c8_array"),
+                ("selectable", "1", "u8"),
+                ("label", "Internet Radio", "c8_array"),
+                ("streamable", "1", "u8"),
+                ("modetype", "0", "u8"),
+            ]),
+            list_item(1, &[
+                ("id", "Spotify", "c8_array"),
+                ("selectable", "1", "u8"),
+                ("label", "Spotify Connect", "c8_array"),
+                ("streamable", "1", "u8"),
+                ("modetype", "0", "u8"),
+            ]),
+            list_item(2, &[
+                ("id", "DAB", "c8_array"),
+                ("selectable", "1", "u8"),
+                ("label", "DAB", "c8_array"),
+                ("streamable", "1", "u8"),
+                ("modetype", "0", "u8"),
+            ]),
+            list_item(3, &[
+                ("id", "MP", "c8_array"),
+                ("selectable", "1", "u8"),
+                ("label", "Musique", "c8_array"),
+                ("streamable", "1", "u8"),
+                ("modetype", "1", "u8"),
+            ]),
         ],
-        "netRemote.nav.presets" => (0..6).map(|i| (i, format!("Preset {i}"))).collect(),
-        "netRemote.nav.list" => (0..5).map(|i| (i, format!("Item {i}"))).collect(),
+        // Presets / navigation : champ « name » (cf. FSAPI.md nav.presets).
+        "netRemote.nav.presets" => (0..6)
+            .map(|i| {
+                list_item(i, &[("name", &format!("Preset {i}"), "c8_array")])
+            })
+            .collect(),
+        "netRemote.nav.list" => (0..5)
+            .map(|i| list_item(i, &[("name", &format!("Item {i}"), "c8_array")]))
+            .collect(),
         other => {
+            let _ = state;
             return format!(
-                "<fsapiListGetNextResponse><status>FS_NODE_DOES_NOT_EXIST</status></fsapiListGetNextResponse><!-- inconnu: {other} -->"
-            )
+                "<fsapiResponse><status>FS_NODE_DOES_NOT_EXIST</status></fsapiResponse><!-- inconnu: {other} -->"
+            );
         }
     };
-    let body: String = items
+    format!(
+        "<fsapiResponse><status>FS_OK</status>{}</fsapiResponse>",
+        items.join("")
+    )
+}
+
+/// Un item de liste FSAPI : <item key="n"><field name="…"><type>v</type></field>…</item>
+fn list_item(key: u32, fields: &[(&str, &str, &str)]) -> String {
+    let fields: String = fields
         .iter()
-        .map(|(id, label)| {
-            format!(
-                r#"<item key="{id}"><field name="key"><u32>{id}</u32></field><field name="label"><c8_array>{label}</c8_array></field></item>"#
-            )
-        })
+        .map(|(name, value, tag)| format!(r#"<field name="{name}"><{tag}>{value}</{tag}></field>"#))
         .collect();
-    format!("<fsapiListGetNextResponse><status>FS_OK</status>{body}</fsapiListGetNextResponse>")
+    format!(r#"<item key="{key}">{fields}</item>"#)
 }
 
 async fn fsapi_handler(State(state): State<Shared>, req: Request) -> impl IntoResponse {
@@ -338,9 +381,9 @@ async fn fsapi_handler(State(state): State<Shared>, req: Request) -> impl IntoRe
     let body = match (method.as_str(), path.as_str()) {
         ("GET", "/fsapi/CREATE_SESSION") => {
             // L'app envoie son PIN ; on accepte tout pour le spike.
-            "<fsapiCreateSessionResponse><status>FS_OK</status><sessionId>deadbeefcafe0123</sessionId></fsapiCreateSessionResponse>".to_string()
+            "<fsapiResponse><status>FS_OK</status><sessionId>deadbeefcafe0123</sessionId></fsapiResponse>".to_string()
         }
-        ("GET", "/fsapi/DELETE_SESSION") => ok_empty("fsapiDeleteSessionResponse"),
+        ("GET", "/fsapi/DELETE_SESSION") => ok_empty(),
         (_, p) if p.starts_with("/fsapi/GET/") => {
             get_value(&state, p.trim_start_matches("/fsapi/GET/"))
         }
@@ -349,18 +392,18 @@ async fn fsapi_handler(State(state): State<Shared>, req: Request) -> impl IntoRe
             if let Some(v) = params.get("value") {
                 state.values.lock().unwrap().insert(node.to_string(), v.clone());
             }
-            ok_empty("fsapiSetResponse")
+            ok_empty()
         }
         (_, p) if p.starts_with("/fsapi/LIST_GET_NEXT/") => {
             // LIST_GET_NEXT/<node>/<index>
             let rest = p.trim_start_matches("/fsapi/LIST_GET_NEXT/");
-            list_response(rest.split('/').next().unwrap_or(rest))
+            list_response(&state, rest.split('/').next().unwrap_or(rest))
         }
         ("GET", "/fsapi/GET_NOTIFIES") => {
             // Long polling côté vraies radios : on répond vide immédiatement
             // pour le spike — la cadence des appels nous dira si l'app
             // poll ou long-poll.
-            ok_empty("fsapiGetNotifiesResponse")
+            ok_empty()
         }
         other => {
             format!("<unknown><!-- non géré : {} {} --></unknown>", other.0, other.1)
