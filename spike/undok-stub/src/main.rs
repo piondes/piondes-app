@@ -129,6 +129,7 @@ async fn main() {
     let app = Router::new()
         .route("/", get(root))
         .route("/device", get(device))
+        .route("/dd.xml", get(dd_xml))
         .fallback(fsapi_handler)
         .with_state(Arc::clone(&state));
 
@@ -222,6 +223,32 @@ async fn device(State(state): State<Shared>) -> impl IntoResponse {
     xml_response(xml)
 }
 
+/// Descripteur UPnP : première requête d'UNDOK après la découverte
+/// (probablement pour l'identification DMR / multiroom). Renvoie un
+/// MediaRenderer standard dont l'UDN correspond au dmruuid FSAPI.
+async fn dd_xml(State(state): State<Shared>) -> impl IntoResponse {
+    log_request("GET", "/dd.xml", None, vec![]);
+    let xml = format!(
+        r#"<?xml version="1.0"?>
+<root xmlns="urn:schemas-upnp-org:device-1-0">
+  <specVersion><major>1</major><minor>0</minor></specVersion>
+  <device>
+    <deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType>
+    <friendlyName>{name}</friendlyName>
+    <manufacturer>Frontier Silicon</manufacturer>
+    <manufacturerURL>http://www.frontier-silicon.com</manufacturerURL>
+    <modelDescription>PiOndes (stub FSAPI)</modelDescription>
+    <modelName>{name}</modelName>
+    <modelNumber>1.0.0</modelNumber>
+    <UDN>uuid:{dmr_uuid}</UDN>
+  </device>
+</root>"#,
+        name = state.name,
+        dmr_uuid = DMR_UUID
+    );
+    xml_response(xml)
+}
+
 /// Réponse d'un GET selon la clé netRemote demandée. Valeurs plausibles
 /// pour qu'UNDOK affiche l'appareil et progresse dans ses écrans.
 fn get_value(state: &AppState, node: &str) -> String {
@@ -238,7 +265,19 @@ fn get_value(state: &AppState, node: &str) -> String {
         "netRemote.sys.info.friendlyName" => format!("<c8_array>{}</c8_array>", state.name),
         "netRemote.sys.info.radioId" => "<c8_array>1234567890</c8_array>".to_string(),
         "netRemote.sys.info.version" => "<c8_array>THBB1.0.0</c8_array>".to_string(),
-        "netRemote.sys.modelName" => format!("<c8_array>{}</c8_array>", state.name),
+        // Clés d'identification réclamées par UNDOK (capture du spike) :
+        // vendor id Frontier Silicon — valeur à ajuster selon le comportement
+        // de l'app.
+        "netRemote.sys.info.netRemoteVendorId" => "<u32>1</u32>".to_string(),
+        // UUID du MediaRenderer UPnP (cohérent avec /dd.xml).
+        "netRemote.sys.info.dmruuid" => format!("<c8_array>{DMR_UUID}</c8_array>"),
+        "netRemote.sys.info.serialNumber" => "<c8_array>PIONDES-000001</c8_array>".to_string(),
+        "netRemote.sys.info.modelName" => format!("<c8_array>{}</c8_array>", state.name),
+        // Multiroom Frontier (Snapcast reste la référence PiOndes, mais
+        // l'interroge l'app pour ses capacités).
+        "netRemote.multiroom.caps.protocolVersion" => "<u32>2</u32>".to_string(),
+        // Capacités FS (« fsdca ») : inconnu, valeur neutre à itérer.
+        "netRemote.sys.caps.fsdca" => "<u32>0</u32>".to_string(),
         "netRemote.sys.net.wlan.rssi" => "<u8>80</u8>".to_string(),
         "netRemote.play.status" => "<u8>2</u8>".to_string(), // 2 = playing
         "netRemote.play.info.name" => "<c8_array>PiOndes</c8_array>".to_string(),
@@ -334,6 +373,9 @@ async fn fsapi_handler(State(state): State<Shared>, req: Request) -> impl IntoRe
 
 const FSAPI_ST: &str = "urn:schemas-frontier-silicon-com:undok:fsapi:1";
 const LEGACY_ST: &str = "urn:schemas-frontier-silicon-com:invalid:fsapi:1";
+
+/// UUID du MediaRenderer UPnP annoncé dans /dd.xml et netRemote.sys.info.dmruuid.
+const DMR_UUID: &str = "0d3b1e64-9b5a-4b7c-8f2a-1e5d4c9b0a7f";
 
 /// Extrait le header `ST:` d'un M-SEARCH SSDP (insensible à la casse).
 /// Retourne None si le message n'est pas un M-SEARCH valide.

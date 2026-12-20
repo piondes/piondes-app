@@ -24,19 +24,27 @@ PiOndes.
   « invalid:fsapi:1 »), header custom `SPEAKER-NAME`.
 - **Descripteur** : `GET http://<ip>:<port>/device` → XML contenant
   `<webfsapi>http://<ip>:<port>/fsapi</webfsapi>`.
-- **Session** : `GET /fsapi/CREATE_SESSION?pin=1234` (PIN par défaut 1234)
-  → `<sessionId>`.
-- **Requêtes** (GET HTTP, tout dans la query string) :
-  `GET/netRemote.<node>`, `SET/netRemote.<node>?value=…`,
-  `LIST_GET_NEXT/<node>/<index>?maxItems=…`, `GET_NOTIFIES?sid=…`.
-- **Réponses XML** : `<fsapiXxxResponse><status>FS_OK</status>…</fsapiXxxResponse>`,
-  valeurs typées (`u8`, `u32`, `s16`, `c8_array`…), listes en
-  `<item key="n"><field name="…"><u32>…</u32></field></item>`.
-- **Clés netRemote** utiles : `sys.power`, `sys.mode`,
-  `sys.caps.validModes`, `sys.audio.volume`, `sys.caps.volumeSteps`,
-  `sys.info.friendlyName/radioId/version`, `play.status`, `play.control`,
-  `play.info.name/artist/album/text`, `nav.state`, `nav.list`,
-  `nav.presets`.
+
+## Capture UNDOK réelle (1re session, 8 déc. 2025) — faits confirmés
+
+- **Pas de CREATE_SESSION** : UNDOK authentifie chaque requête avec
+  `?pin=1234` directement (pas de sid). `CREATE_SESSION` reste utile
+  pour les autres clients (Home Assistant…).
+- **Port 80 uniquement** : l'app ne permet de configurer que l'IP.
+- **Première requête** : `GET /dd.xml` — descripteur UPnP du device
+  (MediaRenderer, `UDN` à garder cohérent avec `netRemote.sys.info.dmruuid`).
+- **Clés réclamées à l'identification** :
+  `netRemote.sys.info.netRemoteVendorId`, `netRemote.sys.info.dmruuid`,
+  `netRemote.sys.info.friendlyName`, `netRemote.sys.info.serialNumber`,
+  `netRemote.sys.info.modelName`, `netRemote.sys.info.version`,
+  `netRemote.multiroom.caps.protocolVersion`, `netRemote.sys.caps.fsdca`,
+  puis `LIST_GET_NEXT/netRemote.sys.caps.validModes/-1?maxItems=20`.
+- L'app réessaie chaque clé 3-4 fois en parallèle et recommence le
+  cycle tant qu'elle n'est pas satisfaite (valeurs fausses/absentes ?).
+- UA : `okhttp/4.10.0`, `Connection: close` sur chaque requête.
+- **Valeurs à confirmer par itération** : `netRemoteVendorId` (u32, 1
+  pour l'instant), `multiroom.caps.protocolVersion` (2), `fsdca` (0),
+  format exact attendu de `validModes` (champs `key`/`label` supposés).
 
 ## Usage
 
