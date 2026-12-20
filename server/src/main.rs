@@ -190,7 +190,10 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 Ok(fsapi_listener) => {
                     let name = fsapi::hostname();
                     let lan_ip = fsapi::ssdp::detect_lan_ip();
-                    tokio::spawn(fsapi::ssdp::spawn(name, lan_ip, fsapi_port));
+                    // dmruuid unique par installation (sinon UNDOK
+                    // fusionne plusieurs piondes en une SmartRadio).
+                    let dmruuid = fsapi::ensure_unique_dmruuid(&state).await;
+                    tokio::spawn(fsapi::ssdp::spawn(name, lan_ip, fsapi_port, dmruuid));
                     let fsapi_router = fsapi::router(fsapi_state);
                     tracing::info!(port = fsapi_port, "serveur FSAPI (UNDOK) en écoute");
                     tokio::spawn(async move {

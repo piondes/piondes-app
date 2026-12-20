@@ -129,10 +129,17 @@ impl Default for Config {
             fsapi_enabled: true,
             fsapi_port: 80,
             fsapi_pin: String::from("1234"),
-            fsapi_dmruuid: String::from("0d3b1e64-9b5a-4b7c-8f2a-1e5d4c9b0a7f"),
+            fsapi_dmruuid: String::from(DEFAULT_DMR_UUID),
         }
     }
 }
+
+/// dmruuid FSAPI posé à l'installation : identique sur toutes les
+/// machines. Le serveur le remplace par un UUID unique au premier
+/// démarrage (cf. `fsapi::ensure_unique_dmruuid`) pour que plusieurs
+/// piondes sur un même réseau soient des appareils distincts pour
+/// UNDOK, qui déduplique les radios par USN/dmruuid.
+pub const DEFAULT_DMR_UUID: &str = "0d3b1e64-9b5a-4b7c-8f2a-1e5d4c9b0a7f";
 
 impl Config {
     pub fn load(path: &Path) -> Result<Self, ConfigError> {

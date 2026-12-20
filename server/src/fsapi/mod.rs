@@ -412,6 +412,58 @@ pub fn hostname() -> String {
     String::from("piondes")
 }
 
+/// Génère un UUID (via /proc, sans dépendance ; vocation identitaire,
+/// pas cryptographique). Repli : horloge + compteur au format UUID.
+pub fn generate_dmr_uuid() -> String {
+    if let Ok(uuid) = std::fs::read_to_string("/proc/sys/kernel/random/uuid") {
+        let uuid = uuid.trim();
+        if uuid.len() == 36 {
+            return uuid.to_string();
+        }
+    }
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let count = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let hex = format!("{nanos:024x}{count:08x}");
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
+}
+
+/// Garantit un dmruuid unique par installation : la valeur par défaut
+/// est partagée par toutes les machines — deux piondes sur un même
+/// réseau seraient alors confondus en une seule SmartRadio par UNDOK
+/// (déduplication par USN/dmruuid). Remplace la valeur par défaut par
+/// un UUID généré et persiste la configuration.
+pub async fn ensure_unique_dmruuid(app: &AppState) -> String {
+    let needs_new = {
+        let config = app.config.read().await;
+        config.fsapi_dmruuid.trim().is_empty()
+            || config.fsapi_dmruuid == crate::config::DEFAULT_DMR_UUID
+    };
+    if !needs_new {
+        return app.config.read().await.fsapi_dmruuid.clone();
+    }
+    let uuid = generate_dmr_uuid();
+    {
+        let mut config = app.config.write().await;
+        config.fsapi_dmruuid = uuid.clone();
+        if let Err(err) = config.save(&app.config_path) {
+            tracing::warn!(error = %err, "FSAPI : dmruuid unique non persisté");
+        }
+    }
+    tracing::info!(%uuid, "FSAPI : dmruuid unique généré pour cette installation");
+    uuid
+}
+
 /// Vérifie le PIN : 403 en cas d'échec (FSAPI.md — HTTP 403 = mauvais
 /// PIN, l'app affiche une erreur d'appairage).
 async fn auth_ok(state: &FsapiState, pin: Option<&String>) -> bool {
@@ -1529,5 +1581,20 @@ mod tests {
             node_value(&state, "netRemote.nav.numItems").await,
             Some(NodeValue::I32(2))
         );
+    }
+
+    #[tokio::test]
+    async fn dmruuid_unique_par_installation() {
+        let app = crate::api::tests::test_state();
+        // Valeur par défaut partagée par toutes les installations :
+        // elle doit être remplacée et persistée.
+        assert_eq!(
+            app.config.read().await.fsapi_dmruuid,
+            crate::config::DEFAULT_DMR_UUID
+        );
+        let first = ensure_unique_dmruuid(&app).await;
+        assert_ne!(first, crate::config::DEFAULT_DMR_UUID);
+        // Déjà unique : pas de régénération au démarrage suivant.
+        assert_eq!(ensure_unique_dmruuid(&app).await, first);
     }
 }

@@ -49,7 +49,7 @@ fn msearch_st(msg: &str) -> Option<String> {
 /// M-SEARCH pour les URN UNDOK et émet des NOTIFY alive périodiques.
 /// Best-effort : en cas d'échec (multicast filtré, port occupé), le
 /// serveur FSAPI reste joignable par IP manuelle dans l'app.
-pub async fn spawn(name: String, ip: Ipv4Addr, port: u16) {
+pub async fn spawn(name: String, ip: Ipv4Addr, port: u16, uuid: String) {
     let std_socket = match std::net::UdpSocket::bind("0.0.0.0:1900") {
         Ok(s) => s,
         Err(err) => {
@@ -75,8 +75,11 @@ pub async fn spawn(name: String, ip: Ipv4Addr, port: u16) {
     };
 
     let location = format!("http://{ip}:{port}/dd.xml");
+    // L'USN identifie l'appareil : dérivé du dmruuid unique par
+    // installation, sinon UNDOK fusionne plusieurs piondes en une
+    // seule SmartRadio.
     let alive = format!(
-        "NOTIFY * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nCACHE-CONTROL: max-age=1800\r\nLOCATION: {location}\r\nNT: {FSAPI_ST}\r\nNTS: ssdp:alive\r\nUSN: uuid:piondes-fsapi-dmruuid::{FSAPI_ST}\r\nSPEAKER-NAME: {name}\r\n\r\n"
+        "NOTIFY * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nCACHE-CONTROL: max-age=1800\r\nLOCATION: {location}\r\nNT: {FSAPI_ST}\r\nNTS: ssdp:alive\r\nUSN: uuid:{uuid}::{FSAPI_ST}\r\nSPEAKER-NAME: {name}\r\n\r\n"
     );
     tracing::info!(%ip, port, %name, "SSDP : annonce UNDOK active");
 
@@ -100,7 +103,7 @@ pub async fn spawn(name: String, ip: Ipv4Addr, port: u16) {
                     continue;
                 }
                 let response = format!(
-                    "HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=1800\r\nEXT:\r\nLOCATION: {location}\r\nSERVER: piondes/{} UPnP/1.0\r\nST: {st}\r\nUSN: uuid:piondes-fsapi-dmruuid::{st}\r\nSPEAKER-NAME: {name}\r\n\r\n",
+                    "HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=1800\r\nEXT:\r\nLOCATION: {location}\r\nSERVER: piondes/{} UPnP/1.0\r\nST: {st}\r\nUSN: uuid:{uuid}::{st}\r\nSPEAKER-NAME: {name}\r\n\r\n",
                     env!("CARGO_PKG_VERSION")
                 );
                 let _ = socket.send_to(response.as_bytes(), peer).await;
