@@ -28,8 +28,19 @@ est servie sur le port 8080.
    sudo apt update && sudo apt full-upgrade -y
    sudo apt install --no-install-recommends pipewire pipewire-alsa pipewire-pulse wireplumber
    sudo apt install libspa-0.2-bluetooth
+   sudo apt install snapclient snapserver
+   sudo systemctl disable --now snapserver
+   sudo systemctl disable --now snapclient
+   systemctl is-enabled snapserver
+   systemctl is-enabled snapclient
+   wget https://soloist-builds.spotifycdn.com/soloist_release_arm64.tar.gz
+   # https://soloist-builds.spotifycdn.com/soloist_release_arm32.tar.gz pour 32 bit rpi 1 et 2
+   tar -xzf soloist_release_arm64.tar.gz
+   sudo mv soloist /usr/local/bin/
    sudo reboot
    ```
+
+
 
 3. Installez Rust (rustup) et Node.js (nécessaires pour compiler) :
 
@@ -165,11 +176,15 @@ Pas de paquet Raspberry Pi OS officiel : compiler depuis les sources
 ```sh
 sudo apt install -y git cmake build-essential \
   libusb-1.0-0-dev libfftw3-dev librtlsdr-dev
+sudo apt-get install -y libasound2-dev
+sudo apt-get install -y git build-essential cmake plocate libfaad-dev libmpg123-dev libfftw3-dev librtlsdr-dev libusb-1.0-0-dev mesa-common-dev libglu1-mesa-dev libpulse-dev libsoapysdr-dev libairspy-dev libmp3lame-dev xxd
 git clone https://github.com/AlbrechtL/welle.io.git
 cd welle.io
+git checkout tags/v2.7
 cmake -B build -DBUILD_WELLE_IO=OFF     # construit welle-cli uniquement
 cmake --build build -j"$(nproc)"
 sudo install -m 0755 build/welle-cli /usr/local/bin/welle-cli
+
 ```
 
 Branchez le dongle RTL-SDR, puis vérifiez dans l'interface (page DAB+)
