@@ -226,32 +226,17 @@ async fn device(State(state): State<Shared>) -> impl IntoResponse {
     xml_response(xml)
 }
 
-/// Descripteur UPnP : première requête d'UNDOK après la découverte
-/// (probablement pour l'identification DMR / multiroom). Renvoie un
-/// MediaRenderer standard dont l'UDN correspond au dmruuid FSAPI.
-async fn dd_xml(State(state): State<Shared>) -> impl IntoResponse {
+/// Requête UPnP d'UNDOK. Expérimental : une réponse valide décla-
+/// rant un MediaRenderer générique fait stopper l'app après ce fetch
+/// (elle classe l'appareil comme renderer UPnP et abandonne le chemin
+/// Frontier). Sans UPnP (404), elle poursuit vers FSAPI — c'est le flux
+/// qu'on veut capturer. On journalise donc la requête et on renvoie 404.
+async fn dd_xml() -> impl IntoResponse {
     log_request("GET", "/dd.xml", None, vec![]);
-    let xml = format!(
-        // Pas de déclaration XML ici : xml_response en ajoute une
-        // (une double déclaration rendrait le document invalide —
-        // c'est ce qui bloquait UNDOK sur /dd.xml).
-        r#"<root xmlns="urn:schemas-upnp-org:device-1-0">
-  <specVersion><major>1</major><minor>0</minor></specVersion>
-  <device>
-    <deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType>
-    <friendlyName>{name}</friendlyName>
-    <manufacturer>Frontier Silicon</manufacturer>
-    <manufacturerURL>http://www.frontier-silicon.com</manufacturerURL>
-    <modelDescription>PiOndes (stub FSAPI)</modelDescription>
-    <modelName>{name}</modelName>
-    <modelNumber>1.0.0</modelNumber>
-    <UDN>uuid:{dmr_uuid}</UDN>
-  </device>
-</root>"#,
-        name = state.name,
-        dmr_uuid = DMR_UUID
-    );
-    xml_response(xml)
+    (
+        axum::http::StatusCode::NOT_FOUND,
+        "pas de descripteur UPnP sur ce device (stub FSAPI)",
+    )
 }
 
 /// Réponse d'un GET selon la clé netRemote demandée. Valeurs plausibles
@@ -478,8 +463,29 @@ async fn ssdp_responder(state: Shared) {
             result = socket.recv_from(&mut buf) => {
                 let Ok((len, peer)) = result else { continue };
                 let msg = String::from_utf8_lossy(&buf[..len]).to_string();
-                if !msg.starts_with("M-SEARCH") {
-                    continue;
+                // Journaliser TOUT le trafic SSDP entrant : la première
+                // ligne + le header ST/NT suffisent à comprendre ce que
+                // l'app cherche, même pour les URN qu'on ne gère pas.
+                {
+                    let first = msg.lines().next().unwrap_or("").to_string();
+                    let target = msg
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            matches!(k.trim().to_ascii_lowercase().as_str(), "st" | "nt")
+                                .then(|| format!("{}={}", k.trim(), v.trim()))
+                        })
+                        .unwrap_or_default();
+                    let line = format!("SSDP IN  {first} {target} de {peer}");
+                    println!("{line}");
+                    if let Ok(mut f) = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open("undok-stub.log")
+                    {
+                        use std::io::Write;
+                        let _ = writeln!(f, "{line}");
+                    }
                 }
                 let Some(st) = msearch_st(&msg) else { continue };
                 let matches = [FSAPI_ST, LEGACY_ST, "ssdp:all", "upnp:rootdevice"];
