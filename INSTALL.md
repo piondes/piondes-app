@@ -53,9 +53,11 @@ est servie sur le port 8080.
    cmake --build build -j"$(nproc)"
    sudo install -m 0755 build/welle-cli /usr/local/bin/welle-cli
    sudo reboot
+# mpv
+sudo apt-get install -y mpv
 ```
 
-## 62bis. Outils hors périmètre du script installé ci dessus
+## 2bis. Outils hors périmètre du script installé ci dessus
 
 ### 2.1 Soloist (Spotify Connect)
 
@@ -135,7 +137,7 @@ dépôt, le script d'installation le trouve automatiquement :
 scp server/target/aarch64-unknown-linux-gnu/release/piondes pi@<ip>:/tmp
 ```
 
-### B. Si Mise à jour seule du binaire (le reste est déjà installé) :
+### B. Si Mise à jour seule du binaire (le reste est déjà installé) :
 
 ```sh
 sudo install -m 0755 /tmp/piondes /usr/local/bin/piondes
@@ -255,7 +257,7 @@ L'interface est disponible sur `http://<ip-du-pi>:8080/`.
 5. Page Multiroom : démarrez le serveur local, activez le partage —
    l'audio du Pi est poussé vers les autres pièces.
 
-## 8. Mise à jour
+## 5. Mise à jour
 
 ```sh
 cd piondes-app
@@ -266,7 +268,7 @@ sudo install -m 0755 target/release/piondes /usr/local/bin/piondes
 systemctl --user restart piondes
 ```
 
-## 9. Dépannage
+## 6. Dépannage
 
 | Symptôme | Piste |
 |---|---|
