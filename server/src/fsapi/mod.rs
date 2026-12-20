@@ -312,20 +312,25 @@ async fn delete_session(
 
 async fn get_multiple(
     State(state): State<FsapiState>,
-    Query(params): Params,
+    axum::extract::RawQuery(raw): axum::extract::RawQuery,
 ) -> axum::response::Response {
-    if !auth_ok(&state, params.get("pin")).await {
+    // La query est lue manuellement : l'app envoie plusieurs paramètres
+    // `node` (node=...&node=...&), qu'un HashMap de Query écraserait en
+    // n'en gardant qu'un — UNDOK recevait un nœud sur N, cherchait les
+    // autres dans son registre et fermait l'app sur NullPointerException.
+    let pairs = query_pairs(raw.as_deref());
+    let pin = pairs
+        .iter()
+        .find(|(key, _)| key == "pin")
+        .map(|(_, value)| value);
+    if !auth_ok(&state, pin).await {
         return (StatusCode::FORBIDDEN, "mauvais PIN").into_response();
     }
     // Format de la doc leakée : un fsapiGetMultipleResponse contenant
-    // un fsapiResponse par nœud (node + status + value).
-    let nodes: Vec<&String> = params
-        .iter()
-        .filter(|(key, _)| key.as_str() == "node")
-        .map(|(_, value)| value)
-        .collect();
+    // un fsapiResponse par nœud demandé (node + status + value).
     let mut body = String::from("<fsapiGetMultipleResponse>");
-    for node in nodes {
+    for node in pairs.iter().filter(|(key, _)| key == "node") {
+        let node = &node.1;
         let inner = match node_value(&state, node).await {
             Some(value) => format!(
                 "<fsapiResponse><node>{node}</node><status>FS_OK</status><value>{}</value></fsapiResponse>",
@@ -339,6 +344,48 @@ async fn get_multiple(
     }
     body.push_str("</fsapiGetMultipleResponse>");
     xml_response(body)
+}
+
+/// Décompose une query string en paires clé/valeur décodées, en
+/// conservant les clés répétées (contrairement à un HashMap).
+fn query_pairs(raw: Option<&str>) -> Vec<(String, String)> {
+    let Some(raw) = raw else {
+        return Vec::new();
+    };
+    raw.split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(key, value)| (percent_decode(key), percent_decode(value)))
+        .collect()
+}
+
+/// Décodage minimal des composants de query (%xx).
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' if i + 3 <= bytes.len() => {
+                let hex = &value[i + 1..i + 3];
+                if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                    decoded.push(byte);
+                    i += 3;
+                } else {
+                    decoded.push(b'%');
+                    i += 1;
+                }
+            }
+            b'+' => {
+                decoded.push(b' ');
+                i += 1;
+            }
+            byte => {
+                decoded.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
 }
 
 /// Polling d'événements : répond toujours immédiatement FS_OK vide,
@@ -950,5 +997,32 @@ mod tests {
         let sid = shared.create_session();
         assert!(shared.session_valid(&sid));
         assert!(!shared.session_valid("inconnu"));
+    }
+
+    #[test]
+    fn query_pairs_conserve_les_cles_repetees() {
+        // Régression UNDOK : un HashMap ne gardait qu'un seul `node`,
+        // l'app fermait sur NullPointerException (nœud manquant).
+        let pairs = query_pairs(Some(
+            "pin=1234&node=netRemote.sys.power&node=netRemote.sys.mode&",
+        ));
+        let nodes: Vec<&str> = pairs
+            .iter()
+            .filter(|(key, _)| key == "node")
+            .map(|(_, value)| value.as_str())
+            .collect();
+        assert_eq!(nodes, vec!["netRemote.sys.power", "netRemote.sys.mode"]);
+        assert_eq!(
+            pairs.iter().find(|(key, _)| key == "pin").map(|(_, v)| v),
+            Some(&"1234".to_string())
+        );
+    }
+
+    #[test]
+    fn query_pairs_decode_percent() {
+        let pairs = query_pairs(Some("node=netRemote.play.info.name&v=a%20b+c"));
+        assert_eq!(pairs[0].1, "netRemote.play.info.name");
+        assert_eq!(pairs[1].1, "a b c");
+        assert!(query_pairs(None).is_empty());
     }
 }
