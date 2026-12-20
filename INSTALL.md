@@ -273,6 +273,7 @@ systemctl --user restart piondes
 | Symptôme | Piste |
 |---|---|
 | « Hors ligne » dans l'interface | `systemctl --user status piondes`, port 8080 déjà pris ? |
+| Pas de logs avec `journalctl -u piondes` | piondes est une unité **utilisateur** : il faut `journalctl --user -u piondes -f` (depuis l'utilisateur d'installation). Logs perdus au redémarrage ? journal persistant : `sudo mkdir -p /var/log/journal && sudo systemctl restart systemd-journald` (install.sh le fait) |
 | Une source reste « Indisponible » | Page Réglages : le chemin de l'outil est-il correct ? badge « Introuvable » ? |
 | Le DAB+ ne capte rien | Antenne branchée ? `journalctl --user -u piondes` ; le dongle apparaît avec `lsusb` ? |
 | Pas de son alors que la lecture avance | DAC actif ? `pactl info` et `pactl list short sinks` ; le réglage config.txt est-il appliqué (redémarrage) ? |

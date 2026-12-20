@@ -135,6 +135,18 @@ chown -R "${INSTALL_USER}:${INSTALL_GROUP}" "/home/${INSTALL_USER}/.config/syste
 # 8. Démarrage automatique sans session ouverte.
 sudo loginctl enable-linger "${INSTALL_USER}"
 
+# 9. Journal persistant : sur Pi OS Lite, journald est volatile par
+#    défaut (logs perdus à chaque redémarrage, /var/log/journal absent).
+#    Créer le répertoire suffit (Storage=auto) pour conserver les logs,
+#    notamment ceux des unités utilisateur comme piondes.
+if [ ! -d /var/log/journal ]; then
+  sudo mkdir -p /var/log/journal
+  sudo systemd-tmpfiles --create --prefix /var/log/journal
+  sudo systemctl restart systemd-journald
+  echo "Journal persistant activé (/var/log/journal)"
+fi
+
 echo "=== Installation terminée ==="
+echo "Logs :         journalctl --user -u piondes -f   (unité UTILISATEUR : --user obligatoire)"
 echo "Démarrage :   systemctl --user daemon-reload && systemctl --user enable --now piondes"
 echo "Interface :   http://<ip-du-pi>:8080/"
