@@ -56,13 +56,12 @@ REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 echo "=== Installation de PiOndes pour l'utilisateur ${INSTALL_USER} ==="
 
-# 1. Paquets système : pile audio, Bluetooth, snapclient.
+# 1. Paquets système : pile audio, Bluetooth.
 sudo apt-get update
 sudo apt-get install -y \
   pipewire pipewire-audio wireplumber pulseaudio-utils \
   libspa-0.2-bluetooth \
   bluez rfkill \
-  snapclient \
   libusb-1.0-0 usbutils
 
 # 2. Règle udev pour l'accès au dongle RTL-SDR sans root.
