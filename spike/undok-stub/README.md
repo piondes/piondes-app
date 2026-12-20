@@ -5,6 +5,14 @@ PiOndes contrôlable par l'app Android **UNDOK** (Frontier Silicon,
 `com.frontier_silicon.fdock2`), qui pilote les SmartRadios et enceintes
 compatibles via le protocole propriétaire **FSAPI**.
 
+## VERDICT : FAISABLE — protocole validé de bout en bout (8 déc. 2025)
+
+UNDOK accepte le stub comme une radio : identification, connexion
+(CREATE_SESSION + GET_NOTIFIES), enregistrement du téléphone
+(SET controllerName « FP4 »), état (GET_MULTIPLE) et interactions (SET,
+presets). Le cahier des charges complet ci-dessous est le fruit des
+captures successives de l'app réelle.
+
 ## Objectif
 
 UNDOK est fermée et FSAPI n'est documenté nulle part officiellement. Le
@@ -26,6 +34,59 @@ PiOndes.
   `<webfsapi>http://<ip>:<port>/fsapi</webfsapi>`.
 
 ## Capture UNDOK réelle (1re session, 8 déc. 2025) — faits confirmés
+
+## Cahier des charges complet (session validée, 8 déc. 2025)
+
+**Séquence de mise en place** :
+1. `GET /dd.xml` — 404 accepté (pas de pile UPnP) ; une réponse valide
+   déclarant un MediaRenderer générique détourne l'app (elle s'arrête) ;
+2. Identification (8 GET ×4 tentatives chacune, l'app re-boucle tant
+   qu'elle n'est pas satisfaite) : `sys.info.netRemoteVendorId` (u32),
+   `sys.info.dmruuid`, `sys.info.friendlyName`, `sys.info.serialNumber`,
+   `sys.info.modelName`, `sys.info.version`, `multiroom.caps.
+   protocolVersion` (u32), `sys.caps.fsdca` (u32 0 toléré), puis
+   `LIST_GET_NEXT/sys.caps.validModes/-1?maxItems=20` — **avec
+   `<listend/>`** : sans lui, l'app rejette et re-boucle (cause du blocage
+   le plus long) ;
+3. `GET /fsapi/CREATE_SESSION?pin=…` → `<sessionId>` (le sid sert aux
+   GET_NOTIFIES ; le `?pin=` accompagne toutes les requêtes) ;
+4. Enregistrement du téléphone : `SET/sys.info.controllerName` (nom du
+   téléphone, ex. « FP4 »), `SET/sys.net.keepConnected=1`,
+   `SET/sys.cfg.irAutoPlayFlag=0` ;
+5. Régime établi : `GET_NOTIFIES?pin&sid` en long-polling (le stub
+   répond immédiatement → 1300+ requêtes ; un vrai serveur tient la
+   connexion ouverte puis renvoie `FS_TIMEOUT`, cf. FSAPI.md) et
+   `GET_MULTIPLE?pin&node=…&node=…` pour l'état.
+
+**Nœuds de l'état** (GET_MULTIPLE) : `sys.power`, `sys.mode`,
+`play.info.name/text/artist/album/graphicUri/duration`,
+`play.position`, `play.status`, `play.errorStr`, `play.repeat`,
+`play.shuffle`, `play.shuffleStatus`, `sys.audio.volume`,
+`sys.audio.mute`, `sys.caps.volumeSteps`,
+`multiroom.caps.maxClients`, `avs.hastoken`, `cast.appName`,
+`cast.tos`, `sys.ipod.dockStatus`. GET isolés : `nav.caps`,
+`play.caps`, `multiroom.caps.protocolVersion`. Listes :
+`sys.caps.validModes`, `sys.caps.eqPresets`.
+
+**Interactions observées** (SET) : `sys.info.controllerName`,
+`sys.net.keepConnected`, `sys.cfg.irAutoPlayFlag`,
+`nav.preset.delete`. À prévoir pour l'implémentation : `sys.power`,
+`sys.mode`, `sys.audio.volume`, `sys.audio.mute`, `play.control`,
+`nav.state` + `nav.action.*` (navigation des favoris/stations, cf.
+les clients open source).
+
+**Points durs résolus empiriquement** (à ne pas perdre) :
+- port 80 obligatoire (l'app ne connaît que l'IP) ;
+- toutes les réponses ont pour root `<fsapiResponse>` ;
+- items de listes : champs nommés (`validModes` → id/selectable/
+  label/streamable/modetype avec id courts IR/Spotify/DAB/MP/FM ;
+  presets/nav → champ `name`) ;
+- `<listend/>` obligatoire en fin de page de liste atteignant la fin ;
+- pas de `CREATE_SESSION` pendant l'identification (pin par requête),
+  mais appelé avant le long-polling ;
+- codes HTTP : 200 OK / 403 mauvais PIN / 404 sid invalide ou chemin
+  inexistant (FSAPI.md) ;
+- UA `okhttp/4.10.0`, `Connection: close` à chaque requête.
 
 - **Pas de CREATE_SESSION** : UNDOK authentifie chaque requête avec
   `?pin=1234` directement (pas de sid). `CREATE_SESSION` reste utile
