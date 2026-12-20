@@ -73,6 +73,8 @@ pub struct BtStream {
 #[derive(Debug, Clone, Serialize)]
 pub struct BluetoothStatus {
     pub adapter_present: bool,
+    /// Adaptateur allumé (Powered) : sans lui, BlueZ refuse Discoverable.
+    pub powered: bool,
     pub address: Option<String>,
     pub alias: String,
     pub discoverable: bool,
@@ -88,6 +90,7 @@ struct BtState {
     adapter_path: Option<String>,
     address: Option<String>,
     alias: String,
+    powered: bool,
     discoverable: bool,
     pairable: bool,
     devices: Vec<BtDevice>,
@@ -157,6 +160,7 @@ impl BluetoothManager {
         let state = self.state.read().await;
         BluetoothStatus {
             adapter_present: state.adapter_present,
+            powered: state.powered,
             address: state.address.clone(),
             alias: state.alias.clone(),
             discoverable: state.discoverable,
@@ -246,6 +250,11 @@ impl BluetoothManager {
             "org.bluez.Adapter1",
         )
         .await?;
+        // Allume l'adaptateur si besoin : sans Powered, BlueZ refuse
+        // Discoverable/Pairable avec « org.bluez.Error.Failed: Not Powered ».
+        if let Err(err) = self.ensure_powered(&adapter).await {
+            tracing::warn!(error = %err, "impossible d'allumer l'adaptateur Bluetooth");
+        }
         if let Some(name) = &name {
             adapter
                 .set_property("Alias", name.clone())
@@ -525,6 +534,9 @@ impl BluetoothManager {
     }
 
     /// Applique les réglages de configuration à l'adaptateur.
+    /// Applique les réglages persistés à l'adaptateur (au démarrage) :
+    /// nom, visibilité, appairage — et allumage (un Pi headless démarre
+    /// souvent avec l'adaptateur éteint : sans lui, enceinte invisible).
     async fn apply_adapter_settings(
         &self,
         connection: &zbus::Connection,
@@ -538,6 +550,9 @@ impl BluetoothManager {
             "org.bluez.Adapter1",
         )
         .await?;
+        if let Err(err) = self.ensure_powered(&adapter).await {
+            tracing::warn!(error = %err, "impossible d'allumer l'adaptateur Bluetooth");
+        }
         adapter
             .set_property("Alias", config.bluetooth_name.clone())
             .await
@@ -550,6 +565,16 @@ impl BluetoothManager {
             .set_property("Pairable", config.bluetooth_pairable)
             .await
             .map_err(zbus::Error::from)?;
+        Ok(())
+    }
+
+    /// Allume l'adaptateur (Powered) s'il est éteint.
+    async fn ensure_powered(&self, adapter: &zbus::Proxy<'_>) -> Result<(), zbus::Error> {
+        let powered: bool = adapter.get_property("Powered").await?;
+        if !powered {
+            tracing::info!("adaptateur Bluetooth éteint : allumage");
+            adapter.set_property("Powered", true).await?;
+        }
         Ok(())
     }
 
@@ -643,6 +668,7 @@ impl BluetoothManager {
             {
                 state.alias = property_string(adapter, "Alias").unwrap_or_default();
                 state.address = property_string(adapter, "Address");
+                state.powered = property_bool(adapter, "Powered");
                 state.discoverable = property_bool(adapter, "Discoverable");
                 state.pairable = property_bool(adapter, "Pairable");
             }

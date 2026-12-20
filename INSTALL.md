@@ -30,7 +30,12 @@ est servie sur le port 8080.
    sudo apt install libspa-0.2-bluetooth
    
 # Snapcast
-   sudo apt install snapclient snapserver
+#   sudo apt install snapclient snapserver
+   wget https://github.com/snapcast/snapcast/releases/download/v0.35.0/snapserver_0.35.0-1_arm64_trixie_with-pipewire.deb
+  wget https://github.com/snapcast/snapcast/releases/download/v0.35.0/snapclient_0.35.0-1_arm64_trixie_with-pipewire.deb
+  sudo dpkg -i snapserver_0.35.0-1_arm64_trixie_with-pipewire.deb
+   sudo dpkg -i snapclient_0.35.0-1_arm64_trixie_with-pipewire.deb
+   sudo apt-get -f install
    sudo systemctl disable --now snapserver
    sudo systemctl disable --now snapclient
    systemctl is-enabled snapserver
@@ -279,4 +284,5 @@ systemctl --user restart piondes
 | Pas de son alors que la lecture avance | DAC actif ? `pactl info` et `pactl list short sinks` ; le réglage config.txt est-il appliqué (redémarrage) ? |
 | Impossible d'écrire config.txt depuis l'UI | `/etc/sudoers.d/piondes` existe ? relancez `install/install.sh` |
 | Snapcast se connecte puis coupe | Latence trop basse en Wi-Fi : augmentez-la dans la page Multiroom |
+| Bluetooth : « Not Powered » (503) | L'adaptateur est éteint : piondes le rallume automatiquement au démarrage et à chaque réglage ; vérifiez `bluetoothctl show` (Powered: yes) et `rfkill list` (pas de blocage) ; relancez `install/install.sh` (AutoEnable=true dans `/etc/bluetooth/main.conf`) |
 | Soloist « another session is running » | Un soloist orphelin survit à un arrêt brutal ; il est tué au redémarrage de piondes, sinon `pkill -x soloist` |

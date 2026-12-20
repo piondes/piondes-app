@@ -46,6 +46,9 @@ function togglePairable() {
   <div v-if="!bt.status?.adapter_present" class="rounded-lg border border-amber-500/50 bg-amber-500/10 p-4 text-sm text-amber-200">
     {{ t('bluetooth.noAdapter') }}
   </div>
+  <div v-else-if="!bt.status?.powered" class="rounded-lg border border-amber-500/50 bg-amber-500/10 p-4 text-sm text-amber-200">
+    {{ t('bluetooth.poweredOff') }}
+  </div>
 
   <template v-else>
     <!-- Streaming en cours -->

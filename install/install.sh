@@ -71,7 +71,21 @@ echo "SUBSYSTEM==\"usb\", ATTRS{idVendor}==\"0bda\", ATTRS{idProduct}==\"2838\",
 sudo udevadm control --reload-rules
 sudo udevadm trigger
 
-# 3. Configuration persistée de l'application.
+# 3. BlueZ : allumage automatique de l'adaptateur au démarrage du service.
+#    Sans AutoEnable=true, un Pi headless démarre avec l'adaptateur éteint
+#    et BlueZ refuse Discoverable (« org.bluez.Error.Failed: Not Powered »).
+MAIN_CONF=/etc/bluetooth/main.conf
+if [ -f "${MAIN_CONF}" ]; then
+  if grep -qE "^#?AutoEnable=" "${MAIN_CONF}"; then
+    sudo sed -i -E "s/^#?AutoEnable=.*/AutoEnable=true/" "${MAIN_CONF}"
+  else
+    sudo sed -i "/^\[Policy\]/a AutoEnable=true" "${MAIN_CONF}"
+  fi
+  sudo systemctl restart bluetooth
+  echo "BlueZ : AutoEnable=true (adaptateur allumé au démarrage)"
+fi
+
+# 4. Configuration persistée de l'application.
 CONFIG_DIR="/home/${INSTALL_USER}/.config/piondes"
 mkdir -p "${CONFIG_DIR}"
 if [ ! -f "${CONFIG_DIR}/config.toml" ]; then
@@ -80,7 +94,7 @@ if [ ! -f "${CONFIG_DIR}/config.toml" ]; then
   echo "Configuration créée : ${CONFIG_DIR}/config.toml"
 fi
 
-# 4. Backend Rust : compilation locale, ou binaire issu d'ailleurs
+# 5. Backend Rust : compilation locale, ou binaire issu d'ailleurs
 #    (--no-build : le front est déjà embarqué dans le binaire).
 if [ "${NO_BUILD}" -eq 1 ]; then
   if [ -n "${BINARY_PATH}" ]; then

@@ -380,6 +380,8 @@ export interface BtStream {
 
 export interface BluetoothStatus {
   adapter_present: boolean
+  /** Adaptateur allumé (Powered) : requis pour Discoverable. */
+  powered: boolean
   address: string | null
   alias: string
   discoverable: boolean

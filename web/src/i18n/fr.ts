@@ -89,6 +89,8 @@ export default {
     removeStation: 'Supprimer la station',
   },
   bluetooth: {
+    poweredOn: 'Adaptateur allumé',
+    poweredOff: 'Adaptateur éteint — il sera allumé automatiquement au prochain réglage',
     noAdapter:
       'Aucun adaptateur Bluetooth détecté. Vérifiez que le service BlueZ est actif.',
     streaming: 'Réception Bluetooth',
