@@ -37,6 +37,12 @@ const volume = computed({
   },
 })
 
+/** Boutons −/+ de l'en-tête : pas de 5 % (confort tactile sur mobile). */
+const VOLUME_STEP = 5
+function nudgeVolume(delta: number) {
+  volume.value = Math.min(100, Math.max(0, volume.value + delta))
+}
+
 // Événements serveur : resynchronisation débondée et silencieuse — les
 // rafales d'événements coalescées (ou non) ne font pas clignoter l'UI.
 let resyncTimer: ReturnType<typeof setTimeout> | null = null
@@ -98,10 +104,15 @@ onUnmounted(() => {
           </RouterLink>
           <div
             v-if="store.config"
-            class="flex w-44 items-center gap-2"
+            class="flex w-44 items-center gap-1"
             :aria-label="t('app.volume')"
           >
-            <label for="global-volume" class="text-xs text-slate-500">{{ t('app.volume') }}</label>
+            <button
+              type="button"
+              class="h-7 w-7 shrink-0 rounded border border-slate-700 bg-slate-900 text-sm text-slate-300 transition hover:text-emerald-400 active:scale-95"
+              :aria-label="t('app.volumeDown')"
+              @click="nudgeVolume(-VOLUME_STEP)"
+            >−</button>
             <input
               id="global-volume"
               v-model.number="volume"
@@ -109,12 +120,19 @@ onUnmounted(() => {
               min="0"
               max="100"
               class="w-full accent-emerald-500"
+              :aria-label="t('app.volume')"
               @pointerdown="draggingVolume = true"
               @pointerup="draggingVolume = false"
               @pointercancel="draggingVolume = false"
               @change="draggingVolume = false"
             >
-            <span class="w-8 text-right text-xs tabular-nums text-slate-400">{{ volume }}</span>
+            <button
+              type="button"
+              class="h-7 w-7 shrink-0 rounded border border-slate-700 bg-slate-900 text-sm text-slate-300 transition hover:text-emerald-400 active:scale-95"
+              :aria-label="t('app.volumeUp')"
+              @click="nudgeVolume(VOLUME_STEP)"
+            >+</button>
+            <span class="w-8 shrink-0 text-right text-xs tabular-nums text-slate-400">{{ volume }}</span>
           </div>
           <span
             v-if="store.loading"
