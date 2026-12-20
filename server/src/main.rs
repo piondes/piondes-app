@@ -184,7 +184,6 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 shared: Arc::new(fsapi::FsapiShared::default()),
                 port: fsapi_port,
             };
-            fsapi::spawn_event_pump(&fsapi_state);
             match tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], fsapi_port))).await
             {
                 Ok(fsapi_listener) => {

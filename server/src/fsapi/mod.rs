@@ -9,7 +9,7 @@
 
 pub mod ssdp;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -77,15 +77,6 @@ fn node_missing(node: &str) -> String {
     format!("<fsapiResponse><status>FS_NODE_DOES_NOT_EXIST</status></fsapiResponse><!-- {node} -->")
 }
 
-/// Notification de polling : le nœud a changé, avec sa valeur
-/// (format confirmé par tiwilliam/fsapi : `<notify node=...>` + valeur).
-fn notify(node: &str, value: &NodeValue) -> String {
-    format!(
-        "<fsapiResponse><status>FS_OK</status><notify node=\"{node}\"><value>{}</value></notify></fsapiResponse>",
-        value.xml()
-    )
-}
-
 /// Session valide pour le polling : FSAPI.md indique 404 pour un
 /// sid invalide.
 fn session_missing() -> axum::response::Response {
@@ -100,28 +91,11 @@ fn session_missing() -> axum::response::Response {
 /// UNDOK recrée la sienne en cas de besoin).
 const SESSION_TTL: Duration = Duration::from_secs(24 * 3600);
 
-/// Nœuds poussés en notification à chaque changement d'état : le set que
-/// UNDOK relit en GET_MULTIPLE. Coarse mais correct — l'app re-lit ce
-/// qui l'intéresse.
-const NOTIFY_NODES: &[&str] = &[
-    "netRemote.sys.mode",
-    "netRemote.sys.power",
-    "netRemote.sys.audio.volume",
-    "netRemote.sys.audio.mute",
-    "netRemote.play.status",
-    "netRemote.play.info.name",
-    "netRemote.play.info.text",
-    "netRemote.play.info.artist",
-    "netRemote.play.info.album",
-    "netRemote.play.info.graphicUri",
-];
-
-/// État partagé du serveur FSAPI : sessions, file de notifications et
-/// mute (le mute PipeWire n'est pas persisté dans la configuration).
+/// État partagé du serveur FSAPI : sessions et mute (le mute PipeWire
+/// n'est pas persisté dans la configuration).
 #[derive(Default)]
 pub struct FsapiShared {
     sessions: Mutex<HashMap<String, Instant>>,
-    notify_queue: Mutex<VecDeque<String>>,
     muted: Mutex<bool>,
 }
 
@@ -153,22 +127,6 @@ impl FsapiShared {
         }
     }
 
-    /// Enfile les nœuds à notifier (dédupliqués) : livrés au prochain
-    /// GET_NOTIFIES.
-    fn push_notifications(&self) {
-        let mut queue = self.notify_queue.lock().unwrap();
-        for node in NOTIFY_NODES {
-            if !queue.contains(&node.to_string()) {
-                queue.push_back((*node).to_string());
-            }
-        }
-    }
-
-    /// Défile un nœud à notifier, s'il y en a.
-    fn pop_notification(&self) -> Option<String> {
-        self.notify_queue.lock().unwrap().pop_front()
-    }
-
     fn muted(&self) -> bool {
         *self.muted.lock().unwrap()
     }
@@ -186,23 +144,6 @@ pub struct FsapiState {
     pub app: AppState,
     pub shared: Arc<FsapiShared>,
     pub port: u16,
-}
-
-/// Pompe événements → notifications : tout changement d'état de piondes
-/// (volume, source, lecture...) est poussé aux clients UNDOK en attente.
-pub fn spawn_event_pump(state: &FsapiState) {
-    let mut events = state.app.events.subscribe();
-    let shared = Arc::clone(&state.shared);
-    tokio::spawn(async move {
-        loop {
-            match events.recv().await {
-                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    shared.push_notifications();
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-            }
-        }
-    });
 }
 
 pub fn router(state: FsapiState) -> Router {
@@ -400,12 +341,13 @@ async fn get_multiple(
     xml_response(body)
 }
 
-/// Polling d'événements : répond immédiatement — une notification en
-/// attente s'il y en a une, sinon FS_OK vide, et l'app re-poll.
-/// Comportement du stub validé par le spike : tenir la connexion
-/// ouverte (long-poll → FS_TIMEOUT) faisait abandonner UNDOK ~4 s
-/// après la fin de son initialisation (relance complète de
-/// l'identification en boucle, constaté deux fois).
+/// Polling d'événements : répond toujours immédiatement FS_OK vide,
+/// comme le stub validé par le spike — l'app re-poll de son propre
+/// rythme et rafraîchit l'état via GET_MULTIPLE. Deux écarts au
+/// comportement validé cassaient UNDOK : le long-poll 25 s
+/// (FS_TIMEOUT, abandon ~4 s après l'initialisation) et la livraison
+/// de notifications `<notify>` depuis la file (l'app se fermait
+/// brutalement en phase de polling, format jamais exercé par le spike).
 async fn get_notifies(
     State(state): State<FsapiState>,
     Query(params): Params,
@@ -418,11 +360,6 @@ async fn get_notifies(
     };
     if !state.shared.session_valid(sid) {
         return session_missing();
-    }
-    while let Some(node) = state.shared.pop_notification() {
-        if let Some(value) = node_value(&state, &node).await {
-            return xml_response(notify(&node, &value));
-        }
     }
     xml_response(ok_empty())
 }
@@ -965,10 +902,11 @@ mod tests {
     fn reponses_au_format_valide() {
         let body = ok_value(&NodeValue::U8(1));
         assert!(body.starts_with("<fsapiResponse><status>FS_OK</status><value>"));
-        let notify_body = notify("netRemote.sys.audio.volume", &NodeValue::U8(50));
-        assert!(notify_body.contains(
-            r#"<notify node="netRemote.sys.audio.volume"><value><u8>50</u8></value></notify>"#
-        ));
+        let empty = ok_empty();
+        assert_eq!(
+            empty,
+            "<fsapiResponse><status>FS_OK</status></fsapiResponse>"
+        );
     }
 
     #[test]
@@ -1007,20 +945,10 @@ mod tests {
     }
 
     #[test]
-    fn sessions_et_notifications() {
+    fn sessions() {
         let shared = FsapiShared::default();
         let sid = shared.create_session();
         assert!(shared.session_valid(&sid));
         assert!(!shared.session_valid("inconnu"));
-        assert!(shared.pop_notification().is_none());
-        shared.push_notifications();
-        let first = shared.pop_notification().unwrap();
-        assert!(NOTIFY_NODES.contains(&first.as_str()));
-        // Déduplication : la file se vide en NOTIFY_NODES exactement.
-        let mut count = 1;
-        while shared.pop_notification().is_some() {
-            count += 1;
-        }
-        assert_eq!(count, NOTIFY_NODES.len());
     }
 }
