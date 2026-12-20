@@ -625,6 +625,22 @@ async fn node_value(state: &FsapiState, node: &str) -> Option<NodeValue> {
                 state.shared.nav.lock().unwrap().active,
             )));
         }
+        // 0 = menu en préparation, 1 = menu prêt (cf. FSAPI.md) : c'est
+        // ce statut qui débloque le Parcourir d'UNDOK, nos listes sont
+        // calculées à la volée donc toujours prêtes dès l'activation.
+        "netRemote.nav.status" => {
+            return Some(NodeValue::U8(u8::from(
+                state.shared.nav.lock().unwrap().active,
+            )));
+        }
+        // Profondeur courante du menu : 0 à la racine, 1 dans un dossier.
+        "netRemote.nav.depth" => {
+            return Some(NodeValue::U8(u8::from(
+                state.shared.nav.lock().unwrap().folder.is_some(),
+            )));
+        }
+        // Capacités de navigation : échantillon de la doc (u32 3).
+        "netRemote.nav.caps" => return Some(NodeValue::U32(3)),
         "netRemote.nav.numItems" => {
             let folder = state.shared.nav.lock().unwrap().folder;
             let count = match folder {
@@ -883,6 +899,7 @@ async fn set_node(state: &FsapiState, node: &str, value: Option<&str>) -> SetRes
                 nav.folder = None;
             }
             state.shared.push_node("netRemote.nav.state");
+            state.shared.push_node("netRemote.nav.status");
             tracing::info!(active, "FSAPI : navigation UNDOK");
         }
         "netRemote.nav.action.navigate" => {
@@ -911,6 +928,8 @@ async fn set_node(state: &FsapiState, node: &str, value: Option<&str>) -> SetRes
             };
             if moved {
                 state.shared.push_node("netRemote.nav.state");
+                state.shared.push_node("netRemote.nav.status");
+                state.shared.push_node("netRemote.nav.depth");
                 tracing::info!(?index, "FSAPI : navigation");
             }
         }
@@ -1302,13 +1321,25 @@ mod tests {
             node_value(&state, "netRemote.nav.state").await,
             Some(NodeValue::U8(1))
         );
-        // L'activation pousse la notification qui dit à l'app que le
-        // menu est prêt (sans elle : activation/désactivation en boucle).
+        // L'activation pousse les notifications qui disent à l'app que
+        // le menu est prêt (sans elles : activation/désactivation en boucle).
         assert_eq!(
             state.shared.pop_notification().as_deref(),
             Some("netRemote.nav.state")
         );
+        assert_eq!(
+            state.shared.pop_notification().as_deref(),
+            Some("netRemote.nav.status")
+        );
         assert!(state.shared.pop_notification().is_none());
+        assert_eq!(
+            node_value(&state, "netRemote.nav.status").await,
+            Some(NodeValue::U8(1))
+        );
+        assert_eq!(
+            node_value(&state, "netRemote.nav.depth").await,
+            Some(NodeValue::U8(0))
+        );
         // Racine : les deux dossiers.
         assert_eq!(
             node_value(&state, "netRemote.nav.numItems").await,
