@@ -324,7 +324,8 @@ const LEGACY_ST: &str = "urn:schemas-frontier-silicon-com:invalid:fsapi:1";
 /// M-SEARCH pour les URN UNDOK et émet des NOTIFY alive périodiques.
 async fn ssdp_responder(state: Shared) {
     // Le multicast nécessite l'API std : socket avec SO_REUSEADDR puis
-    // jointure du groupe, avant la conversion vers tokio.
+    // jointure du groupe, avant la conversion vers tokio (non-bloquante,
+    // sinon le runtime refuse l'enregistrement).
     let std_socket = match std::net::UdpSocket::bind("0.0.0.0:1900") {
         Ok(s) => s,
         Err(err) => {
@@ -335,6 +336,10 @@ async fn ssdp_responder(state: Shared) {
     let mcast = Ipv4Addr::new(239, 255, 255, 250);
     if let Err(err) = std_socket.join_multicast_v4(&mcast, &Ipv4Addr::UNSPECIFIED) {
         eprintln!("SSDP join multicast impossible : {err}");
+        return;
+    }
+    if let Err(err) = std_socket.set_nonblocking(true) {
+        eprintln!("SSDP set_nonblocking impossible : {err}");
         return;
     }
     let socket = tokio::net::UdpSocket::from_std(std_socket).expect("from_std");
