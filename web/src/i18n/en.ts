@@ -48,6 +48,8 @@ export default {
     menu: '← Menu',
     settings: 'Settings',
     volume: 'Vol.',
+    volumeDown: 'Volume down',
+    volumeUp: 'Volume up',
     language: 'Language',
   },
   home: {

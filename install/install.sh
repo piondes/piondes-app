@@ -148,6 +148,23 @@ if sudo -u "${INSTALL_USER}" XDG_RUNTIME_DIR="/run/user/${WP_UID}" \
 fi
 echo "WirePlumber : monitor BlueZ actif sans session seat (headless)"
 
+# 3quater. Port 80 pour le service utilisateur (compatibilité UNDOK) :
+#    l'app Android UNDOK ne permet de configurer que l'IP, pas le port —
+#    le serveur FSAPI doit écouter sur 80. piondes tourne en service
+#    utilisateur (même session que PipeWire, sans root) : on abaisse le
+#    premier port privilégié à 79 pour que piondes (et le stub du spike)
+#    puissent binder le port 80 sans privilège. Sur un Pi appliance
+#    mono-utilisateur, l'impact est négligeable ; alternative plus fine
+#    mais fragile : setcap cap_net_bind_service sur le binaire (perdu à
+#    chaque mise à jour par cp).
+UNPRIV_PORT_CONF=/etc/sysctl.d/99-piondes-fsapi.conf
+if [ "$(cat "${UNPRIV_PORT_CONF}" 2>/dev/null)" != "net.ipv4.ip_unprivileged_port_start = 79" ]; then
+  echo 'net.ipv4.ip_unprivileged_port_start = 79' \
+    | sudo tee "${UNPRIV_PORT_CONF}" >/dev/null
+  sudo sysctl --system >/dev/null
+  echo "sysctl : ports >= 80 liables sans privilège (${UNPRIV_PORT_CONF})"
+fi
+
 # 4. Configuration persistée de l'application.
 CONFIG_DIR="/home/${INSTALL_USER}/.config/piondes"
 mkdir -p "${CONFIG_DIR}"

@@ -2,6 +2,7 @@ mod api;
 mod audio;
 mod boot_config;
 mod config;
+mod fsapi;
 mod sources;
 mod stale;
 
@@ -167,6 +168,53 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(%addr, "serveur HTTP en écoute");
+
+    // Serveur FSAPI (app UNDOK) : port dédié (80 par défaut — l'app ne
+    // permet de configurer que l'IP) et découverte SSDP. Le reste du
+    // serveur ne doit pas tomber si le port est indisponible (ex. le
+    // sysctl d'install.sh pas encore appliqué) : l'UI web reste active.
+    {
+        let (fsapi_enabled, fsapi_port) = {
+            let config = state.config.read().await;
+            (config.fsapi_enabled, config.fsapi_port)
+        };
+        if fsapi_enabled {
+            let fsapi_state = fsapi::FsapiState {
+                app: state.clone(),
+                shared: Arc::new(fsapi::FsapiShared::default()),
+                port: fsapi_port,
+            };
+            fsapi::spawn_event_pump(&fsapi_state);
+            match tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], fsapi_port))).await
+            {
+                Ok(fsapi_listener) => {
+                    let name = fsapi::hostname();
+                    let lan_ip = fsapi::ssdp::detect_lan_ip();
+                    tokio::spawn(fsapi::ssdp::spawn(name, lan_ip, fsapi_port));
+                    let fsapi_router = fsapi::router(fsapi_state);
+                    tracing::info!(port = fsapi_port, "serveur FSAPI (UNDOK) en écoute");
+                    tokio::spawn(async move {
+                        if let Err(err) =
+                            axum::serve(fsapi_listener, fsapi_router.into_make_service())
+                                .with_graceful_shutdown(shutdown_signal())
+                                .await
+                        {
+                            tracing::warn!(error = %err, "serveur FSAPI arrêté sur erreur");
+                        }
+                    });
+                }
+                Err(err) => {
+                    tracing::error!(
+                        error = %err,
+                        port = fsapi_port,
+                        "FSAPI : port indisponible — l'app UNDOK ne verra pas piondes \
+                         (port privilégié ? relancez install/install.sh, sysctl \
+                         ip_unprivileged_port_start)"
+                    );
+                }
+            }
+        }
+    }
 
     // Arrêt brutal précédent (SIGKILL) : les enfants survivent et bloqueraient
     // le démarrage (data dir Soloist, dongle RTL-SDR, flux audio). On les tue

@@ -112,6 +112,43 @@ Exemples d'overlays courants : `hifiberry-dac`, `hifiberry-dacplus`,
 `hifiberry-dacplusadc`, `hifiberry-digi`, `iqaudio-dacplus`,
 `allo-boss-dac`, `adafruit-max98357a`.
 
+## 2ter. Provisionnement Ansible
+
+Les étapes des sections 2 à 4 sont automatisées par deux playbooks
+(-collection `ansible.builtin` uniquement) :
+
+- `install/ansible/piondes-aarch64.yml` — Trixie 64 bits (RPi 4/5) ;
+- `install/ansible/piondes-armhf.yml` — Trixie 32 bits (RPi 1/2) :
+  mêmes tâches, paquets Snapcast `.deb` **armhf** et tarball Soloist
+  **arm32**.
+
+```sh
+# 64 bits, avec un binaire cross-compilé sur le PC (cf. §3.A) :
+ansible-playbook -i <ip-du-pi>, install/ansible/piondes-aarch64.yml \
+  -u <user-ssh> -K -e piondes_binary=server/target/aarch64-unknown-linux-gnu/release/piondes
+
+# 32 bits, compilation sur le Pi (rustup et Node.js installés par le playbook) :
+ansible-playbook -i <ip-du-pi>, install/ansible/piondes-armhf.yml -u <user-ssh> -K
+```
+
+**Login et mot de passe sudo** : le login est l'utilisateur SSH
+(`-u <user-ssh>`, il devient aussi l'utilisateur du service piondes),
+le mot de passe sudo est demandé par `-K` au lancement. Sur Raspberry
+Pi OS, l'utilisateur créé par Raspberry Pi Imager est sudo NOPASSWD
+par défaut (`010_pi-nopasswd`) : `-K` est alors inutile. Pour éviter
+la saisie, tout peut vivre dans un inventaire — voir
+`install/ansible/inventory.example.ini` (`ansible_user`,
+`ansible_become_pass`, éventuellement chiffré avec `ansible-vault`).
+Sans clé SSH, ajoutez `-k` (mot de passe SSH) ou `ansible_ssh_pass`.
+
+Variables : `piondes_user` (utilisateur du service, défaut : user SSH),
+`piondes_binary` (binaire serveur déjà compilé, présent sur la machine
+Ansible), `piondes_reboot` (redémarrage final, défaut `false`). Pour la
+cross-compilation 32 bits : cible Rust `armv7-unknown-linux-gnueabihf`,
+linker `gcc-arm-linux-gnueabihf` — passez toujours le binaire via
+`piondes_binary` (`--binary`), install.sh ne cherchant pas ce triplet
+par défaut.
+
 ## 3. Installation de PiOndes avec crosscompile
 
 ### A. Cross-compilation depuis un PC (optionnel, plus rapide)
@@ -291,3 +328,4 @@ systemctl --user restart piondes
 | Bluetooth : « Not Powered » (503) | L'adaptateur est éteint : piondes le rallume automatiquement au démarrage et à chaque réglage ; vérifiez `bluetoothctl show` (Powered: yes) et `rfkill list` (pas de blocage) ; relancez `install/install.sh` (AutoEnable=true dans `/etc/bluetooth/main.conf`) |
 | Bluetooth : le téléphone se déconnecte juste après l'appairage | WirePlumber n'a pas enregistré les endpoints A2DP : sur un Pi headless, son monitor BlueZ ne démarre que si une session seat est « active » (console/graphique), jamais en SSH. Vérifiez `bluetoothctl show` : la `Class` doit contenir le bit Rendering (`0x00400428` ou `0x006c0428`, pas `0x00000428`). Correctif posé par `install/install.sh` : `~/.config/wireplumber/wireplumber.conf.d/50-bluez.conf` (désactive `monitor.bluez.seat-monitoring`), puis `systemctl --user restart wireplumber` |
 | Soloist « another session is running » | Un soloist orphelin survit à un arrêt brutal ; il est tué au redémarrage de piondes, sinon `pkill -x soloist` |
+| Port 80 déjà pris / UNDOK ne voit pas le serveur | piondes écoute le FSAPI sur le port 80 (exigé par UNDOK) grâce au sysctl `net.ipv4.ip_unprivileged_port_start = 79` posé par `install/install.sh` (`/etc/sysctl.d/99-piondes-fsapi.conf`) ; vérifiez `sysctl net.ipv4.ip_unprivileged_port_start` et que rien n'occupe le 80 (`ss -ltn`) |

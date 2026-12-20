@@ -1,0 +1,17 @@
+[package]
+name = "undok-stub"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Spike de faisabilité UNDOK (branche spike/undok-fsapi) :
+# serveur FSAPI factice qui journalise toutes les requêtes que l'app
+# Android UNDOK envoie, et répond des XML plausibles pour la faire
+# avancer le plus loin possible. Cf. spike/undok-stub/README.md.
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+
+[profile.release]
+strip = true

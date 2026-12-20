@@ -79,6 +79,18 @@ pub struct Config {
     /// Dernier scan des canaux DAB+ (persisté : survit aux redémarrages).
     #[serde(default)]
     pub dab_last_scan: Option<DabScanResult>,
+    /// Serveur FSAPI actif (app UNDOK / Frontier Silicon, port dédié).
+    pub fsapi_enabled: bool,
+    /// Port du serveur FSAPI : UNDOK ne permet de configurer que l'IP,
+    /// pas le port — les radios Frontier servent le FSAPI sur 80.
+    /// (Service utilisateur : installer le sysctl d'install.sh pour
+    /// binder le port 80 sans privilège.)
+    pub fsapi_port: u16,
+    /// PIN FSAPI (secret : masqué par l'API HTTP de piondes).
+    pub fsapi_pin: String,
+    /// UUID du MediaRenderer UPnP annoncé à UNDOK (identification du
+    /// device, cf. netRemote.sys.info.dmruuid) : stable par installation.
+    pub fsapi_dmruuid: String,
 }
 
 impl Default for Config {
@@ -114,6 +126,10 @@ impl Default for Config {
             radio_stations: Vec::new(),
             dab_favorites: Vec::new(),
             dab_last_scan: None,
+            fsapi_enabled: true,
+            fsapi_port: 80,
+            fsapi_pin: String::from("1234"),
+            fsapi_dmruuid: String::from("0d3b1e64-9b5a-4b7c-8f2a-1e5d4c9b0a7f"),
         }
     }
 }
@@ -201,6 +217,12 @@ impl Config {
         }
         if self.welle_http_port == 0 {
             return Err(String::from("welle_http_port doit être différent de zéro"));
+        }
+        if self.fsapi_port == 0 {
+            return Err(String::from("fsapi_port doit être différent de zéro"));
+        }
+        if self.fsapi_pin.trim().is_empty() {
+            return Err(String::from("fsapi_pin ne peut pas être vide"));
         }
         if self.snapserver_port == 0 {
             return Err(String::from("snapserver_port doit être différent de zéro"));

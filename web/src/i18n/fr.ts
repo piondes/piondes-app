@@ -46,6 +46,8 @@ export default {
     menu: '← Menu',
     settings: 'Réglages',
     volume: 'Vol.',
+    volumeDown: 'Diminuer le volume',
+    volumeUp: 'Augmenter le volume',
     language: 'Langue',
   },
   home: {

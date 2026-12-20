@@ -1,0 +1,291 @@
+---
+# PiOndes — provisionnement Ansible, Raspberry Pi OS Trixie (Debian 13) 32 bits.
+#
+# Identique au playbook 64 bits (piondes-aarch64.yml) : seules les variables
+# d'architecture changent — Snapcast en .deb armhf et Soloist en tarball
+# arm32 (cf. les commentaires « for 32bit » de INSTALL.md §2). Convient aux
+# Raspberry Pi 1 et 2 (armhf).
+#
+# Usage :
+#   ansible-playbook -i <ip-du-pi>, install/ansible/piondes-armhf.yml \
+#       -u <user-ssh> -K
+#
+# Variables utiles (surcharge par -e) :
+#   piondes_user    utilisateur du service piondes (défaut : user SSH)
+#   piondes_binary  binaire serveur cross-compilé sur le PC (défaut : vide =
+#                   compilation sur le Pi, rustup + npm requis)
+#
+# Cross-compilation depuis un PC x86_64 (optionnelle, cf. INSTALL.md §3.A) :
+#   rustup target add armv7-unknown-linux-gnueabihf
+#   sudo apt install -y gcc-arm-linux-gnueabihf
+#   cd web && npm install && npm run build && cd ..
+#   cd server && cargo build --release --target armv7-unknown-linux-gnueabihf
+#   ... puis -e piondes_binary=server/target/armv7-unknown-linux-gnueabihf/release/piondes
+# Attention : install.sh ne cherche le binaire que dans
+# server/target/aarch64-unknown-linux-gnu/release/ puis server/target/release/
+# — pour l'armhf, passez toujours le binaire via piondes_binary (l'option
+# --binary de install.sh est utilisée par ce playbook).
+#
+# Seule collection requise : ansible.builtin.
+
+- name: PiOndes — Raspberry Pi OS Trixie 32 bits (armhf)
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars:
+    # Utilisateur du service piondes (session PipeWire, config, service
+    # utilisateur). Défaut : l'utilisateur de la connexion SSH.
+    piondes_user: "{{ ansible_user }}"
+
+    # Binaire serveur cross-compilé, présent sur la machine Ansible.
+    # Vide : tout est compilé sur le Pi (rustup + Node.js installés ici).
+    piondes_binary: ""
+
+    # Redémarrer le Pi à la fin (overlays DAC, mise à jour du noyau...).
+    piondes_reboot: false
+
+    # --- Spécifique 32 bits (armhf) — cf. INSTALL.md §2 ----------------------
+    # Snapcast : paquets .deb armhf de la release GitHub (avec PipeWire).
+    snapcast_base: https://github.com/snapcast/snapcast/releases/download/v0.35.0
+    snapserver_deb: "{{ snapcast_base }}/snapserver_0.35.0-1_armhf_trixie_with-pipewire.deb"
+    snapclient_deb: "{{ snapcast_base }}/snapclient_0.35.0-1_armhf_trixie_with-pipewire.deb"
+    # Soloist (Spotify Connect), tarball officiel 32 bits (RPi 1 et 2) :
+    #   64 bits : soloist_release_arm64.tar.gz
+    soloist_tarball: https://soloist-builds.spotifycdn.com/soloist_release_arm32.tar.gz
+    # -------------------------------------------------------------------------
+
+    piondes_repo: https://github.com/piondes/piondes-app.git
+    piondes_dest: /home/{{ piondes_user }}/piondes-app
+    welle_dir: /usr/local/src/welle.io
+    welle_version: v2.7
+
+  tasks:
+    - name: Mise à jour du système (apt update && full-upgrade)
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+        upgrade: full
+
+    - name: Paquets — pile audio, Bluetooth, outils de compilation
+      ansible.builtin.apt:
+        state: present
+        name:
+          # Pile audio (INSTALL.md §2)
+          - pipewire
+          - pipewire-alsa
+          - pipewire-pulse
+          - wireplumber
+          - libspa-0.2-bluetooth
+          - rfkill
+          - mpv
+          # welle.io : dépendances de compilation
+          - git
+          - curl
+          - build-essential
+          - cmake
+          - libasound2-dev
+          - libfaad-dev
+          - libmpg123-dev
+          - libfftw3-dev
+          - librtlsdr-dev
+          - libusb-1.0-0-dev
+          - mesa-common-dev
+          - libglu1-mesa-dev
+          - libpulse-dev
+          - libsoapysdr-dev
+          - libairspy-dev
+          - libmp3lame-dev
+          - xxd
+          - plocate
+
+    # --- Snapcast : paquets .deb de la release GitHub (avec PipeWire) -------
+    - name: Snapcast — télécharger snapserver
+      ansible.builtin.get_url:
+        url: "{{ snapserver_deb }}"
+        dest: /tmp/snapserver_pipewire.deb
+        mode: "0644"
+
+    - name: Snapcast — télécharger snapclient
+      ansible.builtin.get_url:
+        url: "{{ snapclient_deb }}"
+        dest: /tmp/snapclient_pipewire.deb
+        mode: "0644"
+
+    - name: Snapcast — installer les paquets .deb
+      ansible.builtin.apt:
+        deb: "{{ item }}"
+        state: present
+      loop:
+        - /tmp/snapserver_pipewire.deb
+        - /tmp/snapclient_pipewire.deb
+
+    - name: Snapcast — désactiver les services système (piondes les pilote)
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        enabled: false
+        state: stopped
+      loop:
+        - snapserver
+        - snapclient
+
+    # --- Soloist (Spotify Connect) -------------------------------------------
+    - name: Soloist — télécharger le tarball
+      ansible.builtin.get_url:
+        url: "{{ soloist_tarball }}"
+        dest: /tmp/soloist_release.tar.gz
+        mode: "0644"
+
+    - name: Soloist — extraire le binaire
+      ansible.builtin.unarchive:
+        src: /tmp/soloist_release.tar.gz
+        dest: /tmp/piondes-soloist
+        remote_src: true
+        creates: /tmp/piondes-soloist/soloist
+
+    - name: Soloist — installer dans /usr/local/bin
+      ansible.builtin.copy:
+        src: /tmp/piondes-soloist/soloist
+        dest: /usr/local/bin/soloist
+        mode: "0755"
+        remote_src: true
+
+    # --- welle-cli (radio DAB+) : pas de paquet officiel, on compile ---------
+    - name: welle.io — cloner les sources
+      ansible.builtin.git:
+        repo: https://github.com/AlbrechtL/welle.io.git
+        dest: "{{ welle_dir }}"
+        version: "{{ welle_version }}"
+
+    - name: welle.io — configurer CMake (welle-cli uniquement)
+      ansible.builtin.command: cmake -B build -DBUILD_WELLE_IO=OFF
+      args:
+        chdir: "{{ welle_dir }}"
+        creates: "{{ welle_dir }}/build/CMakeCache.txt"
+
+    - name: welle.io — compiler welle-cli
+      ansible.builtin.command: cmake --build build -j{{ ansible_processor_vcpus | default(2) }}
+      args:
+        chdir: "{{ welle_dir }}"
+        creates: "{{ welle_dir }}/build/welle-cli"
+
+    - name: welle.io — installer welle-cli dans /usr/local/bin
+      ansible.builtin.copy:
+        src: "{{ welle_dir }}/build/welle-cli"
+        dest: /usr/local/bin/welle-cli
+        mode: "0755"
+        remote_src: true
+
+    # --- PiOndes : dépôt, binaire, install.sh --------------------------------
+    - name: PiOndes — cloner le dépôt
+      ansible.builtin.git:
+        repo: "{{ piondes_repo }}"
+        dest: "{{ piondes_dest }}"
+
+    - name: PiOndes — uid de l'utilisateur du service
+      ansible.builtin.command: id -u "{{ piondes_user }}"
+      register: piondes_uid_raw
+      changed_when: false
+
+    - name: PiOndes — mémoriser l'uid
+      ansible.builtin.set_fact:
+        piondes_uid: "{{ piondes_uid_raw.stdout }}"
+
+    - name: PiOndes — binaire cross-compilé fourni (pas de compilation locale)
+      when: piondes_binary | length > 0
+      block:
+        - name: PiOndes — copier le binaire cross-compilé
+          ansible.builtin.copy:
+            src: "{{ piondes_binary }}"
+            dest: /tmp/piondes
+            mode: "0755"
+
+        - name: PiOndes — install.sh avec le binaire fourni
+          ansible.builtin.command: bash install/install.sh --no-build --binary /tmp/piondes
+          args:
+            chdir: "{{ piondes_dest }}"
+          environment:
+            # install.sh détermine l'utilisateur du service via SUDO_USER.
+            SUDO_USER: "{{ piondes_user }}"
+
+    - name: PiOndes — compilation sur le Pi (aucun binaire fourni)
+      when: piondes_binary | length == 0
+      block:
+        # Node.js ne sert qu'à compiler le front sur le Pi ; avec un
+        # binaire cross-compilé, le front est déjà embarqué (rust-embed).
+        - name: Compilation locale — installer Node.js et npm
+          ansible.builtin.apt:
+            state: present
+            name:
+              - nodejs
+              - npm
+
+        - name: Rust — installer rustup pour l'utilisateur
+          ansible.builtin.shell: |
+            set -o pipefail
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          args:
+            creates: ~/.cargo/bin/cargo
+          become_user: "{{ piondes_user }}"
+
+        - name: Front — installer les dépendances npm
+          ansible.builtin.command: npm install
+          args:
+            chdir: "{{ piondes_dest }}/web"
+            creates: "{{ piondes_dest }}/web/node_modules"
+          become_user: "{{ piondes_user }}"
+
+        - name: Front — construire (embarqué dans le binaire par rust-embed)
+          ansible.builtin.command: npm run build
+          args:
+            chdir: "{{ piondes_dest }}/web"
+            creates: "{{ piondes_dest }}/web/dist/index.html"
+          become_user: "{{ piondes_user }}"
+
+        - name: Backend — compiler le serveur Rust
+          ansible.builtin.command: ~/.cargo/bin/cargo build --release
+          args:
+            chdir: "{{ piondes_dest }}/server"
+            creates: "{{ piondes_dest }}/server/target/release/piondes"
+          become_user: "{{ piondes_user }}"
+
+        - name: PiOndes — install.sh avec le binaire fraîchement compilé
+          ansible.builtin.command: bash install/install.sh --no-build
+          args:
+            chdir: "{{ piondes_dest }}"
+          environment:
+            SUDO_USER: "{{ piondes_user }}"
+
+    - name: PiOndes — rendre le dépôt à l'utilisateur
+      ansible.builtin.file:
+        path: "{{ piondes_dest }}"
+        owner: "{{ piondes_user }}"
+        group: "{{ piondes_user }}"
+        recurse: true
+
+    - name: PiOndes — activer et démarrer le service utilisateur
+      ansible.builtin.systemd:
+        name: piondes
+        scope: user
+        enabled: true
+        state: started
+        daemon_reload: true
+      become_user: "{{ piondes_user }}"
+      environment:
+        XDG_RUNTIME_DIR: /run/user/{{ piondes_uid }}
+
+    - name: PiOndes — attendre l'interface web sur le port 8080
+      ansible.builtin.wait_for:
+        port: 8080
+        timeout: 60
+
+    - name: PiOndes — vérifier la page d'accueil
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8080/
+        status_code: 200
+      become: false
+      changed_when: false
+
+    - name: Redémarrer le Pi (optionnel, overlays DAC / noyau)
+      when: piondes_reboot | bool
+      ansible.builtin.reboot:
