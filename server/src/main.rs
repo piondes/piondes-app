@@ -188,7 +188,7 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             match tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], fsapi_port))).await
             {
                 Ok(fsapi_listener) => {
-                    let name = state.config.read().await.bluetooth_name.clone();
+                    let name = fsapi::hostname();
                     let lan_ip = fsapi::ssdp::detect_lan_ip();
                     tokio::spawn(fsapi::ssdp::spawn(name, lan_ip, fsapi_port));
                     let fsapi_router = fsapi::router(fsapi_state);

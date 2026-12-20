@@ -250,6 +250,20 @@ async fn device(State(state): State<FsapiState>) -> axum::response::Response {
 
 type Params = Query<HashMap<String, String>>;
 
+/// Nom de la SmartRadio : le nom d'hôte de la machine (l'identité du
+/// Pi sur le réseau, ce que l'utilisateur connaît). Repli « piondes ».
+pub fn hostname() -> String {
+    for path in ["/proc/sys/kernel/hostname", "/etc/hostname"] {
+        if let Ok(name) = std::fs::read_to_string(path) {
+            let name = name.trim();
+            if !name.is_empty() {
+                return name.to_string();
+            }
+        }
+    }
+    String::from("piondes")
+}
+
 /// Vérifie le PIN : 403 en cas d'échec (FSAPI.md — HTTP 403 = mauvais
 /// PIN, l'app affiche une erreur d'appairage).
 async fn auth_ok(state: &FsapiState, pin: Option<&String>) -> bool {
@@ -481,7 +495,7 @@ async fn node_value(state: &FsapiState, node: &str) -> Option<NodeValue> {
     let config = state.app.config.read().await;
     match node {
         "netRemote.sys.info.friendlyName" | "netRemote.sys.info.modelName" => {
-            return Some(NodeValue::C8(config.bluetooth_name.clone()));
+            return Some(NodeValue::C8(hostname()));
         }
         "netRemote.sys.info.netRemoteVendorId" => return Some(NodeValue::U32(1)),
         "netRemote.sys.info.dmruuid" => return Some(NodeValue::C8(config.fsapi_dmruuid.clone())),
@@ -972,6 +986,12 @@ mod tests {
             xml,
             r#"<item key="0"><field name="id"><c8_array>IR</c8_array></field><field name="selectable"><u8>1</u8></field></item>"#
         );
+    }
+
+    #[test]
+    fn hostname_non_vide() {
+        let name = hostname();
+        assert!(!name.is_empty());
     }
 
     #[test]
