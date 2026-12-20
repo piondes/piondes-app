@@ -22,3 +22,7 @@ piondes.github.io/
 /*.tar.gz
 /*.tar
 /*.zip
+
+# Spike
+spike/undok-stub/target/
+spike/undok-stub/undok-stub.log
