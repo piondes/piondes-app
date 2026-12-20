@@ -4,7 +4,7 @@
 //! Protocole validé par le spike `spike/undok-stub` (branche
 //! `spike/undok-fsapi`, cf. son README) : HTTP GET sur le port 80,
 //! réponses XML au root `<fsapiResponse>`, items de liste à champs
-//! nommés terminés par `<listend/>`, long-polling GET_NOTIFIES.
+//! nommés terminés par `<listend/>`, GET_NOTIFIES à réponse immédiate.
 //! Découverte SSDP (urn:...undok:fsapi:1) dans `ssdp`.
 
 pub mod ssdp;
@@ -19,7 +19,6 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
-use tokio::sync::Notify;
 
 use crate::api::AppState;
 use crate::sources::SourceKind;
@@ -78,7 +77,7 @@ fn node_missing(node: &str) -> String {
     format!("<fsapiResponse><status>FS_NODE_DOES_NOT_EXIST</status></fsapiResponse><!-- {node} -->")
 }
 
-/// Notification de long-polling : le nœud a changé, avec sa valeur
+/// Notification de polling : le nœud a changé, avec sa valeur
 /// (format confirmé par tiwilliam/fsapi : `<notify node=...>` + valeur).
 fn notify(node: &str, value: &NodeValue) -> String {
     format!(
@@ -87,13 +86,7 @@ fn notify(node: &str, value: &NodeValue) -> String {
     )
 }
 
-/// Timeout du long-polling quand rien n'a changé (cf. FSAPI.md :
-/// « It gives you a FS_TIMEOUT error if nothing has changed »).
-fn timeout_response() -> String {
-    "<fsapiResponse><status>FS_TIMEOUT</status></fsapiResponse>".to_string()
-}
-
-/// Session valide pour le long-polling : FSAPI.md indique 404 pour un
+/// Session valide pour le polling : FSAPI.md indique 404 pour un
 /// sid invalide.
 fn session_missing() -> axum::response::Response {
     (
@@ -102,11 +95,6 @@ fn session_missing() -> axum::response::Response {
     )
         .into_response()
 }
-
-/// Durée pendant laquelle GET_NOTIFIES tient la connexion ouverte avant
-/// de répondre FS_TIMEOUT : l'app re-poll aussitôt, comme avec une vraie
-/// radio (le spike répondait immédiatement : 1300+ requêtes).
-const NOTIFY_TIMEOUT: Duration = Duration::from_secs(25);
 
 /// Expiration des sessions inactives (les vraies radios expirent aussi ;
 /// UNDOK recrée la sienne en cas de besoin).
@@ -134,7 +122,6 @@ const NOTIFY_NODES: &[&str] = &[
 pub struct FsapiShared {
     sessions: Mutex<HashMap<String, Instant>>,
     notify_queue: Mutex<VecDeque<String>>,
-    notify_waiters: Notify,
     muted: Mutex<bool>,
 }
 
@@ -142,7 +129,7 @@ impl FsapiShared {
     fn create_session(&self) -> String {
         // Identifiant de session unique pour ce processus : horloge +
         // compteur — la robustesse cryptographique n'est pas en jeu
-        // (le PIN protège l'accès, la session ne sert qu'au long-poll).
+        // (le PIN protège l'accès, la session ne sert qu'au polling).
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -166,8 +153,8 @@ impl FsapiShared {
         }
     }
 
-    /// Enfile les nœuds à notifier (dédupliqués) et réveille les
-    /// long-pollings en attente.
+    /// Enfile les nœuds à notifier (dédupliqués) : livrés au prochain
+    /// GET_NOTIFIES.
     fn push_notifications(&self) {
         let mut queue = self.notify_queue.lock().unwrap();
         for node in NOTIFY_NODES {
@@ -175,8 +162,6 @@ impl FsapiShared {
                 queue.push_back((*node).to_string());
             }
         }
-        drop(queue);
-        self.notify_waiters.notify_waiters();
     }
 
     /// Défile un nœud à notifier, s'il y en a.
@@ -243,8 +228,17 @@ async fn log_requests(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    if req.uri().path() != "/fsapi/GET_NOTIFIES" {
-        // Le long-polling est omis : il polluerait le journal en boucle.
+    // GET_NOTIFIES est journalisé en debug seulement : l'app le poll en
+    // boucle, il polluerait le journal en info.
+    let is_notifies = req.uri().path() == "/fsapi/GET_NOTIFIES";
+    if is_notifies {
+        tracing::debug!(
+            method = %req.method(),
+            query = req.uri().query().unwrap_or(""),
+            "FSAPI : {}",
+            req.uri().path()
+        );
+    } else {
         tracing::info!(
             method = %req.method(),
             query = req.uri().query().unwrap_or(""),
@@ -406,8 +400,12 @@ async fn get_multiple(
     xml_response(body)
 }
 
-/// Long-polling : tient la connexion ouverte jusqu'à un changement
-/// d'état (notification du nœud modifié) ou NOTIFY_TIMEOUT (FS_TIMEOUT).
+/// Polling d'événements : répond immédiatement — une notification en
+/// attente s'il y en a une, sinon FS_OK vide, et l'app re-poll.
+/// Comportement du stub validé par le spike : tenir la connexion
+/// ouverte (long-poll → FS_TIMEOUT) faisait abandonner UNDOK ~4 s
+/// après la fin de son initialisation (relance complète de
+/// l'identification en boucle, constaté deux fois).
 async fn get_notifies(
     State(state): State<FsapiState>,
     Query(params): Params,
@@ -421,22 +419,12 @@ async fn get_notifies(
     if !state.shared.session_valid(sid) {
         return session_missing();
     }
-    let deadline = tokio::time::Instant::now() + NOTIFY_TIMEOUT;
-    loop {
-        if let Some(node) = state.shared.pop_notification() {
-            let value = node_value(&state, &node).await;
-            if let Some(value) = value {
-                return xml_response(notify(&node, &value));
-            }
-            continue;
-        }
-        tokio::select! {
-            _ = state.shared.notify_waiters.notified() => {}
-            _ = tokio::time::sleep_until(deadline) => {
-                return xml_response(timeout_response());
-            }
+    while let Some(node) = state.shared.pop_notification() {
+        if let Some(value) = node_value(&state, &node).await {
+            return xml_response(notify(&node, &value));
         }
     }
+    xml_response(ok_empty())
 }
 
 /// UNDOK demande le descripteur UPnP en premier : une réponse valide
@@ -553,7 +541,6 @@ async fn node_value(state: &FsapiState, node: &str) -> Option<NodeValue> {
         "netRemote.play.repeat" | "netRemote.play.shuffle" | "netRemote.play.shuffleStatus" => {
             return Some(NodeValue::U8(0));
         }
-        "netRemote.play.caps" => return Some(NodeValue::U32(0)),
         "netRemote.play.rate" => return Some(NodeValue::U8(1)),
         "netRemote.nav.state" => return Some(NodeValue::U8(0)),
         "netRemote.sys.net.keepConnected" => return Some(NodeValue::U8(1)),
