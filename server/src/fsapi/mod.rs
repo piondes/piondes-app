@@ -232,7 +232,27 @@ pub fn router(state: FsapiState) -> Router {
         .route("/device", get(device))
         .route("/dd.xml", get(dd_xml))
         .fallback(not_found)
+        .layer(axum::middleware::from_fn(log_requests))
         .with_state(state)
+}
+
+/// Journalise chaque requête FSAPI (méthode + chemin + query) : c'est ce
+/// qui a permis le protocole du spike — la séquence des requêtes d'UNDOK
+/// montre exactement où l'app s'arrête quand quelque chose la gêne.
+async fn log_requests(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    if req.uri().path() != "/fsapi/GET_NOTIFIES" {
+        // Le long-polling est omis : il polluerait le journal en boucle.
+        tracing::info!(
+            method = %req.method(),
+            query = req.uri().query().unwrap_or(""),
+            "FSAPI : {}",
+            req.uri().path()
+        );
+    }
+    next.run(req).await
 }
 
 /// Descripteur du device : comment les clients génériques (Home
@@ -506,9 +526,10 @@ async fn node_value(state: &FsapiState, node: &str) -> Option<NodeValue> {
             return Some(NodeValue::C8(String::from("PIONDES")));
         }
         "netRemote.sys.info.version" => {
-            return Some(NodeValue::C8(format!(
-                "piondes-{}",
-                env!("CARGO_PKG_VERSION")
+            // Format des firmwares Frontier Silicon : UNDOK peut parser ce
+            // format pour ses capacités (validé par le spike).
+            return Some(NodeValue::C8(String::from(
+                "ir-mmi-FS2026-0500-0036_V2.5.15.EX51267-4RC2",
             )));
         }
         "netRemote.sys.audio.volume" => return Some(NodeValue::U8(config.volume)),
@@ -878,11 +899,15 @@ async fn list_items(state: &FsapiState, node: &str) -> Option<Vec<String>> {
             item(
                 3,
                 &[
+                    // « MP » est le mode lecteur multimédia chez Frontier
+                    // (modetype=1) : il porte le Bluetooth côté piondes.
+                    // Libellé et champs strictement conformes au stub
+                    // validé par l'app.
                     ("id", NodeValue::C8(String::from("MP"))),
                     ("selectable", NodeValue::U8(1)),
-                    ("label", NodeValue::C8(String::from("Bluetooth"))),
+                    ("label", NodeValue::C8(String::from("Musique"))),
                     ("streamable", NodeValue::U8(1)),
-                    ("modetype", NodeValue::U8(0)),
+                    ("modetype", NodeValue::U8(1)),
                 ],
             ),
         ]),
