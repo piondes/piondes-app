@@ -342,8 +342,11 @@ fn list_response(state: &AppState, node: &str) -> String {
             );
         }
     };
+    // Nos pages contiennent toujours la liste entière : c'est la fin
+    // (marker <listend/> — sans lui, le client considère que la liste
+    // continue et redemande/rejette, cf. afsapi handle_list).
     format!(
-        "<fsapiResponse><status>FS_OK</status>{}</fsapiResponse>",
+        "<fsapiResponse><status>FS_OK</status>{}<listend/></fsapiResponse>",
         items.join("")
     )
 }
