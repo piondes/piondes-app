@@ -112,6 +112,33 @@ Exemples d'overlays courants : `hifiberry-dac`, `hifiberry-dacplus`,
 `hifiberry-dacplusadc`, `hifiberry-digi`, `iqaudio-dacplus`,
 `allo-boss-dac`, `adafruit-max98357a`.
 
+## 2ter. Provisionnement Ansible
+
+Les étapes des sections 2 à 4 sont automatisées par deux playbooks
+(-collection `ansible.builtin` uniquement) :
+
+- `install/ansible/piondes-aarch64.yml` — Trixie 64 bits (RPi 4/5) ;
+- `install/ansible/piondes-armhf.yml` — Trixie 32 bits (RPi 1/2) :
+  mêmes tâches, paquets Snapcast `.deb` **armhf** et tarball Soloist
+  **arm32**.
+
+```sh
+# 64 bits, avec un binaire cross-compilé sur le PC (cf. §3.A) :
+ansible-playbook -i <ip-du-pi>, install/ansible/piondes-aarch64.yml \
+  -u <user-ssh> -K -e piondes_binary=server/target/aarch64-unknown-linux-gnu/release/piondes
+
+# 32 bits, compilation sur le Pi (rustup et Node.js installés par le playbook) :
+ansible-playbook -i <ip-du-pi>, install/ansible/piondes-armhf.yml -u <user-ssh> -K
+```
+
+Variables : `piondes_user` (utilisateur du service, défaut : user SSH),
+`piondes_binary` (binaire serveur déjà compilé, présent sur la machine
+Ansible), `piondes_reboot` (redémarrage final, défaut `false`). Pour la
+cross-compilation 32 bits : cible Rust `armv7-unknown-linux-gnueabihf`,
+linker `gcc-arm-linux-gnueabihf` — passez toujours le binaire via
+`piondes_binary` (`--binary`), install.sh ne cherchant pas ce triplet
+par défaut.
+
 ## 3. Installation de PiOndes avec crosscompile
 
 ### A. Cross-compilation depuis un PC (optionnel, plus rapide)
