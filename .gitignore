@@ -17,3 +17,8 @@ server/config.toml
 
 # Dépôt GitHub Pages imbriqué (dépôt git indépendant)
 piondes.github.io/
+
+# Artefacts locaux (binaire Soloist non redistribuable, etc.)
+/*.tar.gz
+/*.tar
+/*.zip

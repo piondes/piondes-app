@@ -3,6 +3,20 @@
 #
 # À exécuter sur le Pi, dans le dépôt : install/install.sh
 #
+# Usage :
+#   install/install.sh [--no-build] [--binary <chemin>]
+#
+#     --no-build         ne compile rien : le binaire du serveur est issu
+#                        d'une compilation ailleurs (PC, cross-compilation).
+#                        Il est recherché, par ordre de préférence, dans
+#                        server/target/aarch64-unknown-linux-gnu/release/
+#                        puis server/target/release/. Le front est déjà
+#                        embarqué dans le binaire (rust-embed) : rien à
+#                        builder, et rustup/cargo ne sont pas requis sur
+#                        le Pi.
+#     --binary <chemin>  avec --no-build : utilise ce binaire au lieu des
+#                        emplacements par défaut (ex. scp depuis un PC).
+#
 # Pré-requis manuels (non automatisables) :
 #  - Overlay device-tree du DAC I2S activé dans /boot/firmware/config.txt
 #    (ex. dtoverlay=hifiberry-dacplus pour un HiFiBerry DAC+).
@@ -16,6 +30,25 @@
 #    puis installer le binaire welle-cli dans /usr/local/bin/.
 
 set -euo pipefail
+
+NO_BUILD=0
+BINARY_PATH=""
+usage() {
+  sed -n '3,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//;s/^#//'
+}
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --no-build) NO_BUILD=1 ;;
+    --binary)
+      [ $# -ge 2 ] || { echo "option --binary : chemin manquant" >&2; exit 1; }
+      BINARY_PATH="$2"
+      shift
+      ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "option inconnue : $1" >&2; usage >&2; exit 1 ;;
+  esac
+  shift
+done
 
 INSTALL_USER="${SUDO_USER:-$(id -un)}"
 INSTALL_GROUP="$(id -gn "${INSTALL_USER}")"
@@ -47,17 +80,39 @@ if [ ! -f "${CONFIG_DIR}/config.toml" ]; then
   echo "Configuration créée : ${CONFIG_DIR}/config.toml"
 fi
 
-# 4. Backend Rust : build natif (aarch64) puis installation.
-echo "=== Compilation du backend (rustup/cargo requis) ==="
-cargo build --release --manifest-path "${REPO_DIR}/server/Cargo.toml"
-sudo install -m 0755 \
-  "${REPO_DIR}/server/target/release/piondes" \
-  /usr/local/bin/piondes
-
-# 5. Front : build Vite embarqué dans le binaire au moment du build Rust.
-#    (rust-embed embarque web/dist ; le front doit donc être buildé AVANT
-#    l'étape 4 dans une installation complète.)
-echo "NOTE : pour un binaire complet, builder le front d'abord : (cd web && npm install && npm run build)"
+# 4. Backend Rust : compilation locale, ou binaire issu d'ailleurs
+#    (--no-build : le front est déjà embarqué dans le binaire).
+if [ "${NO_BUILD}" -eq 1 ]; then
+  if [ -n "${BINARY_PATH}" ]; then
+    BINARY="${BINARY_PATH}"
+  else
+    BINARY=""
+    for candidate in \
+      "${REPO_DIR}/server/target/aarch64-unknown-linux-gnu/release/piondes" \
+      "${REPO_DIR}/server/target/release/piondes"
+    do
+      if [ -f "${candidate}" ]; then BINARY="${candidate}"; break; fi
+    done
+  fi
+  if [ -z "${BINARY}" ] || [ ! -f "${BINARY}" ]; then
+    echo "ERROR (--no-build) : binaire du serveur introuvable." >&2
+    echo "Déposez le binaire compilé ailleurs (cross-compilation) via :" >&2
+    echo "  scp piondes pi@<ip>:piondes-app/server/target/aarch64-unknown-linux-gnu/release/" >&2
+    echo "ou indiquez son chemin : install/install.sh --no-build --binary /chemin/piondes" >&2
+    exit 1
+  fi
+  echo "=== Binaire fourni (pas de compilation) : ${BINARY} ==="
+  sudo install -m 0755 "${BINARY}" /usr/local/bin/piondes
+else
+  echo "=== Compilation du backend (rustup/cargo requis) ==="
+  # Le front doit être buildé AVANT : rust-embed embarque web/dist
+  # au moment de la compilation du backend.
+  echo "NOTE : pour un binaire complet, builder le front d'abord : (cd web && npm install && npm run build)"
+  cargo build --release --manifest-path "${REPO_DIR}/server/Cargo.toml"
+  sudo install -m 0755 \
+    "${REPO_DIR}/server/target/release/piondes" \
+    /usr/local/bin/piondes
+fi
 
 # 6. Helper root d'écriture de /boot/firmware/config.txt : l'UI règle
 #    l'overlay du DAC I2S (ex. dtoverlay=hifiberry-dacplus) sans être root,

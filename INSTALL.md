@@ -79,6 +79,20 @@ cd piondes-app
 install/install.sh
 ```
 
+Si le binaire du serveur a été compilé ailleurs (PC, cross-compilation —
+voir la section suivante), le Pi n'a besoin ni de rustup ni de Node :
+
+```sh
+install/install.sh --no-build
+# ou avec un chemin explicite :
+install/install.sh --no-build --binary /chemin/vers/piondes
+```
+
+Sans `--binary`, le script cherche le binaire dans
+`server/target/aarch64-unknown-linux-gnu/release/` puis
+`server/target/release/`. Le front est déjà embarqué dans le binaire :
+rien d'autre à installer.
+
 Le script effectue :
 
 - **paquets système** : PipeWire + WirePlumber (pile audio), BlueZ et
@@ -131,11 +145,19 @@ cd server && cargo build --release --target aarch64-unknown-linux-gnu
 
 Le binaire est dans
 `server/target/aarch64-unknown-linux-gnu/release/piondes`. Déploiement
-sur le Pi :
+sur le Pi — le plus simple est de déposer le binaire dans l'arbre du
+dépôt, le script d'installation le trouve automatiquement :
 
 ```sh
-scp server/target/aarch64-unknown-linux-gnu/release/piondes pi@<ip>:/tmp/
+scp server/target/aarch64-unknown-linux-gnu/release/piondes \
+  pi@<ip>:piondes-app/server/target/aarch64-unknown-linux-gnu/release/
 # puis sur le Pi :
+install/install.sh --no-build
+```
+
+Mise à jour seule du binaire (le reste est déjà installé) :
+
+```sh
 sudo install -m 0755 /tmp/piondes /usr/local/bin/piondes
 systemctl --user restart piondes
 ```
