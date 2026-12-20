@@ -1,0 +1,994 @@
+//! Serveur FSAPI : rend piondes contrôlable par l'app Android UNDOK
+//! (Frontier Silicon, `com.frontier_silicon.fdock2`) comme une SmartRadio.
+//!
+//! Protocole validé par le spike `spike/undok-stub` (branche
+//! `spike/undok-fsapi`, cf. son README) : HTTP GET sur le port 80,
+//! réponses XML au root `<fsapiResponse>`, items de liste à champs
+//! nommés terminés par `<listend/>`, long-polling GET_NOTIFIES.
+//! Découverte SSDP (urn:...undok:fsapi:1) dans `ssdp`.
+
+pub mod ssdp;
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use axum::routing::get;
+use axum::Router;
+use tokio::sync::Notify;
+
+use crate::api::AppState;
+use crate::sources::SourceKind;
+
+/// Valeur typée d'un nœud FSAPI (l'élément XML porte le type, ex. u8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NodeValue {
+    U8(u8),
+    U32(u32),
+    C8(String),
+}
+
+impl NodeValue {
+    fn xml(&self) -> String {
+        match self {
+            Self::U8(v) => format!("<u8>{v}</u8>"),
+            Self::U32(v) => format!("<u32>{v}</u32>"),
+            Self::C8(v) => format!("<c8_array>{}</c8_array>", xml_escape(v)),
+        }
+    }
+}
+
+/// Échappe les caractères significatifs pour du texte XML.
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+const XML_DECL: &str = r#"<?xml version="1.0" encoding="UTF-8"?>"#;
+
+fn xml_response(body: String) -> axum::response::Response {
+    (
+        [(axum::http::header::CONTENT_TYPE, "text/xml")],
+        format!("{XML_DECL}\n{body}"),
+    )
+        .into_response()
+}
+
+/// Réponse FS_OK portant une valeur (GET).
+fn ok_value(value: &NodeValue) -> String {
+    format!(
+        "<fsapiResponse><status>FS_OK</status><value>{}</value></fsapiResponse>",
+        value.xml()
+    )
+}
+
+/// Réponse FS_OK sans valeur (SET, sessions).
+fn ok_empty() -> String {
+    "<fsapiResponse><status>FS_OK</status></fsapiResponse>".to_string()
+}
+
+/// Réponse d'erreur de nœud inconnu : tolérée par UNDOK (validée par le
+/// spike) — mieux vaut l'annoncer que d'inventer une valeur fausse.
+fn node_missing(node: &str) -> String {
+    format!("<fsapiResponse><status>FS_NODE_DOES_NOT_EXIST</status></fsapiResponse><!-- {node} -->")
+}
+
+/// Notification de long-polling : le nœud a changé, avec sa valeur
+/// (format confirmé par tiwilliam/fsapi : `<notify node=...>` + valeur).
+fn notify(node: &str, value: &NodeValue) -> String {
+    format!(
+        "<fsapiResponse><status>FS_OK</status><notify node=\"{node}\"><value>{}</value></notify></fsapiResponse>",
+        value.xml()
+    )
+}
+
+/// Timeout du long-polling quand rien n'a changé (cf. FSAPI.md :
+/// « It gives you a FS_TIMEOUT error if nothing has changed »).
+fn timeout_response() -> String {
+    "<fsapiResponse><status>FS_TIMEOUT</status></fsapiResponse>".to_string()
+}
+
+/// Session valide pour le long-polling : FSAPI.md indique 404 pour un
+/// sid invalide.
+fn session_missing() -> axum::response::Response {
+    (
+        StatusCode::NOT_FOUND,
+        format!("{XML_DECL}\n{}", node_missing("sessionId")),
+    )
+        .into_response()
+}
+
+/// Durée pendant laquelle GET_NOTIFIES tient la connexion ouverte avant
+/// de répondre FS_TIMEOUT : l'app re-poll aussitôt, comme avec une vraie
+/// radio (le spike répondait immédiatement : 1300+ requêtes).
+const NOTIFY_TIMEOUT: Duration = Duration::from_secs(25);
+
+/// Expiration des sessions inactives (les vraies radios expirent aussi ;
+/// UNDOK recrée la sienne en cas de besoin).
+const SESSION_TTL: Duration = Duration::from_secs(24 * 3600);
+
+/// Nœuds poussés en notification à chaque changement d'état : le set que
+/// UNDOK relit en GET_MULTIPLE. Coarse mais correct — l'app re-lit ce
+/// qui l'intéresse.
+const NOTIFY_NODES: &[&str] = &[
+    "netRemote.sys.mode",
+    "netRemote.sys.power",
+    "netRemote.sys.audio.volume",
+    "netRemote.sys.audio.mute",
+    "netRemote.play.status",
+    "netRemote.play.info.name",
+    "netRemote.play.info.text",
+    "netRemote.play.info.artist",
+    "netRemote.play.info.album",
+    "netRemote.play.info.graphicUri",
+];
+
+/// État partagé du serveur FSAPI : sessions, file de notifications et
+/// mute (le mute PipeWire n'est pas persisté dans la configuration).
+#[derive(Default)]
+pub struct FsapiShared {
+    sessions: Mutex<HashMap<String, Instant>>,
+    notify_queue: Mutex<VecDeque<String>>,
+    notify_waiters: Notify,
+    muted: Mutex<bool>,
+}
+
+impl FsapiShared {
+    fn create_session(&self) -> String {
+        // Identifiant de session unique pour ce processus : horloge +
+        // compteur — la robustesse cryptographique n'est pas en jeu
+        // (le PIN protège l'accès, la session ne sert qu'au long-poll).
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let sid = format!("{nanos:x}{:x}", COUNTER.fetch_add(1, Ordering::SeqCst));
+        let mut sessions = self.sessions.lock().unwrap();
+        sessions.retain(|_, last_used| last_used.elapsed() < SESSION_TTL);
+        sessions.insert(sid.clone(), Instant::now());
+        sid
+    }
+
+    fn session_valid(&self, sid: &str) -> bool {
+        let mut sessions = self.sessions.lock().unwrap();
+        match sessions.get_mut(sid) {
+            Some(last_used) => {
+                *last_used = Instant::now();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Enfile les nœuds à notifier (dédupliqués) et réveille les
+    /// long-pollings en attente.
+    fn push_notifications(&self) {
+        let mut queue = self.notify_queue.lock().unwrap();
+        for node in NOTIFY_NODES {
+            if !queue.contains(&node.to_string()) {
+                queue.push_back((*node).to_string());
+            }
+        }
+        drop(queue);
+        self.notify_waiters.notify_waiters();
+    }
+
+    /// Défile un nœud à notifier, s'il y en a.
+    fn pop_notification(&self) -> Option<String> {
+        self.notify_queue.lock().unwrap().pop_front()
+    }
+
+    fn muted(&self) -> bool {
+        *self.muted.lock().unwrap()
+    }
+
+    fn set_muted(&self, muted: bool) {
+        *self.muted.lock().unwrap() = muted;
+    }
+}
+
+/// État des handlers FSAPI : l'état applicatif de piondes plus l'état
+/// propre au serveur FSAPI (et son port d'écoute, pour le descripteur
+/// de device).
+#[derive(Clone)]
+pub struct FsapiState {
+    pub app: AppState,
+    pub shared: Arc<FsapiShared>,
+    pub port: u16,
+}
+
+/// Pompe événements → notifications : tout changement d'état de piondes
+/// (volume, source, lecture...) est poussé aux clients UNDOK en attente.
+pub fn spawn_event_pump(state: &FsapiState) {
+    let mut events = state.app.events.subscribe();
+    let shared = Arc::clone(&state.shared);
+    tokio::spawn(async move {
+        loop {
+            match events.recv().await {
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    shared.push_notifications();
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            }
+        }
+    });
+}
+
+pub fn router(state: FsapiState) -> Router {
+    Router::new()
+        .route("/fsapi/GET/{*node}", get(fsapi_get))
+        .route("/fsapi/SET/{*node}", get(fsapi_set))
+        .route("/fsapi/LIST_GET_NEXT/{*rest}", get(fsapi_list))
+        .route("/fsapi/CREATE_SESSION", get(create_session))
+        .route("/fsapi/DELETE_SESSION", get(delete_session))
+        .route("/fsapi/GET_MULTIPLE", get(get_multiple))
+        .route("/fsapi/GET_NOTIFIES", get(get_notifies))
+        .route("/device", get(device))
+        .route("/dd.xml", get(dd_xml))
+        .fallback(not_found)
+        .with_state(state)
+}
+
+/// Descripteur du device : comment les clients génériques (Home
+/// Assistant, afsapi) découvrent l'URL du FSAPI. UNDOK l'ignore (il
+/// interroge directement /fsapi), mais les vraies radios le servent.
+async fn device(State(state): State<FsapiState>) -> axum::response::Response {
+    let ip = ssdp::detect_lan_ip();
+    xml_response(format!(
+        "<device><webfsapi>http://{ip}:{}/fsapi</webfsapi></device>",
+        state.port
+    ))
+}
+
+// --- Requêtes ---------------------------------------------------------------
+
+type Params = Query<HashMap<String, String>>;
+
+/// Vérifie le PIN : 403 en cas d'échec (FSAPI.md — HTTP 403 = mauvais
+/// PIN, l'app affiche une erreur d'appairage).
+async fn auth_ok(state: &FsapiState, pin: Option<&String>) -> bool {
+    let expected = state.app.config.read().await.fsapi_pin.clone();
+    pin.is_some_and(|p| p == &expected)
+}
+
+async fn fsapi_get(
+    State(state): State<FsapiState>,
+    Path(node): Path<String>,
+    Query(params): Params,
+) -> axum::response::Response {
+    if !auth_ok(&state, params.get("pin")).await {
+        return (StatusCode::FORBIDDEN, "mauvais PIN").into_response();
+    }
+    let value = node_value(&state, &node).await;
+    let body = match value {
+        Some(value) => ok_value(&value),
+        None => node_missing(&node),
+    };
+    xml_response(body)
+}
+
+/// UNDOK envoie ses SET par HTTP GET (cf. le spike) : la route SET est
+/// donc déclarée en GET — le paramètre `value` porte la modification.
+async fn fsapi_set(
+    State(state): State<FsapiState>,
+    Path(node): Path<String>,
+    Query(params): Params,
+) -> axum::response::Response {
+    if !auth_ok(&state, params.get("pin")).await {
+        return (StatusCode::FORBIDDEN, "mauvais PIN").into_response();
+    }
+    let value = params.get("value").cloned();
+    match set_node(&state, &node, value.as_deref()).await {
+        // Un SET inconnu reste FS_OK : c'est le comportement du stub
+        // validé par l'app (l'identification écrit plusieurs nœuds de
+        // configuration que piondes n'expose pas).
+        SetResult::Ok => xml_response(ok_empty()),
+        SetResult::Missing => xml_response(node_missing(&node)),
+    }
+}
+
+async fn fsapi_list(
+    State(state): State<FsapiState>,
+    Path(rest): Path<String>,
+    Query(params): Params,
+) -> axum::response::Response {
+    if !auth_ok(&state, params.get("pin")).await {
+        return (StatusCode::FORBIDDEN, "mauvais PIN").into_response();
+    }
+    // LIST_GET_NEXT/<node>/<index> : l'index est ignoré — nos listes
+    // tiennent toujours dans une seule page.
+    let Some(node) = rest.split('/').next() else {
+        return (StatusCode::NOT_FOUND, "chemin de liste invalide").into_response();
+    };
+    let items = list_items(&state, node).await;
+    let body = match items {
+        Some(items) => format!(
+            "<fsapiResponse><status>FS_OK</status>{}<listend/></fsapiResponse>",
+            items.join("")
+        ),
+        None => node_missing(node),
+    };
+    xml_response(body)
+}
+
+async fn create_session(
+    State(state): State<FsapiState>,
+    Query(params): Params,
+) -> axum::response::Response {
+    if !auth_ok(&state, params.get("pin")).await {
+        return (StatusCode::FORBIDDEN, "mauvais PIN").into_response();
+    }
+    let sid = state.shared.create_session();
+    tracing::info!("FSAPI : session créée pour UNDOK");
+    xml_response(format!(
+        "<fsapiResponse><status>FS_OK</status><sessionId>{sid}</sessionId></fsapiResponse>"
+    ))
+}
+
+async fn delete_session(
+    State(state): State<FsapiState>,
+    Query(params): Params,
+) -> axum::response::Response {
+    if let Some(sid) = params.get("sid") {
+        state.shared.sessions.lock().unwrap().remove(sid);
+    }
+    xml_response(ok_empty())
+}
+
+async fn get_multiple(
+    State(state): State<FsapiState>,
+    Query(params): Params,
+) -> axum::response::Response {
+    if !auth_ok(&state, params.get("pin")).await {
+        return (StatusCode::FORBIDDEN, "mauvais PIN").into_response();
+    }
+    // Format de la doc leakée : un fsapiGetMultipleResponse contenant
+    // un fsapiResponse par nœud (node + status + value).
+    let nodes: Vec<&String> = params
+        .iter()
+        .filter(|(key, _)| key.as_str() == "node")
+        .map(|(_, value)| value)
+        .collect();
+    let mut body = String::from("<fsapiGetMultipleResponse>");
+    for node in nodes {
+        let inner = match node_value(&state, node).await {
+            Some(value) => format!(
+                "<fsapiResponse><node>{node}</node><status>FS_OK</status><value>{}</value></fsapiResponse>",
+                value.xml()
+            ),
+            None => format!(
+                "<fsapiResponse><node>{node}</node><status>FS_NODE_DOES_NOT_EXIST</status></fsapiResponse>"
+            ),
+        };
+        body.push_str(&inner);
+    }
+    body.push_str("</fsapiGetMultipleResponse>");
+    xml_response(body)
+}
+
+/// Long-polling : tient la connexion ouverte jusqu'à un changement
+/// d'état (notification du nœud modifié) ou NOTIFY_TIMEOUT (FS_TIMEOUT).
+async fn get_notifies(
+    State(state): State<FsapiState>,
+    Query(params): Params,
+) -> axum::response::Response {
+    if !auth_ok(&state, params.get("pin")).await {
+        return (StatusCode::FORBIDDEN, "mauvais PIN").into_response();
+    }
+    let Some(sid) = params.get("sid") else {
+        return (StatusCode::NOT_FOUND, "sid manquant").into_response();
+    };
+    if !state.shared.session_valid(sid) {
+        return session_missing();
+    }
+    let deadline = tokio::time::Instant::now() + NOTIFY_TIMEOUT;
+    loop {
+        if let Some(node) = state.shared.pop_notification() {
+            let value = node_value(&state, &node).await;
+            if let Some(value) = value {
+                return xml_response(notify(&node, &value));
+            }
+            continue;
+        }
+        tokio::select! {
+            _ = state.shared.notify_waiters.notified() => {}
+            _ = tokio::time::sleep_until(deadline) => {
+                return xml_response(timeout_response());
+            }
+        }
+    }
+}
+
+/// UNDOK demande le descripteur UPnP en premier : une réponse valide
+/// décla­rant un MediaRenderer détourne l'app (elle abandonne le chemin
+/// Frontier, cf. spike). Le 404 la pousse vers le FSAPI.
+async fn dd_xml() -> axum::response::Response {
+    tracing::debug!("FSAPI : /dd.xml demandé, répondu 404 (pas de pile UPnP)");
+    (
+        StatusCode::NOT_FOUND,
+        "pas de descripteur UPnP sur ce device",
+    )
+        .into_response()
+}
+
+async fn not_found(uri: axum::http::Uri) -> axum::response::Response {
+    tracing::debug!(path = %uri, "FSAPI : requête inconnue");
+    (StatusCode::NOT_FOUND, "inconnu").into_response()
+}
+
+// --- Mapping netRemote ↔ piondes --------------------------------------------
+
+/// Clé FS de chaque mode (index dans validModes).
+///
+/// `MP` (music player) porte ici le Bluetooth : UNDOK affiche le libellé
+/// « Bluetooth » et le mode reste sélectionnable/streamable. Le multiroom
+/// n'est pas un mode UNDOK (c'est du groupage) : il est ignoré.
+fn mode_key(kind: SourceKind) -> u32 {
+    match kind {
+        SourceKind::Radio => 0,
+        SourceKind::Spotify => 1,
+        SourceKind::Dab => 2,
+        SourceKind::Bluetooth | SourceKind::Multiroom => 3,
+    }
+}
+
+fn mode_kind(key: u32) -> Option<SourceKind> {
+    match key {
+        0 => Some(SourceKind::Radio),
+        1 => Some(SourceKind::Spotify),
+        2 => Some(SourceKind::Dab),
+        3 => Some(SourceKind::Bluetooth),
+        _ => None,
+    }
+}
+
+/// Statut de lecture : 0 arrêté, 1 buffering, 2 en lecture, 3 en pause
+/// (cf. FSAPI.md), selon la source active. Une seule source logique ne
+/// joue à la fois (exclusivité appliquée par le backend).
+async fn play_status(state: &FsapiState) -> u8 {
+    let kind = state.app.config.read().await.active_source;
+    match kind {
+        SourceKind::Dab => {
+            let status = state.app.dab.status().await;
+            u8::from(status.current.is_some() && status.synced) * 2
+        }
+        SourceKind::Spotify => {
+            let status = state.app.spotify.status().await;
+            match status.status.as_deref() {
+                Some("playing") => 2,
+                Some("paused") => 3,
+                Some("buffering") => 1,
+                _ => 0,
+            }
+        }
+        SourceKind::Radio => u8::from(state.app.radio.status().await.playing.is_some()) * 2,
+        SourceKind::Bluetooth => {
+            u8::from(state.app.bluetooth.status().await.streaming.is_some()) * 2
+        }
+        SourceKind::Multiroom => u8::from(state.app.multiroom.status().await.receiving) * 2,
+    }
+}
+
+/// Valeur d'un nœud GET : mappé sur l'état réel de piondes.
+async fn node_value(state: &FsapiState, node: &str) -> Option<NodeValue> {
+    // Les nœuds qui lisent la configuration d'abord : une seule capture.
+    let config = state.app.config.read().await;
+    match node {
+        "netRemote.sys.info.friendlyName" | "netRemote.sys.info.modelName" => {
+            return Some(NodeValue::C8(config.bluetooth_name.clone()));
+        }
+        "netRemote.sys.info.netRemoteVendorId" => return Some(NodeValue::U32(1)),
+        "netRemote.sys.info.dmruuid" => return Some(NodeValue::C8(config.fsapi_dmruuid.clone())),
+        "netRemote.sys.info.serialNumber" => {
+            return Some(NodeValue::C8(String::from("PIONDES-000001")));
+        }
+        "netRemote.sys.info.radioId" => {
+            return Some(NodeValue::C8(String::from("PIONDES")));
+        }
+        "netRemote.sys.info.version" => {
+            return Some(NodeValue::C8(format!(
+                "piondes-{}",
+                env!("CARGO_PKG_VERSION")
+            )));
+        }
+        "netRemote.sys.audio.volume" => return Some(NodeValue::U8(config.volume)),
+        "netRemote.sys.caps.volumeSteps" => return Some(NodeValue::U8(100)),
+        "netRemote.sys.mode" => return Some(NodeValue::U32(mode_key(config.active_source))),
+        "netRemote.multiroom.caps.protocolVersion" => return Some(NodeValue::U32(2)),
+        "netRemote.multiroom.caps.maxClients" => return Some(NodeValue::U8(0)),
+        "netRemote.sys.caps.fsdca" => return Some(NodeValue::U32(0)),
+        "netRemote.avs.hastoken" => return Some(NodeValue::U8(0)),
+        "netRemote.cast.appName" => return Some(NodeValue::C8(String::new())),
+        "netRemote.cast.tos" => return Some(NodeValue::U8(0)),
+        "netRemote.sys.ipod.dockStatus" => return Some(NodeValue::U8(0)),
+        "netRemote.sys.caps.eqPresets" => return Some(NodeValue::U8(0)),
+        "netRemote.sys.audio.eqPreset" => return Some(NodeValue::U8(1)),
+        "netRemote.sys.audio.eqLoudness" => return Some(NodeValue::U8(0)),
+        "netRemote.sys.audio.eqCustom.param0" | "netRemote.sys.audio.eqCustom.param1" => {
+            return Some(NodeValue::U32(0));
+        }
+        "netRemote.sys.sleep" => return Some(NodeValue::U32(0)),
+        "netRemote.play.errorStr" => return Some(NodeValue::C8(String::new())),
+        "netRemote.play.repeat" | "netRemote.play.shuffle" | "netRemote.play.shuffleStatus" => {
+            return Some(NodeValue::U8(0));
+        }
+        "netRemote.play.caps" => return Some(NodeValue::U32(0)),
+        "netRemote.play.rate" => return Some(NodeValue::U8(1)),
+        "netRemote.nav.state" => return Some(NodeValue::U8(0)),
+        "netRemote.sys.net.keepConnected" => return Some(NodeValue::U8(1)),
+        "netRemote.sys.audio.mute" => {
+            return Some(NodeValue::U8(u8::from(state.shared.muted())));
+        }
+        // Le mode « en lecture » : toujours actif pour une enceinte
+        // connectée (le SET 0 coupe tout, cf. set_node).
+        "netRemote.sys.power" => return Some(NodeValue::U8(1)),
+        _ => {}
+    }
+    drop(config);
+
+    match node {
+        // Lecture courante : statut et métadonnées de la source active.
+        "netRemote.play.status" => Some(NodeValue::U8(play_status(state).await)),
+        "netRemote.play.info.name" | "netRemote.play.info.text" => {
+            let kind = state.app.config.read().await.active_source;
+            let value = match kind {
+                SourceKind::Dab => state
+                    .app
+                    .dab
+                    .status()
+                    .await
+                    .current
+                    .map(|current| match node {
+                        "netRemote.play.info.name" => current.label,
+                        _ => current.dls.unwrap_or_else(|| current.label.clone()),
+                    }),
+                SourceKind::Spotify => {
+                    let status = state.app.spotify.status().await;
+                    status.track.map(|track| {
+                        let name = track.name.unwrap_or_default();
+                        track
+                            .artists
+                            .first()
+                            .map(|artist| format!("{name} — {artist}"))
+                            .unwrap_or(name)
+                    })
+                }
+                SourceKind::Radio => state
+                    .app
+                    .radio
+                    .status()
+                    .await
+                    .playing
+                    .map(|current| current.name),
+                SourceKind::Bluetooth => state
+                    .app
+                    .bluetooth
+                    .status()
+                    .await
+                    .streaming
+                    .map(|stream| stream.name),
+                SourceKind::Multiroom => Some(String::from("Multiroom")),
+            };
+            Some(NodeValue::C8(value.unwrap_or_default()))
+        }
+        "netRemote.play.info.artist" => {
+            let kind = state.app.config.read().await.active_source;
+            let value = match kind {
+                SourceKind::Spotify => state
+                    .app
+                    .spotify
+                    .status()
+                    .await
+                    .track
+                    .and_then(|track| track.artists.first().cloned()),
+                _ => None,
+            };
+            Some(NodeValue::C8(value.unwrap_or_default()))
+        }
+        "netRemote.play.info.album" => {
+            let kind = state.app.config.read().await.active_source;
+            let value = match kind {
+                SourceKind::Spotify => state
+                    .app
+                    .spotify
+                    .status()
+                    .await
+                    .track
+                    .and_then(|track| track.album),
+                _ => None,
+            };
+            Some(NodeValue::C8(value.unwrap_or_default()))
+        }
+        "netRemote.play.info.graphicUri" => {
+            let kind = state.app.config.read().await.active_source;
+            let value = match kind {
+                SourceKind::Spotify => state
+                    .app
+                    .spotify
+                    .status()
+                    .await
+                    .track
+                    .and_then(|track| track.cover_url),
+                _ => None,
+            };
+            Some(NodeValue::C8(value.unwrap_or_default()))
+        }
+        "netRemote.play.info.duration" | "netRemote.play.position" => {
+            let kind = state.app.config.read().await.active_source;
+            let value = match kind {
+                SourceKind::Spotify => {
+                    let status = state.app.spotify.status().await;
+                    if node == "netRemote.play.info.duration" {
+                        status
+                            .track
+                            .and_then(|track| track.duration_ms)
+                            .unwrap_or(0)
+                    } else {
+                        status.position_ms.unwrap_or(0)
+                    }
+                }
+                _ => 0,
+            };
+            Some(NodeValue::U32(value.clamp(0, u32::MAX as u64) as u32))
+        }
+        _ => None,
+    }
+}
+
+/// Résultat d'un SET.
+enum SetResult {
+    Ok,
+    Missing,
+}
+
+/// Applique un SET : route vers les sources et la configuration de
+/// piondes, en réutilisant les mêmes mécanismes que l'UI (exclusivité
+/// des sources comprise).
+async fn set_node(state: &FsapiState, node: &str, value: Option<&str>) -> SetResult {
+    let Some(value) = value else {
+        return SetResult::Missing;
+    };
+    match node {
+        "netRemote.sys.audio.volume" => {
+            let Ok(volume) = value.parse::<u8>() else {
+                return SetResult::Missing;
+            };
+            let volume = volume.min(100);
+            let saved = {
+                let mut config = state.app.config.write().await;
+                config.volume = volume;
+                config.save(&state.app.config_path).is_ok()
+            };
+            if saved {
+                if let Err(err) = crate::audio::set_global_volume(volume).await {
+                    tracing::warn!(error = %err, "FSAPI : volume non appliqué (pactl ?)");
+                }
+                let _ = state.app.events.send(crate::api::ws::Event::VolumeChanged);
+            }
+        }
+        "netRemote.sys.audio.mute" => {
+            let muted = value != "0";
+            if let Err(err) = crate::audio::set_mute(muted).await {
+                tracing::warn!(error = %err, "FSAPI : mute non appliqué (pactl ?)");
+            }
+            state.shared.set_muted(muted);
+            let _ = state.app.events.send(crate::api::ws::Event::SourceChanged);
+        }
+        "netRemote.sys.mode" => {
+            let Ok(key) = value.parse::<u32>() else {
+                return SetResult::Missing;
+            };
+            let Some(kind) = mode_kind(key) else {
+                return SetResult::Missing;
+            };
+            let saved = {
+                let mut config = state.app.config.write().await;
+                if config.active_source == kind {
+                    false
+                } else {
+                    config.active_source = kind;
+                    config.save(&state.app.config_path).is_ok()
+                }
+            };
+            if saved {
+                tracing::info!(?kind, "FSAPI : changement de mode");
+                let _ = state.app.events.send(crate::api::ws::Event::ConfigChanged);
+                let _ = state.app.events.send(crate::api::ws::Event::SourceChanged);
+            }
+        }
+        "netRemote.sys.power" => {
+            // Standby : tout est coupé (radios arrêtées, Spotify en pause,
+            // Bluetooth déconnecté, multiroom stoppé), comme le ferait l'UI.
+            if value == "0" {
+                tracing::info!("FSAPI : veille demandée, sources coupées");
+                state.app.dab.stop_playback().await;
+                state.app.radio.stop_playback().await;
+                state.app.spotify.pause_if_playing().await;
+                state.app.bluetooth.stop_playback().await;
+                state.app.multiroom.stop().await;
+                let _ = state.app.events.send(crate::api::ws::Event::SourceChanged);
+            }
+        }
+        "netRemote.play.control" => {
+            // 1=Play, 2=Pause, 3=Next, 4=Previous (cf. FSAPI.md).
+            let kind = state.app.config.read().await.active_source;
+            match (value, kind) {
+                ("1", SourceKind::Spotify) => {
+                    let _ = state.app.spotify.command("play", None).await;
+                }
+                ("2", SourceKind::Spotify) => {
+                    let _ = state.app.spotify.command("pause", None).await;
+                }
+                ("3", SourceKind::Spotify) => {
+                    let _ = state.app.spotify.command("next", None).await;
+                }
+                ("4", SourceKind::Spotify) => {
+                    let _ = state.app.spotify.command("prev", None).await;
+                }
+                ("2", SourceKind::Dab) => {
+                    state.app.dab.stop_playback().await;
+                }
+                ("2", SourceKind::Radio) => {
+                    state.app.radio.stop_playback().await;
+                }
+                ("2", SourceKind::Bluetooth) => {
+                    state.app.bluetooth.stop_playback().await;
+                }
+                _ => {}
+            }
+            let _ = state.app.events.send(crate::api::ws::Event::SourceChanged);
+        }
+        "netRemote.nav.action.selectPreset" => {
+            select_preset(state, value).await;
+        }
+        // Nœuds de configuration que l'app écrit à la connexion : acceptés
+        // sans effet (le nom du contrôleur est journalisé).
+        "netRemote.sys.info.controllerName" => {
+            tracing::info!(controller = value, "FSAPI : contrôleur UNDOK enregistré");
+        }
+        "netRemote.sys.net.keepConnected"
+        | "netRemote.sys.cfg.irAutoPlayFlag"
+        | "netRemote.nav.state"
+        | "netRemote.nav.preset.delete"
+        | "netRemote.sys.audio.eqPreset"
+        | "netRemote.sys.info.friendlyName" => {}
+        // Tout autre SET est accepté silencieusement : comportement du
+        // stub validé par l'app réelle.
+        _ => {}
+    }
+    SetResult::Ok
+}
+
+/// Sélection d'un preset : les favoris de la source active (DAB+ ou
+/// radio internet), en ordre de liste. Comme l'UI : la lecture d'un
+/// preset coupe les autres sources.
+async fn select_preset(state: &FsapiState, key: &str) {
+    let Ok(key) = key.parse::<usize>() else {
+        return;
+    };
+    let kind = state.app.config.read().await.active_source;
+    match kind {
+        SourceKind::Dab => {
+            let favorite = {
+                let config = state.app.config.read().await;
+                config.dab_favorites.get(key).cloned()
+            };
+            if let Some(favorite) = favorite {
+                crate::api::stop_other_sources(&state.app, SourceKind::Dab).await;
+                if let Err(err) = state
+                    .app
+                    .dab
+                    .play(Some(&favorite.channel), &favorite.sid)
+                    .await
+                {
+                    tracing::warn!(error = %err, "FSAPI : preset DAB non joué");
+                } else {
+                    tracing::info!(label = %favorite.label, "FSAPI : preset DAB joué");
+                }
+            }
+        }
+        SourceKind::Radio => {
+            let station = {
+                let config = state.app.config.read().await;
+                config
+                    .radio_stations
+                    .iter()
+                    .filter(|station| station.favorite)
+                    .nth(key)
+                    .cloned()
+            };
+            if let Some(station) = station {
+                crate::api::stop_other_sources(&state.app, SourceKind::Radio).await;
+                if let Err(err) = state.app.radio.play(&station.url).await {
+                    tracing::warn!(error = %err, "FSAPI : preset radio non joué");
+                } else {
+                    tracing::info!(name = %station.name, "FSAPI : preset radio joué");
+                }
+            }
+        }
+        _ => {}
+    }
+    let _ = state.app.events.send(crate::api::ws::Event::SourceChanged);
+}
+
+/// Item de liste FSAPI.
+fn item(key: u32, fields: &[(&str, NodeValue)]) -> String {
+    let fields: String = fields
+        .iter()
+        .map(|(name, value)| format!(r#"<field name="{name}">{}</field>"#, value.xml()))
+        .collect();
+    format!(r#"<item key="{key}">{fields}</item>"#)
+}
+
+/// Listes exposées : modes valides, presets d'égaliseur et favoris de
+/// la source active (le champ des presets/nav est « name », cf. FSAPI.md).
+async fn list_items(state: &FsapiState, node: &str) -> Option<Vec<String>> {
+    match node {
+        "netRemote.sys.caps.validModes" => Some(vec![
+            item(
+                0,
+                &[
+                    ("id", NodeValue::C8(String::from("IR"))),
+                    ("selectable", NodeValue::U8(1)),
+                    ("label", NodeValue::C8(String::from("Internet Radio"))),
+                    ("streamable", NodeValue::U8(1)),
+                    ("modetype", NodeValue::U8(0)),
+                ],
+            ),
+            item(
+                1,
+                &[
+                    ("id", NodeValue::C8(String::from("Spotify"))),
+                    ("selectable", NodeValue::U8(1)),
+                    ("label", NodeValue::C8(String::from("Spotify Connect"))),
+                    ("streamable", NodeValue::U8(1)),
+                    ("modetype", NodeValue::U8(0)),
+                ],
+            ),
+            item(
+                2,
+                &[
+                    ("id", NodeValue::C8(String::from("DAB"))),
+                    ("selectable", NodeValue::U8(1)),
+                    ("label", NodeValue::C8(String::from("DAB+"))),
+                    ("streamable", NodeValue::U8(1)),
+                    ("modetype", NodeValue::U8(0)),
+                ],
+            ),
+            item(
+                3,
+                &[
+                    ("id", NodeValue::C8(String::from("MP"))),
+                    ("selectable", NodeValue::U8(1)),
+                    ("label", NodeValue::C8(String::from("Bluetooth"))),
+                    ("streamable", NodeValue::U8(1)),
+                    ("modetype", NodeValue::U8(0)),
+                ],
+            ),
+        ]),
+        "netRemote.sys.caps.eqPresets" => Some(
+            ["Normal", "Flat", "Jazz", "Rock", "Classique"]
+                .iter()
+                .enumerate()
+                .map(|(key, label)| {
+                    item(
+                        key as u32,
+                        &[
+                            ("id", NodeValue::U32(key as u32)),
+                            ("label", NodeValue::C8((*label).to_string())),
+                        ],
+                    )
+                })
+                .collect(),
+        ),
+        "netRemote.nav.presets" => {
+            let kind = state.app.config.read().await.active_source;
+            let names: Vec<String> = match kind {
+                SourceKind::Dab => {
+                    let config = state.app.config.read().await;
+                    config
+                        .dab_favorites
+                        .iter()
+                        .map(|favorite| favorite.label.clone())
+                        .collect()
+                }
+                SourceKind::Radio => {
+                    let config = state.app.config.read().await;
+                    config
+                        .radio_stations
+                        .iter()
+                        .filter(|station| station.favorite)
+                        .map(|station| station.name.clone())
+                        .collect()
+                }
+                _ => Vec::new(),
+            };
+            Some(
+                names
+                    .iter()
+                    .enumerate()
+                    .map(|(key, name)| item(key as u32, &[("name", NodeValue::C8(name.clone()))]))
+                    .collect(),
+            )
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn valeurs_typedes_xml() {
+        assert_eq!(NodeValue::U8(20).xml(), "<u8>20</u8>");
+        assert_eq!(NodeValue::U32(2).xml(), "<u32>2</u32>");
+        assert_eq!(
+            NodeValue::C8(String::from("a<b")).xml(),
+            "<c8_array>a&lt;b</c8_array>"
+        );
+    }
+
+    #[test]
+    fn reponses_au_format_valide() {
+        let body = ok_value(&NodeValue::U8(1));
+        assert!(body.starts_with("<fsapiResponse><status>FS_OK</status><value>"));
+        let notify_body = notify("netRemote.sys.audio.volume", &NodeValue::U8(50));
+        assert!(notify_body.contains(
+            r#"<notify node="netRemote.sys.audio.volume"><value><u8>50</u8></value></notify>"#
+        ));
+    }
+
+    #[test]
+    fn mode_round_trip() {
+        for kind in [
+            SourceKind::Radio,
+            SourceKind::Spotify,
+            SourceKind::Dab,
+            SourceKind::Bluetooth,
+        ] {
+            let key = mode_key(kind);
+            assert_eq!(mode_kind(key), Some(kind));
+        }
+        assert_eq!(mode_kind(9), None);
+    }
+
+    #[test]
+    fn items_de_liste() {
+        let xml = item(
+            0,
+            &[
+                ("id", NodeValue::C8(String::from("IR"))),
+                ("selectable", NodeValue::U8(1)),
+            ],
+        );
+        assert_eq!(
+            xml,
+            r#"<item key="0"><field name="id"><c8_array>IR</c8_array></field><field name="selectable"><u8>1</u8></field></item>"#
+        );
+    }
+
+    #[test]
+    fn sessions_et_notifications() {
+        let shared = FsapiShared::default();
+        let sid = shared.create_session();
+        assert!(shared.session_valid(&sid));
+        assert!(!shared.session_valid("inconnu"));
+        assert!(shared.pop_notification().is_none());
+        shared.push_notifications();
+        let first = shared.pop_notification().unwrap();
+        assert!(NOTIFY_NODES.contains(&first.as_str()));
+        // Déduplication : la file se vide en NOTIFY_NODES exactement.
+        let mut count = 1;
+        while shared.pop_notification().is_some() {
+            count += 1;
+        }
+        assert_eq!(count, NOTIFY_NODES.len());
+    }
+}

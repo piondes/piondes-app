@@ -35,6 +35,28 @@ pub async fn set_global_volume(percent: u8) -> Result<(), AudioError> {
     Ok(())
 }
 
+/// Coupe ou rétablit le son du sink par défaut (mute PipeWire).
+pub async fn set_mute(muted: bool) -> Result<(), AudioError> {
+    let output = Command::new("pactl")
+        .args([
+            "set-sink-mute",
+            "@DEFAULT_SINK@",
+            if muted { "1" } else { "0" },
+        ])
+        .output()
+        .await
+        .map_err(|err| match err.kind() {
+            std::io::ErrorKind::NotFound => AudioError::Missing,
+            _ => AudioError::Spawn(err.to_string()),
+        })?;
+    if !output.status.success() {
+        return Err(AudioError::Command(
+            String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// Applique le volume configuré au démarrage, en réessayant quelques fois :
 /// au boot du Pi, la session PipeWire peut ne pas être prête quand le
 /// service démarre. Best-effort : une erreur n'empêche pas le démarrage.

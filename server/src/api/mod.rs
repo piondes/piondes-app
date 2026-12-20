@@ -115,15 +115,16 @@ async fn get_tools(State(state): State<AppState>) -> Json<Vec<ToolStatus>> {
     )
 }
 
-/// Valeur renvoyée par l'API à la place de la clé d'API Soloist.
+/// Valeur renvoyée par l'API à la place d'un secret stocké localement.
 pub const SOLOIST_API_KEY_MASK: &str = "***masqué***";
+pub const FSAPI_PIN_MASK: &str = "***masqué***";
 
 async fn get_config(State(state): State<AppState>) -> Json<Config> {
     Json(masked_config(state.config.read().await.clone()))
 }
 
-/// Copie de configuration exposée par l'API : la clé d'API Soloist,
-/// secret stocké localement, n'est jamais renvoyée en clair.
+/// Copie de configuration exposée par l'API : la clé d'API Soloist et le
+/// PIN FSAPI, secrets stockés localement, ne sont jamais renvoyés en clair.
 fn masked_config(mut config: Config) -> Config {
     if config
         .soloist_api_key
@@ -131,6 +132,9 @@ fn masked_config(mut config: Config) -> Config {
         .is_some_and(|key| !key.is_empty())
     {
         config.soloist_api_key = Some(SOLOIST_API_KEY_MASK.to_string());
+    }
+    if !config.fsapi_pin.trim().is_empty() {
+        config.fsapi_pin = FSAPI_PIN_MASK.to_string();
     }
     config
 }
@@ -165,6 +169,7 @@ async fn put_config(
                 // La clé masquée signifie « inchangée » (elle n'est jamais
                 // renvoyée en clair) : on ignore le champ.
                 "soloist_api_key" if value.as_str() == Some(SOLOIST_API_KEY_MASK) => {}
+                "fsapi_pin" if value.as_str() == Some(FSAPI_PIN_MASK) => {}
                 // Champs pilotés par le serveur (routes dédiées) : ignorés.
                 "dab_favorites" | "dab_last_scan" | "dab_channel" => {}
                 _ => {
