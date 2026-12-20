@@ -41,12 +41,17 @@ PiOndes.
 ## Usage
 
 ```sh
-cargo run --release -- [--port 8081] [--name PiOndes] [--advertise-ip <ip-lan>]
+cargo build --release
+sudo ./target/release/undok-stub [--name PiOndes] [--advertise-ip <ip-lan>]
 ```
 
-- Le port HTTP doit être joignable depuis le téléphone (par défaut 8081).
+- **Port 80 obligatoire** : UNDOK ne permet de configurer que l'IP, pas
+  le port (les radios Frontier servent FSAPI sur 80). Port privilégié :
+  lancer en root, ou
+  `sudo setcap 'cap_net_bind_service+ep' ./target/release/undok-stub`.
 - SSDP sur le port UDP 1900 : répond aux `M-SEARCH` UNDOK et émet des
-  `NOTIFY` alive toutes les 30 s.
+  `NOTIFY` alive toutes les 30 s — la découverte automatique et la
+  configuration manuelle par IP fonctionnent toutes les deux.
 - Log complet : stdout + `./undok-stub.log` dans le répertoire courant.
 - Les clés inconnues sont répondues `FS_NODE_DOES_NOT_EXIST` en gardant
   une trace `<!-- inconnu: … -->` : le log montre exactement ce que

@@ -94,7 +94,9 @@ fn query_pairs(query: Option<&str>) -> HashMap<String, String> {
 
 #[tokio::main]
 async fn main() {
-    let mut port: u16 = 8081;
+    // Port 80 par défaut : UNDOK ne permet de configurer que l'IP, pas
+    // le port — les radios Frontier servent FSAPI sur le port 80.
+    let mut port: u16 = 80;
     let mut name = String::from("PiOndes");
     let mut advertise_ip: Option<Ipv4Addr> = None;
     let mut args = std::env::args().skip(1);
@@ -130,9 +132,22 @@ async fn main() {
         .fallback(fsapi_handler)
         .with_state(Arc::clone(&state));
 
-    let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
-        .await
-        .expect("bind HTTP");
+    let listener = match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
+        Ok(l) => l,
+        Err(err) if port < 1024 => {
+            eprintln!(
+                "Impossible d'écouter sur le port {port} (port privilégié : {err}).\n\
+                 UNDOK ne connaît que l'IP, pas le port : il faut le port 80.\n\
+                 Relancez en root : sudo ./target/release/undok-stub\n\
+                 ou autorisez le binaire : sudo setcap 'cap_net_bind_service+ep' ./target/release/undok-stub"
+            );
+            std::process::exit(1);
+        }
+        Err(err) => {
+            eprintln!("Impossible d'écouter sur le port {port} : {err}");
+            std::process::exit(1);
+        }
+    };
     axum::serve(listener, app).await.expect("serve");
 }
 
@@ -320,6 +335,20 @@ async fn fsapi_handler(State(state): State<Shared>, req: Request) -> impl IntoRe
 const FSAPI_ST: &str = "urn:schemas-frontier-silicon-com:undok:fsapi:1";
 const LEGACY_ST: &str = "urn:schemas-frontier-silicon-com:invalid:fsapi:1";
 
+/// Extrait le header `ST:` d'un M-SEARCH SSDP (insensible à la casse).
+/// Retourne None si le message n'est pas un M-SEARCH valide.
+fn msearch_st(msg: &str) -> Option<String> {
+    if !msg.starts_with("M-SEARCH") {
+        return None;
+    }
+    msg.lines().find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.trim()
+            .eq_ignore_ascii_case("st")
+            .then(|| v.trim().to_string())
+    })
+}
+
 /// Rejoint le groupe multicast SSDP (239.255.255.250:1900), répond aux
 /// M-SEARCH pour les URN UNDOK et émet des NOTIFY alive périodiques.
 async fn ssdp_responder(state: Shared) {
@@ -365,12 +394,7 @@ async fn ssdp_responder(state: Shared) {
                 if !msg.starts_with("M-SEARCH") {
                     continue;
                 }
-                let st = msg
-                    .lines()
-                    .find_map(|l| l.split_once(':').map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string())))
-                    .filter(|(k, _)| k == "st")
-                    .map(|(_, v)| v);
-                let Some(st) = st else { continue };
+                let Some(st) = msearch_st(&msg) else { continue };
                 let matches = [FSAPI_ST, LEGACY_ST, "ssdp:all", "upnp:rootdevice"];
                 if !matches.contains(&st.as_str()) {
                     continue;
@@ -383,5 +407,29 @@ async fn ssdp_responder(state: Shared) {
                 println!("SSDP : M-SEARCH (ST: {st}) de {peer}, réponse envoyée");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::msearch_st;
+
+    #[test]
+    fn extrait_le_header_st_dun_msearch() {
+        let msg = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 3\r\nST: urn:schemas-frontier-silicon-com:undok:fsapi:1\r\n\r\n";
+        assert_eq!(
+            msearch_st(msg).as_deref(),
+            Some("urn:schemas-frontier-silicon-com:undok:fsapi:1")
+        );
+    }
+
+    #[test]
+    fn ignore_les_autres_messages() {
+        assert_eq!(msearch_st("NOTIFY * HTTP/1.1\r\nST: x\r\n\r\n"), None);
+        // ST absent
+        assert_eq!(
+            msearch_st("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n\r\n"),
+            None
+        );
     }
 }
