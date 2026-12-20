@@ -111,13 +111,121 @@ const SESSION_TTL: Duration = Duration::from_secs(24 * 3600);
 struct NavShared {
     active: bool,
     /// Dossier courant : None = racine, Some(0) = favoris,
-    /// Some(1) = toutes les stations.
+    /// Some(1) = tous les éléments de la source.
     folder: Option<usize>,
 }
 
-impl NavShared {
-    /// Racine du menu Parcourir : deux dossiers, favoris et stations.
-    const FOLDERS: [&str; 2] = ["Favoris", "Toutes les stations"];
+/// Racine du menu Parcourir selon la source active : deux dossiers pour
+/// les sources navigables (radio internet, DAB+), aucune sinon.
+fn root_folders(kind: SourceKind) -> &'static [&'static str] {
+    match kind {
+        SourceKind::Dab => &["Favoris", "Tous les services"],
+        SourceKind::Radio => &["Favoris", "Toutes les stations"],
+        _ => &[],
+    }
+}
+
+/// Entrée jouable du menu Parcourir : station radio internet (URL) ou
+/// service DAB+ (canal + sid).
+#[derive(Clone)]
+enum NavPlayable {
+    Station {
+        name: String,
+        url: String,
+    },
+    Service {
+        name: String,
+        channel: String,
+        sid: String,
+    },
+}
+
+/// Entrée du niveau courant du menu Parcourir.
+enum NavEntry {
+    Folder(String),
+    Playable(NavPlayable),
+}
+
+/// Niveau courant du menu Parcourir selon la source active : racine =
+/// dossiers, sinon favoris (dossier 0) ou tous les éléments (dossier 1).
+/// Les sources non navigables (Spotify, Bluetooth, multiroom) servent
+/// une liste vide.
+async fn nav_items(state: &FsapiState) -> Vec<NavEntry> {
+    let folder = state.shared.nav.lock().unwrap().folder;
+    let Some(level) = folder else {
+        let kind = state.app.config.read().await.active_source;
+        return root_folders(kind)
+            .iter()
+            .map(|name| NavEntry::Folder((*name).to_string()))
+            .collect();
+    };
+    let kind = state.app.config.read().await.active_source;
+    match kind {
+        SourceKind::Dab => {
+            let config = state.app.config.read().await;
+            match level {
+                0 => config
+                    .dab_favorites
+                    .iter()
+                    .map(|favorite| {
+                        NavEntry::Playable(NavPlayable::Service {
+                            name: favorite.label.clone(),
+                            channel: favorite.channel.clone(),
+                            sid: favorite.sid.clone(),
+                        })
+                    })
+                    .collect(),
+                // Tous les services du dernier scan : le canal est
+                // rappelé dans le libellé (plusieurs canaux possibles).
+                _ => config
+                    .dab_last_scan
+                    .iter()
+                    .flat_map(|scan| &scan.hits)
+                    .map(|hit| {
+                        NavEntry::Playable(NavPlayable::Service {
+                            name: format!("{} ({})", hit.label, hit.channel),
+                            channel: hit.channel.clone(),
+                            sid: hit.sid.clone(),
+                        })
+                    })
+                    .collect(),
+            }
+        }
+        SourceKind::Radio => {
+            let stations = state.app.radio.stations().await;
+            match level {
+                0 => stations
+                    .into_iter()
+                    .filter(|station| station.favorite)
+                    .map(|station| {
+                        NavEntry::Playable(NavPlayable::Station {
+                            name: station.name,
+                            url: station.url,
+                        })
+                    })
+                    .collect(),
+                _ => stations
+                    .into_iter()
+                    .map(|station| {
+                        NavEntry::Playable(NavPlayable::Station {
+                            name: station.name,
+                            url: station.url,
+                        })
+                    })
+                    .collect(),
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+impl NavPlayable {
+    fn name(&self) -> &str {
+        match self {
+            Self::Station { name, .. } => name,
+            Self::Service { name, .. } => name,
+        }
+    }
 }
 
 /// Nœuds poussés en notification à chaque changement d'état global de
@@ -641,19 +749,6 @@ async fn node_value(state: &FsapiState, node: &str) -> Option<NodeValue> {
         }
         // Capacités de navigation : échantillon de la doc (u32 3).
         "netRemote.nav.caps" => return Some(NodeValue::U32(3)),
-        "netRemote.nav.numItems" => {
-            let folder = state.shared.nav.lock().unwrap().folder;
-            let count = match folder {
-                None => NavShared::FOLDERS.len(),
-                Some(0) => config
-                    .radio_stations
-                    .iter()
-                    .filter(|station| station.favorite)
-                    .count(),
-                _ => config.radio_stations.len(),
-            };
-            return Some(NodeValue::I32(count as i32));
-        }
         "netRemote.sys.net.keepConnected" => return Some(NodeValue::U8(1)),
         "netRemote.sys.audio.mute" => {
             return Some(NodeValue::U8(u8::from(state.shared.muted())));
@@ -666,6 +761,9 @@ async fn node_value(state: &FsapiState, node: &str) -> Option<NodeValue> {
     drop(config);
 
     match node {
+        // Nombre d'entrées du niveau courant du Parcourir (s32, cf.
+        // FSAPI.md) : dossiers à la racine, éléments jouables ensuite.
+        "netRemote.nav.numItems" => Some(NodeValue::I32(nav_items(state).await.len() as i32)),
         // Lecture courante : statut et métadonnées de la source active.
         "netRemote.play.status" => Some(NodeValue::U8(play_status(state).await)),
         "netRemote.play.info.name" | "netRemote.play.info.text" => {
@@ -904,27 +1002,36 @@ async fn set_node(state: &FsapiState, node: &str, value: Option<&str>) -> SetRes
         }
         "netRemote.nav.action.navigate" => {
             let index = value.parse::<i64>().unwrap_or(0);
-            let moved = {
+            // Le verrou nav est relâché avant tout await (garde non-Send).
+            let at_root = {
+                let nav = state.shared.nav.lock().unwrap();
+                nav.active && nav.folder.is_none()
+            };
+            let target = match index {
+                // -1 : retour au niveau supérieur (cf. FSAPI.md).
+                -1 => Some(None),
+                // Descente uniquement depuis la racine, dans un dossier
+                // de la source active.
+                _ if at_root => {
+                    let kind = state.app.config.read().await.active_source;
+                    let count = root_folders(kind).len() as i64;
+                    if (0..count).contains(&index) {
+                        Some(Some(index as usize))
+                    } else {
+                        None
+                    }
+                }
+                // Pas de sous-dossiers : toute autre valeur reste en place.
+                _ => None,
+            };
+            let moved = if let Some(folder) = target {
                 let mut nav = state.shared.nav.lock().unwrap();
-                if !nav.active {
-                    false
-                } else {
-                    nav.folder = match index {
-                        // -1 : retour au niveau supérieur (cf. FSAPI.md).
-                        -1 => None,
-                        // Descente uniquement depuis la racine, dans un
-                        // dossier connu.
-                        index
-                            if nav.folder.is_none()
-                                && (0..NavShared::FOLDERS.len() as i64).contains(&index) =>
-                        {
-                            Some(index as usize)
-                        }
-                        // Pas de sous-dossiers : toute autre valeur reste.
-                        _ => nav.folder,
-                    };
+                nav.active && {
+                    nav.folder = folder;
                     true
                 }
+            } else {
+                false
             };
             if moved {
                 state.shared.push_node("netRemote.nav.state");
@@ -1013,32 +1120,42 @@ async fn select_nav_item(state: &FsapiState, value: &str) {
     let Ok(index) = value.parse::<usize>() else {
         return;
     };
-    let folder = {
+    let active = {
         let nav = state.shared.nav.lock().unwrap();
-        if !nav.active {
-            return;
-        }
-        nav.folder
+        nav.active
     };
-    // À la racine, les entrées sont des dossiers : rien à jouer.
-    let Some(folder) = folder else {
+    if !active {
+        return;
+    }
+    // À la racine, les entrées sont des dossiers : rien à jouer (on y
+    // entre par nav.action.navigate, cf. FSAPI.md).
+    let entries = nav_items(state).await;
+    let Some(NavEntry::Playable(playable)) = entries.get(index) else {
         return;
     };
-    let stations = state.app.radio.stations().await;
-    let station = match folder {
-        0 => stations.into_iter().filter(|s| s.favorite).nth(index),
-        _ => stations.get(index).cloned(),
-    };
-    if let Some(station) = station {
-        crate::api::stop_other_sources(&state.app, SourceKind::Radio).await;
-        if let Err(err) = state.app.radio.play(&station.url).await {
-            tracing::warn!(error = %err, "FSAPI : station radio non jouée");
-        } else {
-            tracing::info!(name = %station.name, "FSAPI : station jouée (navigation)");
+    let playable = playable.clone();
+    match &playable {
+        NavPlayable::Station { name, url } => {
+            crate::api::stop_other_sources(&state.app, SourceKind::Radio).await;
+            if let Err(err) = state.app.radio.play(url).await {
+                tracing::warn!(error = %err, "FSAPI : station radio non jouée");
+            } else {
+                tracing::info!(name = %name, "FSAPI : station jouée (navigation)");
+            }
         }
-        state.shared.push_notifications();
-        let _ = state.app.events.send(crate::api::ws::Event::SourceChanged);
+        NavPlayable::Service { name, channel, sid } => {
+            // Comme pour les presets : la lecture (re)lance la réception
+            // sur le canal du service si nécessaire.
+            crate::api::stop_other_sources(&state.app, SourceKind::Dab).await;
+            if let Err(err) = state.app.dab.play(Some(channel), sid).await {
+                tracing::warn!(error = %err, "FSAPI : service DAB non joué");
+            } else {
+                tracing::info!(name = %name, "FSAPI : service DAB joué (navigation)");
+            }
+        }
     }
+    state.shared.push_notifications();
+    let _ = state.app.events.send(crate::api::ws::Event::SourceChanged);
 }
 
 /// Item de liste FSAPI.
@@ -1145,42 +1262,23 @@ async fn list_items(state: &FsapiState, node: &str) -> Option<Vec<String>> {
                     .collect(),
             )
         }
-        // Menu Parcourir : racine = dossiers (favoris, stations),
-        // niveaux suivants = stations (type > 0, cf. FSAPI.md).
+        // Menu Parcourir : racine = dossiers, niveaux suivants = éléments
+        // jouables de la source active (type > 0, cf. FSAPI.md).
         "netRemote.nav.list" => {
-            let folder = state.shared.nav.lock().unwrap().folder;
-            let entries: Vec<(String, bool)> = match folder {
-                None => NavShared::FOLDERS
-                    .iter()
-                    .map(|name| ((*name).to_string(), true))
-                    .collect(),
-                Some(0) => state
-                    .app
-                    .radio
-                    .stations()
-                    .await
-                    .into_iter()
-                    .filter(|station| station.favorite)
-                    .map(|station| (station.name, false))
-                    .collect(),
-                Some(_) => state
-                    .app
-                    .radio
-                    .stations()
-                    .await
-                    .into_iter()
-                    .map(|station| (station.name, false))
-                    .collect(),
-            };
+            let entries = nav_items(state).await;
             Some(
                 entries
                     .iter()
                     .enumerate()
-                    .map(|(key, (name, is_folder))| {
+                    .map(|(key, entry)| {
+                        let (name, is_folder) = match entry {
+                            NavEntry::Folder(name) => (name.clone(), true),
+                            NavEntry::Playable(playable) => (playable.name().to_string(), false),
+                        };
                         item(
                             key as u32,
                             &[
-                                ("name", NodeValue::C8(name.clone())),
+                                ("name", NodeValue::C8(name)),
                                 ("type", NodeValue::U8(u8::from(!is_folder))),
                                 ("subtype", NodeValue::U8(0)),
                             ],
@@ -1305,6 +1403,7 @@ mod tests {
                     favorite: false,
                 },
             ];
+            config.active_source = SourceKind::Radio;
         }
         let state = FsapiState {
             app: app.clone(),
@@ -1371,6 +1470,64 @@ mod tests {
         assert_eq!(
             node_value(&state, "netRemote.nav.state").await,
             Some(NodeValue::U8(0))
+        );
+    }
+
+    #[tokio::test]
+    async fn navigation_dab() {
+        let app = crate::api::tests::test_state();
+        {
+            let mut config = app.config.write().await;
+            config.active_source = SourceKind::Dab;
+            config.dab_favorites = vec![crate::sources::dab::DabFavorite {
+                channel: String::from("12A"),
+                sid: String::from("0x1002"),
+                label: String::from("France Inter"),
+            }];
+            config.dab_last_scan = Some(crate::sources::dab::DabScanResult {
+                channels_done: 1,
+                channels_total: 1,
+                hits: vec![
+                    crate::sources::dab::ScanHit {
+                        channel: String::from("12A"),
+                        sid: String::from("0x1002"),
+                        label: String::from("France Inter"),
+                        pty: None,
+                    },
+                    crate::sources::dab::ScanHit {
+                        channel: String::from("11D"),
+                        sid: String::from("0xd401"),
+                        label: String::from("FIP"),
+                        pty: None,
+                    },
+                ],
+            });
+        }
+        let state = FsapiState {
+            app: app.clone(),
+            shared: Arc::new(FsapiShared::default()),
+            port: 80,
+        };
+        set_node(&state, "netRemote.nav.state", Some("1")).await;
+        // Racine : les deux dossiers DAB.
+        let root = list_items(&state, "netRemote.nav.list").await.unwrap();
+        assert_eq!(root.len(), 2);
+        assert!(root[0].contains("Favoris"));
+        assert!(root[1].contains("Tous les services"));
+        // Favoris : le service persisté.
+        set_node(&state, "netRemote.nav.action.navigate", Some("0")).await;
+        let favorites = list_items(&state, "netRemote.nav.list").await.unwrap();
+        assert_eq!(favorites.len(), 1);
+        assert!(favorites[0].contains("France Inter"));
+        // Tous les services : les hits du dernier scan, canal inclus.
+        set_node(&state, "netRemote.nav.action.navigate", Some("-1")).await;
+        set_node(&state, "netRemote.nav.action.navigate", Some("1")).await;
+        let all = list_items(&state, "netRemote.nav.list").await.unwrap();
+        assert_eq!(all.len(), 2);
+        assert!(all[1].contains("FIP (11D)"));
+        assert_eq!(
+            node_value(&state, "netRemote.nav.numItems").await,
+            Some(NodeValue::I32(2))
         );
     }
 }
