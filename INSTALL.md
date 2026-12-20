@@ -33,9 +33,11 @@ est servie sur le port 8080.
    
 # Snapcast
 #   sudo apt install snapclient snapserver
+   # for 32bit https://github.com/snapcast/snapcast/releases/download/v0.35.0/snapserver_0.35.0-1_armhf_trixie_with-pipewire.deb
    wget https://github.com/snapcast/snapcast/releases/download/v0.35.0/snapserver_0.35.0-1_arm64_trixie_with-pipewire.deb
-  wget https://github.com/snapcast/snapcast/releases/download/v0.35.0/snapclient_0.35.0-1_arm64_trixie_with-pipewire.deb
-  sudo dpkg -i snapserver_0.35.0-1_arm64_trixie_with-pipewire.deb
+   # for 32bit https://github.com/snapcast/snapcast/releases/download/v0.35.0/snapclient_0.35.0-1_armhf_trixie_with-pipewire.deb
+   wget https://github.com/snapcast/snapcast/releases/download/v0.35.0/snapclient_0.35.0-1_arm64_trixie_with-pipewire.deb
+   sudo dpkg -i snapserver_0.35.0-1_arm64_trixie_with-pipewire.deb
    sudo dpkg -i snapclient_0.35.0-1_arm64_trixie_with-pipewire.deb
    sudo apt-get -f install
    sudo systemctl disable --now snapserver
@@ -43,8 +45,8 @@ est servie sur le port 8080.
    systemctl is-enabled snapserver
    systemctl is-enabled snapclient
 # Soloist
+   # for ARM 32 bits https://soloist-builds.spotifycdn.com/soloist_release_arm32.tar.gz pour 32 bit rpi 1 et 2
    wget https://soloist-builds.spotifycdn.com/soloist_release_arm64.tar.gz
-   # https://soloist-builds.spotifycdn.com/soloist_release_arm32.tar.gz pour 32 bit rpi 1 et 2
    tar -xzf soloist_release_arm64.tar.gz
 #   sudo mv soloist /usr/local/bin/
    sudo install -m 0755 soloist /usr/local/bin/soloist
