@@ -61,7 +61,7 @@ sudo apt-get update
 sudo apt-get install -y \
   pipewire pipewire-audio wireplumber pulseaudio-utils \
   libspa-0.2-bluetooth \
-  bluez \
+  bluez rfkill \
   snapclient \
   libusb-1.0-0 usbutils
 
@@ -83,6 +83,16 @@ if [ -f "${MAIN_CONF}" ]; then
   fi
   sudo systemctl restart bluetooth
   echo "BlueZ : AutoEnable=true (adaptateur allumé au démarrage)"
+fi
+
+# 3bis. rfkill : un blocage soft persisté (état sauvegardé par systemd-rfkill,
+#    hérité d'un blocage antérieur) rend l'adaptateur muet pour BlueZ
+#    (« off-blocked », power on impossible). Débloque pour l'usage enceinte.
+if command -v rfkill >/dev/null 2>&1; then
+  if rfkill list bluetooth 2>/dev/null | grep -q "Soft blocked: yes\|Hard blocked: yes"; then
+    sudo rfkill unblock bluetooth
+    echo "rfkill : Bluetooth débloqué"
+  fi
 fi
 
 # 4. Configuration persistée de l'application.
