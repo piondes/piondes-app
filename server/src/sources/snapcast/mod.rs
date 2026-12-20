@@ -29,6 +29,19 @@ use crate::{
     sources::{SourceKind, SourceStatus},
 };
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MultiroomAutostart {
+    /// Pas de démarrage automatique : l'IHM pilote (défaut).
+    #[default]
+    Off,
+    /// Au lancement de piondes, rejoint le snapserver configuré.
+    Host,
+    /// Au lancement de piondes, cherche un snapserver sur le réseau
+    /// (mDNS, service « _snapcast._tcp ») et le rejoint dès qu'il paraît.
+    Mdns,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum MultiroomError {
     #[error("aucun snapserver configuré : renseignez son adresse dans les réglages")]
@@ -88,6 +101,10 @@ pub struct MultiroomStatus {
     pub latency: u16,
     /// Dernier évènement de connexion informatif.
     pub detail: Option<String>,
+    /// Le snapserver diffuse : le client reçoit un flux audio.
+    pub receiving: bool,
+    /// Recherche mDNS d'un snapserver en cours (mode « mdns »).
+    pub discovery: bool,
     /// Snapserver local lancé par piondes (mode « serveur »).
     pub server: ServerStatus,
     /// Mode partage (sources locales -> snapserver).
@@ -100,6 +117,14 @@ struct MultiroomState {
     child: Option<Child>,
     connected: bool,
     detail: Option<String>,
+    // Flux reçu du snapserver (battement « No chunks available »).
+    receiving: bool,
+    // Recherche mDNS en cours (annulée par un lancement manuel).
+    discovery: bool,
+    // Hôte effectivement rejoint (configuré ou découvert en mDNS).
+    joined_host: Option<String>,
+    // Port effectivement rejoint (découvert en mDNS le cas échéant).
+    joined_port: Option<u16>,
     // Serveur local
     server_child: Option<Child>,
     server_detail: Option<String>,
@@ -122,6 +147,9 @@ pub struct MultiroomManager {
     starting: Mutex<()>,
     /// Tâche pompe PCM (parec -> TCP snapserver), à arrêter au partage off.
     pump: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Appelé quand un flux arrive du snapserver : l'exclusivité des
+    /// sources coupe les autres flux (câblé dans main.rs).
+    stream_started_hook: RwLock<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl MultiroomManager {
@@ -137,12 +165,29 @@ impl MultiroomManager {
             state: Mutex::new(MultiroomState::default()),
             starting: Mutex::new(()),
             pump: Mutex::new(None),
+            stream_started_hook: RwLock::new(None),
         })
+    }
+
+    /// Hook « un flux arrive du snapserver » : câblé dans main.rs pour
+    /// couper les autres sources (même principe que Spotify/Bluetooth).
+    pub async fn set_stream_started_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+        *self.stream_started_hook.write().await = Some(hook);
     }
 
     /// État complet.
     pub async fn status(&self) -> MultiroomStatus {
-        let (running, connected, detail, server, sharing) = {
+        let (
+            running,
+            connected,
+            detail,
+            receiving,
+            discovery,
+            joined_host,
+            joined_port,
+            server,
+            sharing,
+        ) = {
             let mut state = self.state.lock().await;
             let share_running = self.parec_alive(&mut state).await;
             let share_port = self.config.read().await.snapserver_share_port;
@@ -161,6 +206,10 @@ impl MultiroomManager {
                 self.child_alive(&mut state).await,
                 state.connected,
                 state.detail.clone(),
+                state.receiving,
+                state.discovery,
+                state.joined_host.clone(),
+                state.joined_port,
                 server,
                 sharing,
             )
@@ -169,14 +218,18 @@ impl MultiroomManager {
         MultiroomStatus {
             running,
             connected,
-            host: config
-                .snapserver_host
-                .clone()
-                .map(|h| h.trim().to_string())
-                .filter(|h| !h.is_empty()),
-            port: config.snapserver_port,
+            host: joined_host.or_else(|| {
+                config
+                    .snapserver_host
+                    .clone()
+                    .map(|h| h.trim().to_string())
+                    .filter(|h| !h.is_empty())
+            }),
+            port: joined_port.unwrap_or(config.snapserver_port),
             latency: config.snapclient_latency,
             detail,
+            receiving,
+            discovery,
             server,
             sharing,
         }
@@ -206,6 +259,15 @@ impl MultiroomManager {
                 &[("client", client_path), ("server", server_path)],
             );
         }
+        if status.discovery && !status.running {
+            return SourceStatus::coded(
+                SourceKind::Multiroom,
+                true,
+                String::from("recherche d'un snapserver sur le réseau (mDNS)…"),
+                "multiroom_searching",
+                &[],
+            );
+        }
         if !status.running {
             return match &status.host {
                 Some(host) => SourceStatus::coded(
@@ -223,6 +285,15 @@ impl MultiroomManager {
                     &[],
                 ),
             };
+        }
+        if status.receiving {
+            return SourceStatus::coded(
+                SourceKind::Multiroom,
+                true,
+                String::from("reçoit un flux du snapserver"),
+                "multiroom_receiving",
+                &[("host", status.host.clone().unwrap_or_default())],
+            );
         }
         if status.connected {
             return SourceStatus::coded(
@@ -248,11 +319,7 @@ impl MultiroomManager {
     /// Rejoint le snapserver configuré. Redémarre le client s'il tournait
     /// déjà : un POST applique les réglages courants.
     pub async fn start(self: &Arc<Self>) -> Result<MultiroomStatus, MultiroomError> {
-        let _guard = self.starting.lock().await;
-        // Un POST redémarre avec les réglages courants.
-        self.stop().await;
-
-        let (host, port, latency, path, player) = {
+        let (host, port) = {
             let config = self.config.read().await;
             let host = config
                 .snapserver_host
@@ -260,9 +327,24 @@ impl MultiroomManager {
                 .map(|h| h.trim().to_string())
                 .filter(|h| !h.is_empty())
                 .ok_or(MultiroomError::NoHost)?;
+            (host, config.snapserver_port)
+        };
+        self.join_host(host, port).await
+    }
+
+    /// Rejoint un snapserver précis (hôte configuré ou découvert en mDNS).
+    async fn join_host(
+        self: &Arc<Self>,
+        host: String,
+        port: u16,
+    ) -> Result<MultiroomStatus, MultiroomError> {
+        let _guard = self.starting.lock().await;
+        // Un POST redémarre avec les réglages courants.
+        self.stop().await;
+
+        let (latency, path, player) = {
+            let config = self.config.read().await;
             (
-                host,
-                config.snapserver_port,
                 config.snapclient_latency,
                 config.snapclient_path.clone(),
                 config.snapclient_player.trim().to_string(),
@@ -307,16 +389,22 @@ impl MultiroomManager {
         let mut child = child;
         let stderr = child.stderr.take();
 
-        let mut state = self.state.lock().await;
-        state.child = Some(child);
-        state.connected = false;
-        state.detail = Some(format!("connexion à {host}:{port} en cours"));
-        drop(state);
+        {
+            let mut state = self.state.lock().await;
+            state.child = Some(child);
+            state.connected = false;
+            state.receiving = false;
+            // Un lancement manuel annule une recherche mDNS en cours.
+            state.discovery = false;
+            state.joined_host = Some(host.clone());
+            state.joined_port = Some(port);
+            state.detail = Some(format!("connexion à {host}:{port} en cours"));
+        }
         tracing::info!(host = %host, port, "snapclient lancé : rejoint le multiroom");
 
         if let Some(stderr) = stderr {
             // Tâche détachée : vit aussi longtemps que le processus et
-            // maintient l'état de connexion.
+            // maintient l'état de connexion + la détection de flux.
             let manager = Arc::clone(self);
             tokio::spawn(async move {
                 manager.watch_logs(stderr).await;
@@ -326,7 +414,75 @@ impl MultiroomManager {
         Ok(self.status().await)
     }
 
-    /// Quitte le multiroom : arrête snapclient.
+    /// Démarrage automatique selon la configuration : appelé au lancement
+    /// du serveur. « host » rejoint le snapserver configuré, « mdns »
+    /// cherche un snapserver sur le réseau jusqu'à en trouver un.
+    pub async fn autostart(self: &Arc<Self>) {
+        let mode = self.config.read().await.multiroom_autostart;
+        match mode {
+            MultiroomAutostart::Off => {}
+            MultiroomAutostart::Host => {
+                tracing::info!("démarrage automatique du multiroom (hôte configuré)");
+                if let Err(err) = self.start().await {
+                    tracing::warn!(error = %err, "démarrage automatique du multiroom impossible");
+                }
+            }
+            MultiroomAutostart::Mdns => {
+                tracing::info!("démarrage automatique du multiroom (recherche mDNS)");
+                self.start_mdns().await;
+            }
+        }
+    }
+
+    /// Cherche un snapserver sur le réseau (mDNS « _snapcast._tcp ») et
+    /// le rejoint dès qu'il apparaît. La recherche persiste jusqu'à
+    /// trouver un serveur — ou jusqu'à ce qu'un lancement manuel prenne
+    /// la main (drapeau « discovery » retiré).
+    pub async fn start_mdns(self: &Arc<Self>) {
+        {
+            let mut state = self.state.lock().await;
+            state.discovery = true;
+            state.detail = Some(String::from(
+                "recherche d'un snapserver sur le réseau (mDNS)…",
+            ));
+        }
+        let _ = self.events.send(Event::SourceChanged);
+        let manager = Arc::clone(self);
+        tokio::spawn(async move {
+            loop {
+                let found = tokio::task::spawn_blocking(discover_snapserver)
+                    .await
+                    .unwrap_or(None);
+                let searching = {
+                    let state = manager.state.lock().await;
+                    state.discovery
+                };
+                if !searching {
+                    // Un lancement manuel a pris la main : la recherche
+                    // s'arrête là.
+                    return;
+                }
+                match found {
+                    Some((host, port)) => {
+                        tracing::info!(host = %host, port, "snapserver découvert sur le réseau");
+                        {
+                            let mut state = manager.state.lock().await;
+                            state.discovery = false;
+                        }
+                        if let Err(err) = manager.join_host(host, port).await {
+                            tracing::warn!(error = %err, "connexion au snapserver découvert impossible");
+                        }
+                        return;
+                    }
+                    None => {
+                        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                    }
+                }
+            }
+        });
+    }
+
+    /// Quitte le multiroom : arrête snapclient et toute recherche mDNS.
     pub async fn stop(&self) -> MultiroomStatus {
         {
             let mut state = self.state.lock().await;
@@ -336,6 +492,11 @@ impl MultiroomManager {
                 tracing::info!("snapclient arrêté");
             }
             state.connected = false;
+            state.receiving = false;
+            // Un arrêt manuel annule aussi une recherche mDNS en cours.
+            state.discovery = false;
+            state.joined_host = None;
+            state.joined_port = None;
             state.detail = None;
         }
         let _ = self.events.send(Event::SourceChanged);
@@ -682,10 +843,35 @@ impl MultiroomManager {
     }
 
     /// Consomme les logs de snapclient pour maintenir l'état réel :
-    /// « Connected to » / « Failed to connect » / déconnexions.
-    async fn watch_logs(&self, stderr: tokio::process::ChildStderr) {
+    /// « Connected to » / « Failed to connect » / déconnexions, et la
+    /// réception d'un flux.
+    ///
+    /// Détection de flux : connecté mais silencieux, snapclient émet
+    /// « No chunks available » chaque seconde tant qu'aucun chunk
+    /// n'arrive ; quand le serveur diffuse, ces lignes cessent. Un
+    /// silence de plus de `IDLE_TICK_TIMEOUT` équivaut donc à « un flux
+    /// est reçu » (front montant : le hook coupe les autres sources).
+    async fn watch_logs(self: &Arc<Self>, stderr: tokio::process::ChildStderr) {
+        const IDLE_TICK_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(2600);
         let mut reader = BufReader::new(stderr).lines();
-        while let Ok(Some(line)) = reader.next_line().await {
+        loop {
+            let line = tokio::time::timeout(IDLE_TICK_TIMEOUT, reader.next_line()).await;
+            let line = match line {
+                Ok(Ok(Some(line))) => line,
+                Ok(Ok(None)) | Ok(Err(_)) => return, // fin du processus
+                Err(_) => {
+                    // Pas de ligne depuis IDLE_TICK_TIMEOUT : connecté, le
+                    // flux circule (sinon « No chunks available » aurait
+                    // été émis chaque seconde).
+                    self.set_receiving(true).await;
+                    continue;
+                }
+            };
+            if line.contains("No chunks available") {
+                // Battement d'inactivité : aucun flux en cours.
+                self.set_receiving(false).await;
+                continue;
+            }
             let connected = if line.contains("Connected to") {
                 Some(true)
             } else if line.contains("Failed to connect")
@@ -696,16 +882,48 @@ impl MultiroomManager {
                 None
             };
             if let Some(connected) = connected {
-                let mut state = self.state.lock().await;
-                state.connected = connected;
-                state.detail = Some(
-                    line.split_once(") ")
-                        .map(|(_, rest)| rest.to_string())
-                        .unwrap_or(line.clone()),
-                );
-                drop(state);
+                {
+                    let mut state = self.state.lock().await;
+                    state.connected = connected;
+                    state.receiving = false;
+                    state.detail = Some(
+                        line.split_once(") ")
+                            .map(|(_, rest)| rest.to_string())
+                            .unwrap_or(line.clone()),
+                    );
+                }
                 let _ = self.events.send(Event::SourceChanged);
             }
+        }
+    }
+
+    /// Transitions du flux reçu : front montant = hook d'exclusivité
+    /// (sauf si le partage est actif : le flux serait alors notre propre
+    /// écho poussé au snapserver, et couper les sources tuerait la
+    /// diffusion partagée).
+    async fn set_receiving(self: &Arc<Self>, receiving: bool) {
+        let hook = {
+            let mut state = self.state.lock().await;
+            if state.receiving == receiving {
+                return;
+            }
+            state.receiving = receiving;
+            let share_active = state.parec.is_some();
+            let hook = if receiving && !share_active {
+                self.stream_started_hook.read().await.clone()
+            } else {
+                None
+            };
+            hook
+        };
+        let _ = self.events.send(Event::SourceChanged);
+        if receiving {
+            tracing::info!("multiroom : un flux arrive du snapserver");
+            if let Some(hook) = hook {
+                hook();
+            }
+        } else {
+            tracing::info!("multiroom : le flux du snapserver s'est arrêté");
         }
     }
 
@@ -738,6 +956,53 @@ impl MultiroomManager {
             None => false,
         }
     }
+}
+
+/// Cherche un snapserver sur le réseau via mDNS (service « _snapcast._tcp »,
+/// annoncé par tout snapserver via Avahi). Bloquant (~20 s max) : appelé
+/// depuis un `spawn_blocking`. Retourne (adresse, port) du premier trouvé.
+fn discover_snapserver() -> Option<(String, u16)> {
+    use mdns_sd::{ServiceDaemon, ServiceEvent};
+    use std::time::Duration;
+
+    let daemon = ServiceDaemon::new().ok()?;
+    let receiver = daemon
+        .browse("_snapcast._tcp.local.")
+        .inspect_err(
+            |err| tracing::warn!(error = %err, "démarrage de la recherche mDNS impossible"),
+        )
+        .ok()?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let mut found = None;
+    while found.is_none() && std::time::Instant::now() < deadline {
+        let timeout = deadline.saturating_duration_since(std::time::Instant::now());
+        match receiver.recv_timeout(timeout) {
+            Ok(ServiceEvent::ServiceResolved(info)) => {
+                // Adresse IPv4 de préférence (snapclient la gère mieux).
+                let address = info
+                    .get_addresses()
+                    .iter()
+                    .find_map(|ip| match ip.to_ip_addr() {
+                        std::net::IpAddr::V4(v4) => Some(v4.to_string()),
+                        std::net::IpAddr::V6(_) => None,
+                    })
+                    .or_else(|| {
+                        info.get_addresses()
+                            .iter()
+                            .next()
+                            .map(|ip| ip.to_ip_addr().to_string())
+                    });
+                if let Some(address) = address {
+                    tracing::info!(service = %info.get_fullname(), "service snapcast mDNS résolu");
+                    found = Some((address, info.get_port()));
+                }
+            }
+            Ok(_) => {}
+            Err(_) => break, // délai dépassé ou canal fermé
+        }
+    }
+    let _ = daemon.shutdown();
+    found
 }
 
 /// Exécute pactl et retourne sa sortie standard trimée.

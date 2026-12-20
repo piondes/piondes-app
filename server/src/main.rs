@@ -136,6 +136,33 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             .await;
     }
 
+    // Exclusivité des sources, côté multiroom : quand le snapclient reçoit
+    // un flux du snapserver (quelqu'un diffuse dans une autre pièce), les
+    // sources locales sont coupées — Spotify en pause, radios et Bluetooth
+    // arrêtés. Symétrique des hooks Spotify/Bluetooth. À enregistrer avant
+    // l'autostart : le watcher de logs l'appelle.
+    {
+        let spotify = state.spotify.clone();
+        let dab = state.dab.clone();
+        let radio = state.radio.clone();
+        let bluetooth = state.bluetooth.clone();
+        state
+            .multiroom
+            .set_stream_started_hook(Arc::new(move || {
+                let spotify = spotify.clone();
+                let dab = dab.clone();
+                let radio = radio.clone();
+                let bluetooth = bluetooth.clone();
+                tokio::spawn(async move {
+                    spotify.pause_if_playing().await;
+                    dab.stop_playback().await;
+                    radio.stop_playback().await;
+                    bluetooth.stop_playback().await;
+                });
+            }))
+            .await;
+    }
+
     let app = api::router(state.clone());
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -166,6 +193,17 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         });
     } else {
         tracing::info!(path = %soloist_path, "Soloist absent : pas de démarrage automatique");
+    }
+
+    // Démarrage automatique du multiroom selon la configuration persistée :
+    // « host » rejoint le snapserver configuré, « mdns » cherche un snapserver
+    // sur le réseau (service « _snapcast._tcp ») jusqu'à en trouver un.
+    // Tâche détachée : la recherche ne bloque pas l'écoute HTTP.
+    {
+        let multiroom = state.multiroom.clone();
+        tokio::spawn(async move {
+            multiroom.autostart().await;
+        });
     }
 
     let server = axum::serve(listener, app).with_graceful_shutdown(shutdown_signal());

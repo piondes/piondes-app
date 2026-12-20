@@ -107,6 +107,21 @@ export const useMultiroomStore = defineStore('multiroom', () => {
     }
   }
 
+  /** Enregistre le démarrage automatique (persisté côté serveur) :
+   * appliqué au prochain lancement de piondes. */
+  async function saveAutostart(mode: 'off' | 'host' | 'mdns') {
+    loading.value = true
+    error.value = null
+    try {
+      await updateConfig({ multiroom_autostart: mode })
+      status.value = await fetchMultiroomStatus()
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+    } finally {
+      loading.value = false
+    }
+  }
+
   return {
     status,
     loading,
@@ -118,5 +133,6 @@ export const useMultiroomStore = defineStore('multiroom', () => {
     setSharing,
     startServer,
     stopServer,
+    saveAutostart,
   }
 })

@@ -18,6 +18,8 @@ export default {
     bt_streaming: 'en streaming : {name} ({codec})',
     bt_visible: 'visible en tant que « {alias} »',
     bt_hidden: '« {alias} » (non visible)',
+    multiroom_searching: 'recherche d’un snapserver sur le réseau (mDNS)…',
+    multiroom_receiving: 'reçoit un flux du snapserver',
     multiroom_missing: 'snapclient et snapserver introuvables ({client}, {server})',
     multiroom_not_started: 'non démarré (snapserver {host})',
     multiroom_no_server: 'aucun snapserver configuré',
@@ -117,6 +119,8 @@ export default {
     connected: 'Connecté au multiroom',
     connecting: 'En cours de connexion',
     notStarted: 'Non démarré',
+    searching: 'Recherche d’un snapserver en cours (mDNS)',
+    receiving: 'Reçoit un flux du snapserver',
     noServer: 'aucun snapserver configuré',
     server: 'snapserver {host}:{port}',
     join: 'Rejoindre',
@@ -131,7 +135,13 @@ export default {
     player: 'Lecteur',
     saveAndJoin: 'Enregistrer et rejoindre',
     manualNote:
-      'Rien ne démarre tout seul : le client snapcast et le partage se lancent uniquement depuis cette page. Latence 0 = défaut du serveur ; augmentez-la si le son sature sur le réseau Wi-Fi.',
+      'Latence 0 = défaut du serveur ; augmentez-la si le son sature sur le réseau Wi-Fi. Sans démarrage automatique (ci-dessous), le client se lance uniquement depuis cette page.',
+    autostartLabel: 'Démarrage automatique au lancement du serveur',
+    autostartOff: 'Aucun',
+    autostartHost: 'Serveur configuré',
+    autostartMdns: 'Découverte mDNS (recherche sur le réseau)',
+    autostartNote:
+      'Choix enregistré et conservé après redémarrage : au lancement de piondes, le snapclient rejoint le serveur configuré ou cherche un snapserver sur le réseau (mDNS). Quand un flux arrive, les autres sources sont coupées.',
     serverTitle: 'Serveur Snapcast local',
     serverRunning:
       'À l’écoute : les autres pièces se connectent au port {port}',

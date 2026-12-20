@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
+import { fetchConfig } from '@/api/client'
 import { useMultiroomStore } from '@/stores/multiroom'
 
 const mr = useMultiroomStore()
@@ -10,6 +11,7 @@ const host = ref('')
 const port = ref(1704)
 const latency = ref(0)
 const player = ref('pipewire')
+const autostart = ref<'off' | 'host' | 'mdns'>('off')
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
 onMounted(async () => {
@@ -18,6 +20,7 @@ onMounted(async () => {
   port.value = mr.status?.port ?? 1704
   latency.value = mr.status?.latency ?? 0
   player.value = 'pipewire'
+  autostart.value = (await fetchConfig()).multiroom_autostart
   pollTimer = setInterval(() => {
     void mr.loadStatus()
   }, 5000)
@@ -63,11 +66,15 @@ function leave() {
       <div class="min-w-0">
         <h2 class="text-base font-medium"
           :class="mr.status?.connected ? 'text-emerald-200' : 'text-slate-200'">
-          {{ mr.status?.connected
-            ? t('multiroom.connected')
-            : mr.status?.running
-              ? t('multiroom.connecting')
-              : t('multiroom.notStarted') }}
+          {{ mr.status?.receiving
+            ? t('multiroom.receiving')
+            : mr.status?.discovery
+              ? t('multiroom.searching')
+              : mr.status?.connected
+                ? t('multiroom.connected')
+                : mr.status?.running
+                  ? t('multiroom.connecting')
+                  : t('multiroom.notStarted') }}
         </h2>
         <p class="mt-1 truncate text-xs text-slate-400">
           <template v-if="mr.status?.host">
@@ -158,6 +165,24 @@ function leave() {
     </form>
     <p class="mt-2 text-xs text-slate-500">
       {{ t('multiroom.manualNote') }}
+    </p>
+    <div class="mt-4 flex flex-wrap items-end gap-3 border-t border-slate-800 pt-4">
+      <label class="flex flex-1 flex-col gap-1 text-sm text-slate-300">
+        {{ t('multiroom.autostartLabel') }}
+        <select
+          v-model="autostart"
+          class="rounded border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+          :disabled="mr.loading"
+          @change="mr.saveAutostart(autostart)"
+        >
+          <option value="off">{{ t('multiroom.autostartOff') }}</option>
+          <option value="host">{{ t('multiroom.autostartHost') }}</option>
+          <option value="mdns">{{ t('multiroom.autostartMdns') }}</option>
+        </select>
+      </label>
+    </div>
+    <p class="mt-2 text-xs text-slate-500">
+      {{ t('multiroom.autostartNote') }}
     </p>
   </section>
 

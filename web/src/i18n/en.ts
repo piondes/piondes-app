@@ -20,6 +20,8 @@ export default {
     bt_streaming: 'streaming: {name} ({codec})',
     bt_visible: 'visible as “{alias}”',
     bt_hidden: '“{alias}” (not visible)',
+    multiroom_searching: 'searching for a snapserver on the network (mDNS)…',
+    multiroom_receiving: 'receiving a stream from the snapserver',
     multiroom_missing: 'snapclient and snapserver not found ({client}, {server})',
     multiroom_not_started: 'not started (snapserver {host})',
     multiroom_no_server: 'no snapserver configured',
@@ -118,6 +120,8 @@ export default {
     connected: 'Connected to multiroom',
     connecting: 'Connecting',
     notStarted: 'Not started',
+    searching: 'Searching for a snapserver (mDNS)',
+    receiving: 'Receiving a stream from the snapserver',
     noServer: 'no snapserver configured',
     server: 'snapserver {host}:{port}',
     join: 'Join',
@@ -132,7 +136,13 @@ export default {
     player: 'Player',
     saveAndJoin: 'Save and join',
     manualNote:
-      'Nothing starts on its own: the snapcast client and sharing only start from this page. Latency 0 = server default; raise it if the sound breaks up on Wi-Fi.',
+      'Latency 0 = server default; raise it if the sound breaks up on Wi-Fi. Without automatic startup (below), the client only starts from this page.',
+    autostartLabel: 'Automatic startup when the server launches',
+    autostartOff: 'None',
+    autostartHost: 'Configured server',
+    autostartMdns: 'mDNS discovery (search the network)',
+    autostartNote:
+      'Saved and kept across restarts: when piondes starts, the snapclient joins the configured server or searches for a snapserver on the network (mDNS). When a stream arrives, the other sources are stopped.',
     serverTitle: 'Local Snapcast server',
     serverRunning: 'Listening: other rooms connect on port {port}',
     serverStopped:

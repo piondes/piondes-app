@@ -7,7 +7,10 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::sources::{dab::DabFavorite, dab::DabScanResult, radio::RadioStation, SourceKind};
+use crate::sources::{
+    dab::DabFavorite, dab::DabScanResult, radio::RadioStation, snapcast::MultiroomAutostart,
+    SourceKind,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -34,6 +37,9 @@ pub struct Config {
     pub snapserver_share_port: u16,
     /// Chemin du binaire snapserver (multiroom, serveur local).
     pub snapserver_path: String,
+    /// Démarrage du snapclient au lancement de piondes : aucun, hôte
+    /// configuré, ou découverte d'un snapserver sur le réseau (mDNS).
+    pub multiroom_autostart: MultiroomAutostart,
     /// Port de l'API WebSocket locale de Soloist (cf. sa documentation).
     pub soloist_ws_port: u16,
     /// Chemin du binaire Soloist (téléchargé depuis Spotify for Developers).
@@ -89,6 +95,7 @@ impl Default for Config {
             snapclient_latency: 0,
             snapserver_share_port: 4953,
             snapserver_path: String::from("snapserver"),
+            multiroom_autostart: MultiroomAutostart::default(),
             soloist_ws_port: 8300,
             soloist_path: String::from("/usr/local/bin/soloist"),
             soloist_device_name: String::from("PiOndes"),

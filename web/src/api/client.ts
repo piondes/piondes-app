@@ -27,6 +27,8 @@ export interface AppConfig {
   snapclient_latency: number
   snapserver_share_port: number
   snapserver_path: string
+  /** Démarrage automatique du snapclient au lancement de piondes. */
+  multiroom_autostart: 'off' | 'host' | 'mdns'
   soloist_ws_port: number
   soloist_path: string
   soloist_device_name: string
@@ -438,6 +440,10 @@ export interface MultiroomStatus {
   port: number
   latency: number
   detail: string | null
+  /** Le snapserver diffuse : le client reçoit un flux audio. */
+  receiving: boolean
+  /** Recherche mDNS d'un snapserver en cours. */
+  discovery: boolean
   server: ServerStatus
   sharing: ShareStatus
 }
