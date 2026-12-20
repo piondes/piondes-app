@@ -89,6 +89,13 @@ if [ -f "${MAIN_CONF}" ]; then
   else
     sudo sed -i "/^\[General\]/a Class = 0x240428" "${MAIN_CONF}"
   fi
+  # Visibilité permanente : par défaut BlueZ coupe la découverte au bout
+  # de 3 minutes (DiscoverableTimeout = 180).
+  if grep -qE "^#?[[:space:]]*DiscoverableTimeout[[:space:]]*=" "${MAIN_CONF}"; then
+    sudo sed -i -E "s/^#?[[:space:]]*DiscoverableTimeout[[:space:]]*=.*/DiscoverableTimeout = 0/" "${MAIN_CONF}"
+  else
+    sudo sed -i "/^\[General\]/a DiscoverableTimeout = 0" "${MAIN_CONF}"
+  fi
   sudo systemctl restart bluetooth
   echo "BlueZ : AutoEnable=true, Class=0x240428 (enceinte audio)"
 fi

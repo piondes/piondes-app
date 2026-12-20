@@ -266,6 +266,14 @@ impl BluetoothManager {
                 .map_err(zbus::Error::from)?;
         }
         if let Some(discoverable) = discoverable {
+            if discoverable {
+                // Visibilité permanente : sans timeout 0, BlueZ coupe la
+                // découverte au bout de 3 minutes (défaut 180 s).
+                adapter
+                    .set_property("DiscoverableTimeout", 0u32)
+                    .await
+                    .map_err(zbus::Error::from)?;
+            }
             adapter
                 .set_property("Discoverable", discoverable)
                 .await
@@ -577,6 +585,13 @@ impl BluetoothManager {
             .set_property("Alias", config.bluetooth_name.clone())
             .await
             .map_err(zbus::Error::from)?;
+        if config.bluetooth_discoverable {
+            // Visibilité permanente (timeout 0), cf. set_settings.
+            adapter
+                .set_property("DiscoverableTimeout", 0u32)
+                .await
+                .map_err(zbus::Error::from)?;
+        }
         adapter
             .set_property("Discoverable", config.bluetooth_discoverable)
             .await
