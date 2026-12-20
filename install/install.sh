@@ -76,13 +76,21 @@ sudo udevadm trigger
 #    et BlueZ refuse Discoverable (« org.bluez.Error.Failed: Not Powered »).
 MAIN_CONF=/etc/bluetooth/main.conf
 if [ -f "${MAIN_CONF}" ]; then
-  if grep -qE "^#?AutoEnable=" "${MAIN_CONF}"; then
-    sudo sed -i -E "s/^#?AutoEnable=.*/AutoEnable=true/" "${MAIN_CONF}"
+  if grep -qE "^#?[[:space:]]*AutoEnable[[:space:]]*=" "${MAIN_CONF}"; then
+    sudo sed -i -E "s/^#?[[:space:]]*AutoEnable[[:space:]]*=.*/AutoEnable=true/" "${MAIN_CONF}"
   else
     sudo sed -i "/^\[Policy\]/a AutoEnable=true" "${MAIN_CONF}"
   fi
+  # Classe d'appareil « enceinte audio » (Audio + Rendering, majeure
+  # Audio/Video, mineure HiFi) : sans elle, les téléphones affichent un
+  # profil « téléphone » au lieu de l'enceinte.
+  if grep -qE "^#?[[:space:]]*Class[[:space:]]*=" "${MAIN_CONF}"; then
+    sudo sed -i -E "s/^#?[[:space:]]*Class[[:space:]]*=.*/Class = 0x240428/" "${MAIN_CONF}"
+  else
+    sudo sed -i "/^\[General\]/a Class = 0x240428" "${MAIN_CONF}"
+  fi
   sudo systemctl restart bluetooth
-  echo "BlueZ : AutoEnable=true (adaptateur allumé au démarrage)"
+  echo "BlueZ : AutoEnable=true, Class=0x240428 (enceinte audio)"
 fi
 
 # 3bis. rfkill : un blocage soft persisté (état sauvegardé par systemd-rfkill,

@@ -28,6 +28,8 @@ est servie sur le port 8080.
    sudo apt update && sudo apt full-upgrade -y
    sudo apt install --no-install-recommends pipewire pipewire-alsa pipewire-pulse wireplumber
    sudo apt install libspa-0.2-bluetooth
+   sudo apt install -y rfkill
+
    
 # Snapcast
 #   sudo apt install snapclient snapserver
