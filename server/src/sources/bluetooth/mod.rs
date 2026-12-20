@@ -436,20 +436,13 @@ impl BluetoothManager {
         Ok(())
     }
 
-    /// Connexion au bus système, application de la configuration et boucle
-    /// de signaux. Retourne Ok quand le watcher se termine proprement,
-    /// Err pour retenter.
-    async fn connect_and_watch(&self) -> Result<(), zbus::Error> {
-        let connection = zbus::Connection::system().await?;
-
-        // Agent d'appairage NoInputNoOutput : tout est accepté sans
-        // confirmation, comme une enceinte sans écran.
-        let object_server = connection.object_server();
+    /// Enregistre l'agent d'appairage auprès de bluetoothd. À refaire après
+    /// chaque redémarrage du démon : l'enregistrement vit dans bluetoothd.
+    async fn register_agent(&self, connection: &zbus::Connection) -> Result<(), zbus::Error> {
         let agent_path = zbus::zvariant::ObjectPath::try_from(AGENT_PATH)
             .map_err(|err| zbus::Error::Handshake(err.to_string()))?;
-        let _ = object_server.at(agent_path.clone(), PairingAgent).await;
         let agent_manager =
-            zbus::Proxy::new(&connection, BLUEZ, ROOT_PATH, "org.bluez.AgentManager1").await?;
+            zbus::Proxy::new(connection, BLUEZ, ROOT_PATH, "org.bluez.AgentManager1").await?;
         agent_manager
             .call_method("RegisterAgent", &(agent_path.clone(), "NoInputNoOutput"))
             .await?;
@@ -459,6 +452,24 @@ impl BluetoothManager {
         {
             tracing::warn!(error = %err, "agent BlueZ non déclaré par défaut");
         }
+        Ok(())
+    }
+
+    /// Connexion au bus système, application de la configuration et boucle
+    /// de signaux. Retourne Ok quand le watcher se termine proprement,
+    /// Err pour retenter.
+    async fn connect_and_watch(&self) -> Result<(), zbus::Error> {
+        let connection = zbus::Connection::system().await?;
+
+        // Agent d'appairage NoInputNoOutput : tout est accepté sans
+        // confirmation, comme une enceinte sans écran. Un échec ici
+        // (bluetoothd pas encore démarré) est fatal pour ce watcher : il
+        // sera retenté par la boucle de supervision.
+        let object_server = connection.object_server();
+        let agent_path = zbus::zvariant::ObjectPath::try_from(AGENT_PATH)
+            .map_err(|err| zbus::Error::Handshake(err.to_string()))?;
+        let _ = object_server.at(agent_path, PairingAgent).await;
+        self.register_agent(&connection).await?;
 
         // Les réglages persistés s'appliquent dès que l'adaptateur est
         // prêt (au boot du Pi, le firmware Bluetooth peut charger après
@@ -494,6 +505,17 @@ impl BluetoothManager {
             .build();
         let mut removed =
             zbus::MessageStream::for_match_rule(objects_rule, &connection, None).await?;
+        // Redémarrage de bluetoothd : l'agent enregistré et les réglages
+        // de l'adaptateur sont perdus (ils vivent dans le démon). On
+        // détecte son retour via NameOwnerChanged pour tout rétablir.
+        let owner_rule = zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .interface("org.freedesktop.DBus")?
+            .member("NameOwnerChanged")?
+            .arg(0, BLUEZ)?
+            .build();
+        let mut bluez_owner =
+            zbus::MessageStream::for_match_rule(owner_rule, &connection, None).await?;
         // Tick périodique : relit l'état et retente l'application des
         // réglages (auto-réparation, cf. maybe_apply_settings).
         let mut tick = tokio::time::interval(Duration::from_secs(10));
@@ -516,6 +538,24 @@ impl BluetoothManager {
                         "org.bluez.Device1" | "org.bluez.Adapter1" => {
                             // Adapter1 : renommage/visibilité modifiés hors UI.
                             // Device1 : connexion, appairage, trust...
+                            // Appairage réussi : l'appareil devient de confiance
+                            // — sans cela, chaque connexion entrante exigerait
+                            // une autorisation d'agent (rejet si l'agent manque).
+                            if interface == "org.bluez.Device1"
+                                && changed.get("Paired").cloned().and_then(|v| bool::try_from(v).ok())
+                                    == Some(true)
+                            {
+                                if let Some(address) = message
+                                    .header()
+                                    .path()
+                                    .and_then(|p| address_from_device_path(p.as_str()))
+                                {
+                                    tracing::info!(address = %address, "appareil appairé : marqué de confiance");
+                                    if let Err(err) = self.set_trusted(&address, true).await {
+                                        tracing::warn!(error = %err, address = %address, "appareil appairé non marqué de confiance");
+                                    }
+                                }
+                            }
                             if let Err(err) = self.refresh(&connection).await {
                                 tracing::warn!(error = %err, "état BlueZ non rafraîchi");
                             }
@@ -544,6 +584,28 @@ impl BluetoothManager {
                     let _ = message?;
                     if let Err(err) = self.refresh(&connection).await {
                         tracing::warn!(error = %err, "état BlueZ non rafraîchi");
+                    }
+                }
+                Some(message) = bluez_owner.next() => {
+                    let message = message?;
+                    let Ok((_, old_owner, new_owner)) = message
+                        .body()
+                        .deserialize::<(String, String, String)>()
+                    else {
+                        continue;
+                    };
+                    if !new_owner.is_empty() {
+                        tracing::info!("bluetoothd redémarré : réenregistrement de l'agent et des réglages");
+                        if let Err(err) = self.register_agent(&connection).await {
+                            tracing::warn!(error = %err, "agent BlueZ non réenregistré");
+                        }
+                        self.state.write().await.settings_applied = false;
+                        if let Err(err) = self.refresh(&connection).await {
+                            tracing::warn!(error = %err, "état BlueZ non rafraîchi");
+                        }
+                        self.maybe_apply_settings(&connection).await;
+                    } else if !old_owner.is_empty() {
+                        tracing::info!("bluetoothd arrêté");
                     }
                 }
                 _ = tick.tick() => {
@@ -810,6 +872,17 @@ fn property_bool(properties: &std::collections::HashMap<String, OwnedValue>, key
         .cloned()
         .and_then(|v| bool::try_from(v).ok())
         .unwrap_or(false)
+}
+
+/// Extrait l'adresse MAC d'un chemin BlueZ de device :
+/// /org/bluez/hci0/dev_E8_78_29_C3_98_CE → E8:78:29:C3:98:CE.
+fn address_from_device_path(path: &str) -> Option<String> {
+    let mac = path.rsplit('/').next()?.strip_prefix("dev_")?;
+    if mac.len() == 17 && mac.bytes().filter(|b| *b == b'_').count() == 5 {
+        Some(mac.replace('_', ":"))
+    } else {
+        None
+    }
 }
 
 /// Interface BlueZ par nom (les clés sont des OwnedInterfaceName).
