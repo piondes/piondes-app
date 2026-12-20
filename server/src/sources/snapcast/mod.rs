@@ -882,8 +882,14 @@ impl MultiroomManager {
                 None
             };
             if let Some(connected) = connected {
+                // snapclient retente la connexion chaque seconde tant que le
+                // serveur manque : ne notifier que les transitions réelles,
+                // sinon un événement par seconde fait clignoter l'IHM.
                 {
                     let mut state = self.state.lock().await;
+                    if state.connected == connected {
+                        continue;
+                    }
                     state.connected = connected;
                     state.receiving = false;
                     state.detail = Some(

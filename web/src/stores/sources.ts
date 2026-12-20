@@ -33,6 +33,21 @@ export const useSourcesStore = defineStore('sources', () => {
     }
   }
 
+  /**
+   * Resynchronisation silencieuse (événements temps réel) : mêmes données
+   * que load() mais sans faire clignoter l'indicateur « chargement » de
+   * l'en-tête à chaque événement serveur.
+   */
+  async function resync() {
+    try {
+      const [cfg, srcs] = await Promise.all([fetchConfig(), fetchSources()])
+      config.value = cfg
+      statuses.value = srcs
+    } catch {
+      // Silencieux : la prochaine tentative suit le prochain événement.
+    }
+  }
+
   /** Applique un instantané reçu par le WebSocket (message `init`). */
   function applySnapshot(cfg: AppConfig, srcs: SourceStatus[]) {
     config.value = cfg
@@ -66,6 +81,7 @@ export const useSourcesStore = defineStore('sources', () => {
     activeSource,
     volume,
     load,
+    resync,
     applySnapshot,
     setActiveSource,
     setVolume,

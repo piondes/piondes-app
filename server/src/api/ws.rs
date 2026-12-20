@@ -16,7 +16,7 @@ use super::AppState;
 /// Les noms des variantes (suffixe `Changed`) sont le protocole WebSocket :
 /// le front les filtre sous la forme `*_changed`.
 #[allow(clippy::enum_variant_names)]
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
     ConfigChanged,
@@ -54,20 +54,57 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
     }
 
     let mut events = state.events.subscribe();
+    // Coalescence : les sources peuvent émettre en rafale (propriétés D-Bus,
+    // logs de processus retentant chaque seconde...). On attend une fenêtre
+    // de calme de 150 ms et n'envoie chaque type d'événement qu'une fois —
+    // le front resynchronise tout son état de toute façon.
+    const QUIET_WINDOW: std::time::Duration = std::time::Duration::from_millis(150);
     loop {
-        match events.recv().await {
-            Ok(event) => {
-                let Ok(payload) = serde_json::to_string(&event) else {
-                    continue;
-                };
-                if socket.send(Message::Text(payload.into())).await.is_err() {
-                    return;
-                }
-            }
+        let event = match events.recv().await {
+            Ok(event) => event,
             Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                 tracing::warn!(skipped, "client WebSocket lent, événements perdus");
+                continue;
             }
             Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+        };
+        let mut pending = vec![event];
+        let quiet = tokio::time::sleep(QUIET_WINDOW);
+        tokio::pin!(quiet);
+        loop {
+            tokio::select! {
+                _ = &mut quiet => break,
+                next = events.recv() => match next {
+                    Ok(event) => {
+                        if !pending.contains(&event) {
+                            pending.push(event);
+                        }
+                        quiet.as_mut().reset(tokio::time::Instant::now());
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        flush(&mut socket, &pending).await;
+                        return;
+                    }
+                }
+            }
+        }
+        if !flush(&mut socket, &pending).await {
+            return;
         }
     }
+}
+
+/// Envoie les événements coalescés (types dédupliqués, ordre préservé).
+/// Retourne false si le socket est cassé.
+async fn flush(socket: &mut WebSocket, pending: &[Event]) -> bool {
+    for event in pending {
+        let Ok(payload) = serde_json::to_string(event) else {
+            continue;
+        };
+        if socket.send(Message::Text(payload.into())).await.is_err() {
+            return false;
+        }
+    }
+    true
 }

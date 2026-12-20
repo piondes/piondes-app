@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, RouterLink, RouterView } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 
@@ -19,10 +19,31 @@ function switchLocale(value: string) {
   }
 }
 
+// Volume global : pendant le drag, la valeur affichée reste locale —
+// une resynchronisation serveur ne doit pas faire « sauter » le curseur
+// sous le doigt de l'utilisateur.
+const draggingVolume = ref(false)
+const draggedVolume = ref(50)
+let volumeSendTimer: ReturnType<typeof setTimeout> | null = null
+
 const volume = computed({
-  get: () => store.config?.volume ?? 50,
-  set: (value: number) => void store.setVolume(value),
+  get: () => (draggingVolume.value ? draggedVolume.value : store.config?.volume ?? 50),
+  set: (value: number) => {
+    draggedVolume.value = value
+    // Débondé : un PATCH par pixel de drag inonderait le serveur et
+    // déclencherait autant d'événements temps réel.
+    if (volumeSendTimer) clearTimeout(volumeSendTimer)
+    volumeSendTimer = setTimeout(() => void store.setVolume(value), 120)
+  },
 })
+
+// Événements serveur : resynchronisation débondée et silencieuse — les
+// rafales d'événements coalescées (ou non) ne font pas clignoter l'UI.
+let resyncTimer: ReturnType<typeof setTimeout> | null = null
+function scheduleResync() {
+  if (resyncTimer) clearTimeout(resyncTimer)
+  resyncTimer = setTimeout(() => void store.resync(), 300)
+}
 
 let realtime: { close: () => void } | null = null
 
@@ -30,15 +51,14 @@ onMounted(async () => {
   await store.load()
   realtime = connectRealtime({
     onInit: (config, sources) => store.applySnapshot(config, sources),
-    onEvent: () => {
-      // Un événement serveur signifie que l'état a changé : on resynchronise.
-      void store.load()
-    },
+    onEvent: scheduleResync,
   })
 })
 
 onUnmounted(() => {
   realtime?.close()
+  if (resyncTimer) clearTimeout(resyncTimer)
+  if (volumeSendTimer) clearTimeout(volumeSendTimer)
 })
 </script>
 
@@ -89,6 +109,10 @@ onUnmounted(() => {
               min="0"
               max="100"
               class="w-full accent-emerald-500"
+              @pointerdown="draggingVolume = true"
+              @pointerup="draggingVolume = false"
+              @pointercancel="draggingVolume = false"
+              @change="draggingVolume = false"
             >
             <span class="w-8 text-right text-xs tabular-nums text-slate-400">{{ volume }}</span>
           </div>
