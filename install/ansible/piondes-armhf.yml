@@ -98,9 +98,6 @@
           - libmp3lame-dev
           - xxd
           - plocate
-          # Compilation sur le Pi (si pas de binaire cross-compilé)
-          - nodejs
-          - npm
 
     # --- Snapcast : paquets .deb de la release GitHub (avec PipeWire) -------
     - name: Snapcast — télécharger snapserver
@@ -214,6 +211,15 @@
     - name: PiOndes — compilation sur le Pi (aucun binaire fourni)
       when: piondes_binary | length == 0
       block:
+        # Node.js ne sert qu'à compiler le front sur le Pi ; avec un
+        # binaire cross-compilé, le front est déjà embarqué (rust-embed).
+        - name: Compilation locale — installer Node.js et npm
+          ansible.builtin.apt:
+            state: present
+            name:
+              - nodejs
+              - npm
+
         - name: Rust — installer rustup pour l'utilisateur
           ansible.builtin.shell: |
             set -o pipefail
