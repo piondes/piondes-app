@@ -28,6 +28,7 @@ use crate::sources::SourceKind;
 pub enum NodeValue {
     U8(u8),
     U32(u32),
+    I32(i32),
     C8(String),
 }
 
@@ -36,6 +37,7 @@ impl NodeValue {
         match self {
             Self::U8(v) => format!("<u8>{v}</u8>"),
             Self::U32(v) => format!("<u32>{v}</u32>"),
+            Self::I32(v) => format!("<s32>{v}</s32>"),
             Self::C8(v) => format!("<c8_array>{}</c8_array>", xml_escape(v)),
         }
     }
@@ -91,12 +93,29 @@ fn session_missing() -> axum::response::Response {
 /// UNDOK recrée la sienne en cas de besoin).
 const SESSION_TTL: Duration = Duration::from_secs(24 * 3600);
 
-/// État partagé du serveur FSAPI : sessions et mute (le mute PipeWire
-/// n'est pas persisté dans la configuration).
+/// État de navigation UNDOK (« Parcourir ») : activé par SET nav.state,
+/// positionné dans l'arbre par SET nav.action.navigate. Réinitialisé à
+/// chaque changement de mode (cf. FSAPI.md).
+#[derive(Default)]
+struct NavShared {
+    active: bool,
+    /// Dossier courant : None = racine, Some(0) = favoris,
+    /// Some(1) = toutes les stations.
+    folder: Option<usize>,
+}
+
+impl NavShared {
+    /// Racine du menu Parcourir : deux dossiers, favoris et stations.
+    const FOLDERS: [&str; 2] = ["Favoris", "Toutes les stations"];
+}
+
+/// État partagé du serveur FSAPI : sessions, mute (le mute PipeWire
+/// n'est pas persisté dans la configuration) et navigation.
 #[derive(Default)]
 pub struct FsapiShared {
     sessions: Mutex<HashMap<String, Instant>>,
     muted: Mutex<bool>,
+    nav: Mutex<NavShared>,
 }
 
 impl FsapiShared {
@@ -270,16 +289,23 @@ async fn fsapi_list(
     if !auth_ok(&state, params.get("pin")).await {
         return (StatusCode::FORBIDDEN, "mauvais PIN").into_response();
     }
-    // LIST_GET_NEXT/<node>/<index> : l'index est ignoré — nos listes
-    // tiennent toujours dans une seule page.
+    // LIST_GET_NEXT/<node>/<index> : l'index de départ est appliqué
+    // (les items renvoyés portent des clés > index), pour que le
+    // client qui pagine ne reçoive pas la liste entière à chaque fois.
     let Some(node) = rest.split('/').next() else {
         return (StatusCode::NOT_FOUND, "chemin de liste invalide").into_response();
     };
+    let start = rest
+        .split('/')
+        .nth(1)
+        .and_then(|index| index.parse::<i64>().ok())
+        .unwrap_or(-1);
+    let skip = usize::try_from(start + 1).unwrap_or(0);
     let items = list_items(&state, node).await;
     let body = match items {
         Some(items) => format!(
             "<fsapiResponse><status>FS_OK</status>{}<listend/></fsapiResponse>",
-            items.join("")
+            items.into_iter().skip(skip).collect::<Vec<_>>().join("")
         ),
         None => node_missing(node),
     };
@@ -526,7 +552,24 @@ async fn node_value(state: &FsapiState, node: &str) -> Option<NodeValue> {
             return Some(NodeValue::U8(0));
         }
         "netRemote.play.rate" => return Some(NodeValue::U8(1)),
-        "netRemote.nav.state" => return Some(NodeValue::U8(0)),
+        "netRemote.nav.state" => {
+            return Some(NodeValue::U8(u8::from(
+                state.shared.nav.lock().unwrap().active,
+            )));
+        }
+        "netRemote.nav.numItems" => {
+            let folder = state.shared.nav.lock().unwrap().folder;
+            let count = match folder {
+                None => NavShared::FOLDERS.len(),
+                Some(0) => config
+                    .radio_stations
+                    .iter()
+                    .filter(|station| station.favorite)
+                    .count(),
+                _ => config.radio_stations.len(),
+            };
+            return Some(NodeValue::I32(count as i32));
+        }
         "netRemote.sys.net.keepConnected" => return Some(NodeValue::U8(1)),
         "netRemote.sys.audio.mute" => {
             return Some(NodeValue::U8(u8::from(state.shared.muted())));
@@ -693,6 +736,13 @@ async fn set_node(state: &FsapiState, node: &str, value: Option<&str>) -> SetRes
             let Some(kind) = mode_kind(key) else {
                 return SetResult::Missing;
             };
+            // Chaque changement de mode réinitialise la navigation
+            // (cf. FSAPI.md : le menu Parcourir repart de la racine).
+            {
+                let mut nav = state.shared.nav.lock().unwrap();
+                nav.active = false;
+                nav.folder = None;
+            }
             let saved = {
                 let mut config = state.app.config.write().await;
                 if config.active_source == kind {
@@ -753,6 +803,38 @@ async fn set_node(state: &FsapiState, node: &str, value: Option<&str>) -> SetRes
         "netRemote.nav.action.selectPreset" => {
             select_preset(state, value).await;
         }
+        // Menu Parcourir : activation, descente/remontée, sélection.
+        "netRemote.nav.state" => {
+            let active = value == "1";
+            let mut nav = state.shared.nav.lock().unwrap();
+            nav.active = active;
+            nav.folder = None;
+            tracing::info!(active, "FSAPI : navigation UNDOK");
+        }
+        "netRemote.nav.action.navigate" => {
+            let index = value.parse::<i64>().unwrap_or(0);
+            let mut nav = state.shared.nav.lock().unwrap();
+            if !nav.active {
+                return SetResult::Ok;
+            }
+            nav.folder = match index {
+                // -1 : retour au niveau supérieur (cf. FSAPI.md).
+                -1 => None,
+                // Descente uniquement depuis la racine, dans un dossier connu.
+                index
+                    if nav.folder.is_none()
+                        && (0..NavShared::FOLDERS.len() as i64).contains(&index) =>
+                {
+                    Some(index as usize)
+                }
+                // Pas de sous-dossiers : toute autre valeur reste en place.
+                _ => nav.folder,
+            };
+            tracing::info!(?index, folder = ?nav.folder, "FSAPI : navigation");
+        }
+        "netRemote.nav.action.selectItem" => {
+            select_nav_item(state, value).await;
+        }
         // Nœuds de configuration que l'app écrit à la connexion : acceptés
         // sans effet (le nom du contrôleur est journalisé).
         "netRemote.sys.info.controllerName" => {
@@ -760,7 +842,6 @@ async fn set_node(state: &FsapiState, node: &str, value: Option<&str>) -> SetRes
         }
         "netRemote.sys.net.keepConnected"
         | "netRemote.sys.cfg.irAutoPlayFlag"
-        | "netRemote.nav.state"
         | "netRemote.nav.preset.delete"
         | "netRemote.sys.audio.eqPreset"
         | "netRemote.sys.info.friendlyName" => {}
@@ -821,6 +902,41 @@ async fn select_preset(state: &FsapiState, key: &str) {
         _ => {}
     }
     let _ = state.app.events.send(crate::api::ws::Event::SourceChanged);
+}
+
+/// Sélection d'une entrée du menu Parcourir : lance la station radio
+/// correspondante. On y entre dans les dossiers par nav.action.navigate ;
+/// selectItem ne joue que les stations (type > 0, cf. FSAPI.md). Comme
+/// l'UI, la lecture coupe les autres sources.
+async fn select_nav_item(state: &FsapiState, value: &str) {
+    let Ok(index) = value.parse::<usize>() else {
+        return;
+    };
+    let folder = {
+        let nav = state.shared.nav.lock().unwrap();
+        if !nav.active {
+            return;
+        }
+        nav.folder
+    };
+    // À la racine, les entrées sont des dossiers : rien à jouer.
+    let Some(folder) = folder else {
+        return;
+    };
+    let stations = state.app.radio.stations().await;
+    let station = match folder {
+        0 => stations.into_iter().filter(|s| s.favorite).nth(index),
+        _ => stations.get(index).cloned(),
+    };
+    if let Some(station) = station {
+        crate::api::stop_other_sources(&state.app, SourceKind::Radio).await;
+        if let Err(err) = state.app.radio.play(&station.url).await {
+            tracing::warn!(error = %err, "FSAPI : station radio non jouée");
+        } else {
+            tracing::info!(name = %station.name, "FSAPI : station jouée (navigation)");
+        }
+        let _ = state.app.events.send(crate::api::ws::Event::SourceChanged);
+    }
 }
 
 /// Item de liste FSAPI.
@@ -927,6 +1043,50 @@ async fn list_items(state: &FsapiState, node: &str) -> Option<Vec<String>> {
                     .collect(),
             )
         }
+        // Menu Parcourir : racine = dossiers (favoris, stations),
+        // niveaux suivants = stations (type > 0, cf. FSAPI.md).
+        "netRemote.nav.list" => {
+            let folder = state.shared.nav.lock().unwrap().folder;
+            let entries: Vec<(String, bool)> = match folder {
+                None => NavShared::FOLDERS
+                    .iter()
+                    .map(|name| ((*name).to_string(), true))
+                    .collect(),
+                Some(0) => state
+                    .app
+                    .radio
+                    .stations()
+                    .await
+                    .into_iter()
+                    .filter(|station| station.favorite)
+                    .map(|station| (station.name, false))
+                    .collect(),
+                Some(_) => state
+                    .app
+                    .radio
+                    .stations()
+                    .await
+                    .into_iter()
+                    .map(|station| (station.name, false))
+                    .collect(),
+            };
+            Some(
+                entries
+                    .iter()
+                    .enumerate()
+                    .map(|(key, (name, is_folder))| {
+                        item(
+                            key as u32,
+                            &[
+                                ("name", NodeValue::C8(name.clone())),
+                                ("type", NodeValue::U8(u8::from(!is_folder))),
+                                ("subtype", NodeValue::U8(0)),
+                            ],
+                        )
+                    })
+                    .collect(),
+            )
+        }
         _ => None,
     }
 }
@@ -1024,5 +1184,72 @@ mod tests {
         assert_eq!(pairs[0].1, "netRemote.play.info.name");
         assert_eq!(pairs[1].1, "a b c");
         assert!(query_pairs(None).is_empty());
+    }
+
+    #[tokio::test]
+    async fn navigation_undok() {
+        let app = crate::api::tests::test_state();
+        {
+            let mut config = app.config.write().await;
+            config.radio_stations = vec![
+                crate::sources::radio::RadioStation {
+                    name: String::from("France Inter"),
+                    url: String::from("http://example.com/inter"),
+                    favorite: true,
+                },
+                crate::sources::radio::RadioStation {
+                    name: String::from("Fip"),
+                    url: String::from("http://example.com/fip"),
+                    favorite: false,
+                },
+            ];
+        }
+        let state = FsapiState {
+            app: app.clone(),
+            shared: Arc::new(FsapiShared::default()),
+            port: 80,
+        };
+        // Inactive par défaut : le Parcourir d'UNDOK l'active d'abord.
+        assert_eq!(
+            node_value(&state, "netRemote.nav.state").await,
+            Some(NodeValue::U8(0))
+        );
+        set_node(&state, "netRemote.nav.state", Some("1")).await;
+        assert_eq!(
+            node_value(&state, "netRemote.nav.state").await,
+            Some(NodeValue::U8(1))
+        );
+        // Racine : les deux dossiers.
+        assert_eq!(
+            node_value(&state, "netRemote.nav.numItems").await,
+            Some(NodeValue::I32(2))
+        );
+        let root = list_items(&state, "netRemote.nav.list").await.unwrap();
+        assert_eq!(root.len(), 2);
+        assert!(root[0].contains("Favoris"));
+        assert!(root[0].contains("<u8>0</u8>"));
+        // Descente dans les favoris : une station (type > 0).
+        set_node(&state, "netRemote.nav.action.navigate", Some("0")).await;
+        assert_eq!(
+            node_value(&state, "netRemote.nav.numItems").await,
+            Some(NodeValue::I32(1))
+        );
+        let favorites = list_items(&state, "netRemote.nav.list").await.unwrap();
+        assert_eq!(favorites.len(), 1);
+        assert!(favorites[0].contains("France Inter"));
+        assert!(favorites[0].contains("<u8>1</u8>"));
+        // Retour à la racine, puis « toutes les stations » : deux entrées.
+        set_node(&state, "netRemote.nav.action.navigate", Some("-1")).await;
+        set_node(&state, "netRemote.nav.action.navigate", Some("1")).await;
+        assert_eq!(
+            node_value(&state, "netRemote.nav.numItems").await,
+            Some(NodeValue::I32(2))
+        );
+        // Un changement de mode réinitialise la navigation.
+        set_node(&state, "netRemote.sys.mode", Some("2")).await;
+        assert_eq!(
+            node_value(&state, "netRemote.nav.state").await,
+            Some(NodeValue::U8(0))
+        );
     }
 }
