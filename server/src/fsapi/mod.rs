@@ -9,7 +9,7 @@
 
 pub mod ssdp;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -73,6 +73,17 @@ fn ok_empty() -> String {
     "<fsapiResponse><status>FS_OK</status></fsapiResponse>".to_string()
 }
 
+/// Notification livrée par GET_NOTIFIES : le nœud a changé, avec sa
+/// valeur (format tiwilliam/fsapi : `<notify node=...>` + valeur).
+/// C'est ce signal qui dit à UNDOK qu'une navigation est prête ou
+/// qu'un état a bougé : sans lui, l'active puis s'annule en boucle.
+fn notify(node: &str, value: &NodeValue) -> String {
+    format!(
+        r#"<fsapiResponse><status>FS_OK</status><notify node="{node}"><value>{}</value></notify></fsapiResponse>"#,
+        value.xml()
+    )
+}
+
 /// Réponse d'erreur de nœud inconnu : tolérée par UNDOK (validée par le
 /// spike) — mieux vaut l'annoncer que d'inventer une valeur fausse.
 fn node_missing(node: &str) -> String {
@@ -109,13 +120,31 @@ impl NavShared {
     const FOLDERS: [&str; 2] = ["Favoris", "Toutes les stations"];
 }
 
+/// Nœuds poussés en notification à chaque changement d'état global de
+/// piondes : le set qu'UNDOK relit en GET_MULTIPLE après un notify.
+const NOTIFY_NODES: &[&str] = &[
+    "netRemote.sys.mode",
+    "netRemote.sys.power",
+    "netRemote.sys.audio.volume",
+    "netRemote.sys.audio.mute",
+    "netRemote.play.status",
+    "netRemote.play.info.name",
+    "netRemote.play.info.text",
+    "netRemote.play.info.artist",
+    "netRemote.play.info.album",
+    "netRemote.play.info.graphicUri",
+    "netRemote.nav.state",
+];
+
 /// État partagé du serveur FSAPI : sessions, mute (le mute PipeWire
-/// n'est pas persisté dans la configuration) et navigation.
+/// n'est pas persisté dans la configuration), navigation et file de
+/// notifications livrées aux polls GET_NOTIFIES.
 #[derive(Default)]
 pub struct FsapiShared {
     sessions: Mutex<HashMap<String, Instant>>,
     muted: Mutex<bool>,
     nav: Mutex<NavShared>,
+    notify_queue: Mutex<VecDeque<String>>,
 }
 
 impl FsapiShared {
@@ -146,6 +175,26 @@ impl FsapiShared {
         }
     }
 
+    /// Enfile un nœud à notifier (dédupliqué) : livré au prochain poll.
+    fn push_node(&self, node: &str) {
+        let mut queue = self.notify_queue.lock().unwrap();
+        if !queue.contains(&node.to_string()) {
+            queue.push_back(node.to_string());
+        }
+    }
+
+    /// Enfile le set complet de nœuds d'état (changement global).
+    fn push_notifications(&self) {
+        for node in NOTIFY_NODES {
+            self.push_node(node);
+        }
+    }
+
+    /// Défile un nœud à notifier, s'il y en a.
+    fn pop_notification(&self) -> Option<String> {
+        self.notify_queue.lock().unwrap().pop_front()
+    }
+
     fn muted(&self) -> bool {
         *self.muted.lock().unwrap()
     }
@@ -163,6 +212,23 @@ pub struct FsapiState {
     pub app: AppState,
     pub shared: Arc<FsapiShared>,
     pub port: u16,
+}
+
+/// Pompe événements → notifications : tout changement d'état de piondes
+/// (volume, source, lecture...) est poussé aux clients UNDOK en attente.
+pub fn spawn_event_pump(state: &FsapiState) {
+    let mut events = state.app.events.subscribe();
+    let shared = Arc::clone(&state.shared);
+    tokio::spawn(async move {
+        loop {
+            match events.recv().await {
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    shared.push_notifications();
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            }
+        }
+    });
 }
 
 pub fn router(state: FsapiState) -> Router {
@@ -414,13 +480,10 @@ fn percent_decode(value: &str) -> String {
     String::from_utf8_lossy(&decoded).into_owned()
 }
 
-/// Polling d'événements : répond toujours immédiatement FS_OK vide,
-/// comme le stub validé par le spike — l'app re-poll de son propre
-/// rythme et rafraîchit l'état via GET_MULTIPLE. Deux écarts au
-/// comportement validé cassaient UNDOK : le long-poll 25 s
-/// (FS_TIMEOUT, abandon ~4 s après l'initialisation) et la livraison
-/// de notifications `<notify>` depuis la file (l'app se fermait
-/// brutalement en phase de polling, format jamais exercé par le spike).
+/// Polling d'événements : répond immédiatement — une notification en
+/// attente s'il y en a une, sinon FS_OK vide, et l'app re-poll.
+/// Le long-poll 25 s (FS_TIMEOUT) cassait UNDOK (abandon ~4 s après
+/// l'initialisation) : réponse immédiate validée par le spike.
 async fn get_notifies(
     State(state): State<FsapiState>,
     Query(params): Params,
@@ -433,6 +496,11 @@ async fn get_notifies(
     };
     if !state.shared.session_valid(sid) {
         return session_missing();
+    }
+    while let Some(node) = state.shared.pop_notification() {
+        if let Some(value) = node_value(&state, &node).await {
+            return xml_response(notify(&node, &value));
+        }
     }
     xml_response(ok_empty())
 }
@@ -804,33 +872,47 @@ async fn set_node(state: &FsapiState, node: &str, value: Option<&str>) -> SetRes
             select_preset(state, value).await;
         }
         // Menu Parcourir : activation, descente/remontée, sélection.
+        // Chaque mouvement pousse une notification nav.state : c'est ce
+        // signal qui dit à l'app que la navigation est prête — sans lui,
+        // elle active puis s'annule en boucle (~500 ms d'attente).
         "netRemote.nav.state" => {
             let active = value == "1";
-            let mut nav = state.shared.nav.lock().unwrap();
-            nav.active = active;
-            nav.folder = None;
+            {
+                let mut nav = state.shared.nav.lock().unwrap();
+                nav.active = active;
+                nav.folder = None;
+            }
+            state.shared.push_node("netRemote.nav.state");
             tracing::info!(active, "FSAPI : navigation UNDOK");
         }
         "netRemote.nav.action.navigate" => {
             let index = value.parse::<i64>().unwrap_or(0);
-            let mut nav = state.shared.nav.lock().unwrap();
-            if !nav.active {
-                return SetResult::Ok;
-            }
-            nav.folder = match index {
-                // -1 : retour au niveau supérieur (cf. FSAPI.md).
-                -1 => None,
-                // Descente uniquement depuis la racine, dans un dossier connu.
-                index
-                    if nav.folder.is_none()
-                        && (0..NavShared::FOLDERS.len() as i64).contains(&index) =>
-                {
-                    Some(index as usize)
+            let moved = {
+                let mut nav = state.shared.nav.lock().unwrap();
+                if !nav.active {
+                    false
+                } else {
+                    nav.folder = match index {
+                        // -1 : retour au niveau supérieur (cf. FSAPI.md).
+                        -1 => None,
+                        // Descente uniquement depuis la racine, dans un
+                        // dossier connu.
+                        index
+                            if nav.folder.is_none()
+                                && (0..NavShared::FOLDERS.len() as i64).contains(&index) =>
+                        {
+                            Some(index as usize)
+                        }
+                        // Pas de sous-dossiers : toute autre valeur reste.
+                        _ => nav.folder,
+                    };
+                    true
                 }
-                // Pas de sous-dossiers : toute autre valeur reste en place.
-                _ => nav.folder,
             };
-            tracing::info!(?index, folder = ?nav.folder, "FSAPI : navigation");
+            if moved {
+                state.shared.push_node("netRemote.nav.state");
+                tracing::info!(?index, "FSAPI : navigation");
+            }
         }
         "netRemote.nav.action.selectItem" => {
             select_nav_item(state, value).await;
@@ -935,6 +1017,7 @@ async fn select_nav_item(state: &FsapiState, value: &str) {
         } else {
             tracing::info!(name = %station.name, "FSAPI : station jouée (navigation)");
         }
+        state.shared.push_notifications();
         let _ = state.app.events.send(crate::api::ws::Event::SourceChanged);
     }
 }
@@ -1219,6 +1302,13 @@ mod tests {
             node_value(&state, "netRemote.nav.state").await,
             Some(NodeValue::U8(1))
         );
+        // L'activation pousse la notification qui dit à l'app que le
+        // menu est prêt (sans elle : activation/désactivation en boucle).
+        assert_eq!(
+            state.shared.pop_notification().as_deref(),
+            Some("netRemote.nav.state")
+        );
+        assert!(state.shared.pop_notification().is_none());
         // Racine : les deux dossiers.
         assert_eq!(
             node_value(&state, "netRemote.nav.numItems").await,
