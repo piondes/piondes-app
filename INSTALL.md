@@ -139,13 +139,20 @@ Les étapes des sections 2 à 4 sont automatisées par deux playbooks
   **arm32**.
 
 ```sh
-# 64 bits, avec un binaire cross-compilé sur le PC (cf. §3.A) :
+# 64 bits, binaire de la release GitHub (défaut) :
 ansible-playbook -i <ip-du-pi>, install/ansible/piondes-aarch64.yml \
-  -u <user-ssh> -K -e piondes_binary=server/target/aarch64-unknown-linux-gnu/release/piondes
+  -u <user-ssh> -K
 
-# 32 bits, compilation sur le Pi (rustup et Node.js installés par le playbook) :
+# 32 bits, binaire de la release GitHub (défaut) :
 ansible-playbook -i <ip-du-pi>, install/ansible/piondes-armhf.yml -u <user-ssh> -K
 ```
+
+Par défaut, le serveur est téléchargé depuis la **release GitHub**
+(`piondes_release`, défaut `v0.2.0` — mettez la variable à jour à
+chaque nouvelle release, ou `-e piondes_release=v0.3.0`). Avec un
+binaire cross-compilé sur votre PC, la variable `piondes_binary`
+reste prioritaire ; pour compiler sur le Pi, passez
+`-e piondes_release=` (vide).
 
 **Login et mot de passe sudo** : le login est l'utilisateur SSH
 (`-u <user-ssh>`, il devient aussi l'utilisateur du service piondes),
