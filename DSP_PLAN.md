@@ -57,13 +57,14 @@ actifs. Résultats :
 | **snapclient** | Process tué avec son flux, mais **relancé par piondes** (surveillance existante) ; se reconnecte seul au snapserver et son stream de sortie revient dès que le serveur émet des données |
 | **snapserver** | **Indifférent** — serveur TCP pur, ne dépend pas de PipeWire côté daemon |
 | **Partage multiroom** | **Cassé par le restart** : le sink virtuel `module-null-sink` est chargé dans le daemon et meurt avec lui ; piondes détecte l'échec de la pompe et restaure proprement le default sink, mais le partage reste coupé — réactivé à la main, la chaîne complète revient (mpv → sink virtuel, Snapclient → DAC). **Tâche : réactivation automatique du partage après restart DSP** (phase 1) |
-| **Soloist** | Process **survit** (même PID) ; son flux en lecture n'a pas pu être testé à distance (reprise Spotify non pilotable sans l'app) — à valider en lecture réelle : si son flux casse, prévoir la réactivation/reprise |
+| **Soloist** | **Validé en lecture réelle** (Spotify Connect en lecture) : le process survit (même PID) mais son flux **ne revient pas** — plus de sink-input « Spotify », silence au DAC (RMS 0), même après 40 s. Contrairement à mpv, soloist ne re-enregistre pas son flux auprès du nouveau daemon. **Reprise validée** : `DELETE /api/spotify` puis `POST /api/spotify` (respawn par piondes, PID neuf) — le flux revient et **Spotify reprend la lecture tout seul** (l'app rejoue vers le device Connect), audio confirmé au RMS. Aucun respawn automatique n'existe dans piondes (pas de watchdog, contrairement à snapclient) : **tâche — relance soloist (stop+start interne) après restart DSP s'il tournait** (phase 1) |
 | **Bluetooth A2DP** | **Non testé** (pas de téléphone appairé pendant le spike) — hypothèse : la connexion BlueZ survit, le flux est coupé, reprise à valider avec un téléphone |
 
 Conclusion : le toggle DSP (restart) est supportable pour mpv et
 snapclient (auto-récupération), mais le plan doit inclure la
-**restauration automatique du partage** après restart, et la
-validation Soloist/A2DP en conditions réelles.
+**restauration automatique du partage** et la **relance de soloist**
+(stop+start, Spotify reprend seul) après restart. Reste la validation
+A2DP avec un téléphone.
 
 ### Autres vérifications
 
@@ -94,6 +95,10 @@ validation Soloist/A2DP en conditions réelles.
       Cas « DSP + partage » = monitor du sink DSP — le PCM envoyé aux
       pièces serait alors **traité**, à trancher : documenter le
       comportement, pas le cacher.
+- [ ] Après restart : **relancer soloist s'il tournait** (stop+start
+      interne, équivalent de `DELETE`+`POST /api/spotify`) — son flux
+      ne re-enregistre pas seul, mais Spotify reprend la lecture
+      tout seul une fois le process relancé (validé phase 0).
 - [ ] Volume global : quand le DSP est actif, `set_global_volume`
       vise le sink DSP (le DAC suit le niveau post-DSP ? vérifier :
       le volume sur le sink DSP est appliqué avant les filtres →
