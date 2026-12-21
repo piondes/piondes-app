@@ -396,6 +396,14 @@ impl DabManager {
             (config.media_player_path.clone(), config.welle_http_port)
         };
 
+        // Le service peut figurer dans mux.json avant que son flux MP3
+        // soit serviable (décodeur audio pas encore initialisé) : mpv
+        // partait alors trop tôt, échouait silencieusement — la première
+        // sélection « ne démarrait pas », les suivantes marchaient, welle
+        // étant chaud. On attend que l'endpoint réponde.
+        self.wait_for_stream(welle_port, sid, Duration::from_secs(15))
+            .await?;
+
         let services = self.services().await?;
         let service = services
             .iter()
@@ -502,6 +510,38 @@ impl DabManager {
             }
             if tokio::time::Instant::now() >= deadline {
                 return Err(DabError::UnknownService(sid.to_string()));
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+
+    /// Attend que le flux MP3 d'un service soit serviable : le service peut
+    /// figurer dans mux.json avant que son décodeur audio soit prêt, et un
+    /// lecteur lancé trop tôt échoue silencieusement (connexion refusée).
+    async fn wait_for_stream(
+        &self,
+        port: u16,
+        sid: &str,
+        timeout: Duration,
+    ) -> Result<(), DabError> {
+        let url = self.welle_url(port, &format!("/mp3/{sid}"));
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let ready = self
+                .http
+                .get(&url)
+                .timeout(Duration::from_secs(2))
+                .send()
+                .await
+                .map(|response| response.status().is_success())
+                .unwrap_or(false);
+            if ready {
+                return Ok(());
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(DabError::WelleHttp(format!(
+                    "flux MP3 du service {sid} pas prêt"
+                )));
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
