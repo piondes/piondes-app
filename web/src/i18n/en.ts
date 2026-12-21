@@ -86,6 +86,7 @@ export default {
     importButton: 'Import',
     importFile: 'Import from a file…',
     localPlaylistHint: 'Local VLC playlist (XSPF) or M3U',
+    catalogHint: 'Radio playlists by country to import:',
     stations: 'Stations ({count})',
     noStationsTitle: 'No station imported yet.',
     noStationsHint:
