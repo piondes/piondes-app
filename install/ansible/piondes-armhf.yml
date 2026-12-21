@@ -35,8 +35,11 @@
 
   vars:
     # Utilisateur du service piondes (session PipeWire, config, service
-    # utilisateur). Défaut : l'utilisateur de la connexion SSH.
-    piondes_user: "{{ ansible_user }}"
+    # utilisateur). Défaut : l'utilisateur de la connexion SSH. ansible_user
+    # n'existe que s'il est défini explicitement (inventaire, -e) ; l'option
+    # -u renseigne remote_user, invisible ici — d'où la détection en
+    # première tâche.
+    piondes_user: "{{ ansible_user | default(ssh_login_user.stdout) }}"
 
     # Binaire serveur cross-compilé, présent sur la machine Ansible.
     # Vide : tout est compilé sur le Pi (rustup + Node.js installés ici).
@@ -61,6 +64,14 @@
     welle_version: v2.7
 
   tasks:
+    # Sans become : identifie l'utilisateur de la connexion SSH, avant que
+    # piondes_user ne soit résolu (défaut du service).
+    - name: Détecter l'utilisateur de la connexion SSH
+      ansible.builtin.command: id -un
+      register: ssh_login_user
+      changed_when: false
+      become: false
+
     - name: Mise à jour du système (apt update && full-upgrade)
       ansible.builtin.apt:
         update_cache: true
