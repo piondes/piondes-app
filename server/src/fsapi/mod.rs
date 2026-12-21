@@ -960,7 +960,10 @@ async fn set_node(state: &FsapiState, node: &str, value: Option<&str>) -> SetRes
                 config.save(&state.app.config_path).is_ok()
             };
             if saved {
-                if let Err(err) = crate::audio::set_global_volume(volume).await {
+                // Cible = DAC : en mode partage le sink par défaut est le
+                // virtuel, insensible au volume (monitor pré-volume).
+                let sink = state.app.multiroom.output_sink().await;
+                if let Err(err) = crate::audio::set_global_volume(volume, sink.as_deref()).await {
                     tracing::warn!(error = %err, "FSAPI : volume non appliqué (pactl ?)");
                 }
                 let _ = state.app.events.send(crate::api::ws::Event::VolumeChanged);
@@ -968,7 +971,8 @@ async fn set_node(state: &FsapiState, node: &str, value: Option<&str>) -> SetRes
         }
         "netRemote.sys.audio.mute" => {
             let muted = value != "0";
-            if let Err(err) = crate::audio::set_mute(muted).await {
+            let sink = state.app.multiroom.output_sink().await;
+            if let Err(err) = crate::audio::set_mute(muted, sink.as_deref()).await {
                 tracing::warn!(error = %err, "FSAPI : mute non appliqué (pactl ?)");
             }
             state.shared.set_muted(muted);

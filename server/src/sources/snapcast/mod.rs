@@ -482,6 +482,26 @@ impl MultiroomManager {
         });
     }
 
+    /// Sink de sortie matériel (DAC) : la cible du volume global. En mode
+    /// partage, le sink par défaut est le sink virtuel — le monitor de ce
+    /// dernier capture AVANT l'application du volume, donc piloter le
+    /// virtuel ne changerait ni le son local, ni le PCM envoyé aux
+    /// pièces. Le slider vise ainsi toujours le DAC : chaque pièce règle
+    /// son propre volume, le PCM reste à pleine échelle.
+    pub async fn output_sink(&self) -> Option<String> {
+        let prev = {
+            let state = self.state.lock().await;
+            state.share_prev_sink.clone()
+        };
+        if let Some(target) = prev {
+            return Some(target);
+        }
+        match pactl(&["get-default-sink"]).await {
+            Ok(current) if current != SINK_NAME => Some(current),
+            _ => None,
+        }
+    }
+
     /// Quitte le multiroom : arrête snapclient et toute recherche mDNS.
     pub async fn stop(&self) -> MultiroomStatus {
         {

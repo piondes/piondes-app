@@ -84,7 +84,7 @@ passwords, everything can live in an inventory — see
 Without an SSH key, add `-k` (SSH password) or `ansible_ssh_pass`.
 
 **Variables**: `piondes_release` (GitHub release of the server,
-default `v0.3.0` — update it on each new release, or
+default `v0.3.1` — update it on each new release, or
 `-e piondes_release=v0.4.0`), `piondes_binary` (server binary already
 compiled on the Ansible machine, takes priority over the release —
 handy to test a cross-compiled binary), `piondes_user` (default: SSH

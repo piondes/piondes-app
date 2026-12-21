@@ -232,11 +232,13 @@ pub(crate) async fn put_config(
         config.clone()
     };
 
-    // Le volume global est appliqué au sink PipeWire par défaut. En cas d'échec
-    // (pactl absent, session PipeWire indisponible), la configuration reste
-    // sauvegardée et le volume sera appliqué au démarrage : on ne fait pas
-    // échouer la sauvegarde des réglages pour autant.
-    if let Err(err) = crate::audio::set_global_volume(applied.volume).await {
+    // Le volume global vise le DAC (en mode partage, le sink par défaut
+    // est le virtuel — le volume ne doit jamais y aller, cf. audio).
+    // En cas d'échec (pactl absent, session PipeWire indisponible), la
+    // configuration reste sauvegardée et le volume sera appliqué au
+    // démarrage : on ne fait pas échouer la sauvegarde pour autant.
+    let sink = state.multiroom.output_sink().await;
+    if let Err(err) = crate::audio::set_global_volume(applied.volume, sink.as_deref()).await {
         tracing::warn!(
             error = %err,
             volume = applied.volume,
