@@ -45,14 +45,33 @@ restart (le front doit l'assumer explicitement dans son UX).
 
 ## Phase 0 — vérifications à faire sur un Pi (préalable)
 
-- [ ] Reproduire le spike sur un Pi (Trixie, PipeWire de la distro) :
-      fragment + restart + passage audio + gain. Vérifier que le
-      restart des services n'interrompt pas durablement mpv, snapclient,
-      Soloist et A2DP (reconnexion automatique ? à documenter).
+### Effet du restart des services PipeWire — validé sur moodesalon (.180)
+
+Test réel : `systemctl --user restart pipewire pipewire-pulse` pendant
+une lecture DAB+ avec snapclient, snapserver, soloist et partage
+actifs. Résultats :
+
+| Élément | Effet du restart |
+|---|---|
+| **DAB+ (mpv)** | **Indemne** — même PID, flux re-enregistré automatiquement auprès du nouveau daemon en < 10 s, l'audio continue (RMS vérifié au DAC). Deux restarts successifs, comportement identique |
+| **snapclient** | Process tué avec son flux, mais **relancé par piondes** (surveillance existante) ; se reconnecte seul au snapserver et son stream de sortie revient dès que le serveur émet des données |
+| **snapserver** | **Indifférent** — serveur TCP pur, ne dépend pas de PipeWire côté daemon |
+| **Partage multiroom** | **Cassé par le restart** : le sink virtuel `module-null-sink` est chargé dans le daemon et meurt avec lui ; piondes détecte l'échec de la pompe et restaure proprement le default sink, mais le partage reste coupé — réactivé à la main, la chaîne complète revient (mpv → sink virtuel, Snapclient → DAC). **Tâche : réactivation automatique du partage après restart DSP** (phase 1) |
+| **Soloist** | Process **survit** (même PID) ; son flux en lecture n'a pas pu être testé à distance (reprise Spotify non pilotable sans l'app) — à valider en lecture réelle : si son flux casse, prévoir la réactivation/reprise |
+| **Bluetooth A2DP** | **Non testé** (pas de téléphone appairé pendant le spike) — hypothèse : la connexion BlueZ survit, le flux est coupé, reprise à valider avec un téléphone |
+
+Conclusion : le toggle DSP (restart) est supportable pour mpv et
+snapclient (auto-récupération), mais le plan doit inclure la
+**restauration automatique du partage** après restart, et la
+validation Soloist/A2DP en conditions réelles.
+
+### Autres vérifications
+
+- [ ] Reproduire le spike filter-chain sur le Pi (fragment + restart +
+      passage audio + gain) sur PipeWire Trixie.
 - [ ] `apt install lsp-plugins` (armhf/aarch64) : confirmer le chemin
-      des .so LADSPA et le nom des plugins (paquet `lsp-plugins`,
-      binaries `ladspa/lsp-plug-in` — vérifier l'URI exacte à utiliser
-      dans `plugin =` : p.ex. `http://lsp-plug.in/plugins/ladspa/eq_param_0403`).
+      des .so LADSPA et l'URI exacte pour `plugin =` (p.ex.
+      `http://lsp-plug.in/plugins/ladspa/eq_param_0403`).
 - [ ] Mesurer l'overhead CPU d'un EQ 8 bandes × 2 canaux sur un Pi 1
       (armv7) pour statuer sur la limite matérielle documentée.
 
@@ -69,11 +88,12 @@ restart (le front doit l'assumer explicitement dans son UX).
 - [ ] Activation/désactivation : écrire/supprimer le fragment +
       `systemctl --user restart pipewire pipewire-pulse` ; quand actif,
       basculer le default sink vers le sink DSP (et le restaurer en
-      coupant). Interactions à spécifier avec le mode partage
-      multiroom (le partage capture le default sink : ordre de
-      bascule, cas « DSP + partage » = monitor du sink DSP — le PCM
-      envoyé aux pièces serait alors **traité**, à trancher :
-      documenter le comportement, pas le cacher).
+      coupant). **Après restart : réactiver automatiquement le partage
+      multiroom s'il était actif** (le sink virtuel meurt avec le
+      daemon, la pompe échoue et piondes nettoie déjà — cf. phase 0).
+      Cas « DSP + partage » = monitor du sink DSP — le PCM envoyé aux
+      pièces serait alors **traité**, à trancher : documenter le
+      comportement, pas le cacher.
 - [ ] Volume global : quand le DSP est actif, `set_global_volume`
       vise le sink DSP (le DAC suit le niveau post-DSP ? vérifier :
       le volume sur le sink DSP est appliqué avant les filtres →
