@@ -1,15 +1,16 @@
 //! Mise à jour du serveur depuis les releases GitHub : indicateur de
 //! nouvelle version dans les réglages, téléchargement du binaire de la
-//! release puis installation. L'installation passe par `sudo install`
-//! avec le mot de passe saisi dans l'interface (le serveur n'est jamais
-//! root et aucune entrée sudoers n'est requise pour ce flux) ; le
-//! service utilisateur est ensuite redémarré — la réponse part avant
-//! l'arrêt du serveur, l'interface attend son retour.
+//! release puis installation. L'installation passe par le helper root
+//! `piondes-update` (entrée sudoers NOPASSWD dédiée posée par
+//! install/install.sh — le serveur n'est jamais root et aucun mot de
+//! passe n'est demandé) ; le service utilisateur est ensuite
+//! redémarré — la réponse part avant l'arrêt du serveur, l'interface
+//! attend son retour.
 //!
 //! Surcharges d'environnement (tests) : `PIONDES_UPDATE_API` (URL de
 //! l'API GitHub), `PIONDES_UPDATE_DIR` (répertoire de téléchargement),
-//! `PIONDES_UPDATE_TARGET` (chemin d'installation), `PIONDES_UPDATE_SUDO`
-//! (vide : `install` appelé directement, sans sudo) et
+//! `PIONDES_UPDATE_HELPER` (chemin du helper), `PIONDES_UPDATE_SUDO`
+//! (vide : helper appelé directement, sans sudo) et
 //! `PIONDES_UPDATE_RESTART` (vide : pas de redémarrage).
 
 use std::{path::PathBuf, process::Stdio, sync::LazyLock};
@@ -127,6 +128,9 @@ pub struct UpdateStatus {
     pub available: bool,
     /// Nom du binaire de la release pour cette architecture (null si aucun).
     pub asset: Option<String>,
+    /// Le helper sudo piondes-update est accessible : l'installation
+    /// depuis l'interface est possible.
+    pub can_install: bool,
     /// Explication quand la vérification a échoué (réseau, rate limit…).
     pub detail: Option<String>,
 }
@@ -140,6 +144,7 @@ pub struct UpdateStatus {
 )]
 pub(crate) async fn update_status() -> Json<UpdateStatus> {
     let current = env!("CARGO_PKG_VERSION").to_string();
+    let can_install = helper_available().await;
     match latest_release().await {
         Ok(release) => {
             let latest = release.tag_name.trim_start_matches('v').to_string();
@@ -157,6 +162,7 @@ pub(crate) async fn update_status() -> Json<UpdateStatus> {
                 latest: Some(latest),
                 available,
                 asset,
+                can_install,
                 detail: None,
             })
         }
@@ -165,6 +171,7 @@ pub(crate) async fn update_status() -> Json<UpdateStatus> {
             latest: None,
             available: false,
             asset: None,
+            can_install,
             detail: Some(detail),
         }),
     }
@@ -264,13 +271,6 @@ pub(crate) async fn update_download() -> Result<Json<UpdateDownload>, ApiError> 
     }))
 }
 
-/// Installation avec le mot de passe sudo saisi dans l'interface.
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-pub struct UpdateApplyRequest {
-    /// Mot de passe sudo de l'utilisateur du service, transmis à `sudo -S`.
-    pub password: String,
-}
-
 /// Installation effectuée, redémarrage en cours.
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct UpdateApplied {
@@ -278,25 +278,36 @@ pub struct UpdateApplied {
     pub restarting: bool,
 }
 
-fn install_target() -> PathBuf {
-    std::env::var("PIONDES_UPDATE_TARGET")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("/usr/local/bin/piondes"))
+/// Chemin du helper root (surchargeable pour les tests).
+fn helper_path() -> String {
+    std::env::var("PIONDES_UPDATE_HELPER")
+        .unwrap_or_else(|_| String::from("/usr/local/bin/piondes-update"))
 }
 
-/// `sudo -S -k install …` ; PIONDES_UPDATE_SUDO vide (tests) : `install`
-/// appelé directement, sans sudo ni mot de passe.
-fn install_command(source: &std::path::Path, target: &std::path::Path) -> tokio::process::Command {
-    let mut command = match std::env::var("PIONDES_UPDATE_SUDO") {
-        Ok(prefix) if prefix.is_empty() => tokio::process::Command::new("install"),
+/// Ligne de commande du helper : `sudo -n <helper>` par défaut.
+/// PIONDES_UPDATE_SUDO vide (tests) : le helper est appelé directement.
+fn helper_command() -> tokio::process::Command {
+    let helper = helper_path();
+    match std::env::var("PIONDES_UPDATE_SUDO") {
+        Ok(prefix) if prefix.is_empty() => tokio::process::Command::new(helper),
         _ => {
             let mut command = tokio::process::Command::new("sudo");
-            command.arg("-S").arg("-k").arg("-p").arg("").arg("install");
+            command.arg("-n").arg(helper);
             command
         }
-    };
-    command.arg("-m").arg("0755").arg(source).arg(target);
-    command
+    }
+}
+
+/// Le helper répond-il à `--check` (entrée NOPASSWD posée) ?
+async fn helper_available() -> bool {
+    let output = helper_command()
+        .arg("--check")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .await;
+    matches!(output, Ok(out) if out.status.success())
 }
 
 /// Redémarre le service utilisateur juste après l'envoi de la réponse :
@@ -322,49 +333,47 @@ fn schedule_restart() {
     post,
     path = "/api/system/update/apply",
     tag = "système",
-    description = "Installe le binaire téléchargé (sudo, mot de passe fourni) puis redémarre le service — la réponse 202 part avant le redémarrage.",
-    request_body = UpdateApplyRequest,
+    description = "Installe le binaire téléchargé via le helper root piondes-update (sudoers NOPASSWD) puis redémarre le service — la réponse 202 part avant le redémarrage.",
     responses(
         (status = 202, description = "Installation réussie, redémarrage en cours", body = UpdateApplied),
-        (status = 503, description = "Binaire absent (téléchargez d'abord) ou mot de passe incorrect")
+        (status = 503, description = "Binaire absent (téléchargez d'abord) ou helper non installé")
     )
 )]
-pub(crate) async fn update_apply(
-    Json(request): Json<UpdateApplyRequest>,
-) -> Result<(StatusCode, Json<UpdateApplied>), ApiError> {
+pub(crate) async fn update_apply() -> Result<(StatusCode, Json<UpdateApplied>), ApiError> {
     let source = download_dir().join("piondes");
     if !source.exists() {
         return Err(ApiError::Unavailable(String::from(
             "aucune mise à jour téléchargée : lancez d'abord le téléchargement",
         )));
     }
-    let target = install_target();
-
-    let mut child = install_command(&source, &target)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|err| ApiError::Unavailable(format!("lancement de l'installation : {err}")))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        // Le mot de passe ne doit se retrouver nulle part ailleurs :
-        // ni dans les logs, ni dans un message d'erreur.
-        let _ = stdin
-            .write_all(format!("{}\n", request.password).as_bytes())
-            .await;
-        drop(stdin);
-    }
-    let output = child
-        .wait_with_output()
-        .await
-        .map_err(|err| ApiError::Unavailable(format!("installation : {err}")))?;
-    if !output.status.success() {
-        tracing::warn!("installation de la mise à jour refusée (sudo)");
-        return Err(ApiError::Unavailable(String::from(
-            "installation impossible : mot de passe sudo incorrect ?",
+    if !helper_available().await {
+        return Err(ApiError::Unavailable(format!(
+            "installation impossible : helper « {} » non accessible — relancez install/install.sh",
+            helper_path()
         )));
     }
-    tracing::info!("mise à jour installée dans {}", target.display());
+
+    let output = helper_command()
+        .arg(&source)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .await
+        .map_err(|err| ApiError::Unavailable(format!("lancement de l'installation : {err}")))?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        tracing::warn!("installation de la mise à jour refusée : {detail}");
+        return Err(ApiError::Unavailable(format!(
+            "installation impossible : {}",
+            if detail.is_empty() {
+                String::from("le helper piondes-update a échoué")
+            } else {
+                detail
+            }
+        )));
+    }
+    tracing::info!("mise à jour installée par le helper piondes-update");
     schedule_restart();
     Ok((
         StatusCode::ACCEPTED,
@@ -429,6 +438,7 @@ mod tests {
         assert_eq!(status["latest"], "99.0.0");
         assert_eq!(status["available"], true);
         assert_eq!(status["detail"], serde_json::Value::Null);
+        assert!(status["can_install"].is_boolean());
         // L'asset n'est proposé que pour les architectures de release.
         let arch_supported = matches!(std::env::consts::ARCH, "aarch64" | "arm");
         assert_eq!(
@@ -465,15 +475,35 @@ mod tests {
         drop(guard);
     }
 
+    /// Helper factice pour les tests : --check réussit, sinon le
+    /// « binaire » est installé dans le répertoire de test (comme le
+    /// vrai helper, sans sudo grâce à PIONDES_UPDATE_SUDO vide).
+    fn fake_helper(dir: &std::path::Path) -> std::path::PathBuf {
+        let helper = dir.join("helper");
+        let target = dir.join("cible");
+        let script = format!(
+            "#!/bin/sh\n\
+             if [ \"${{1:-}}\" = \"--check\" ]; then exit 0; fi\n\
+             install -m 0755 \"$1\" {target:?}\n"
+        );
+        std::fs::write(&helper, script).expect("script helper");
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755))
+                .expect("exécutable");
+        }
+        helper
+    }
+
     #[tokio::test]
-    async fn update_apply_installs_downloaded_binary() {
+    async fn update_apply_installs_downloaded_binary_via_helper() {
         let guard = ENV.lock().await;
         let dir = unique_dir("apply");
         std::fs::write(dir.join("piondes"), b"nouveau-binaire").expect("binaire de test");
 
         std::env::set_var("PIONDES_UPDATE_DIR", &dir);
-        std::env::set_var("PIONDES_UPDATE_TARGET", dir.join("cible"));
-        // Sans sudo ni redémarrage : le test valide l'installation à plat.
+        std::env::set_var("PIONDES_UPDATE_HELPER", fake_helper(&dir));
+        // Sans sudo ni redémarrage : le test valide l'appel du helper.
         std::env::set_var("PIONDES_UPDATE_SUDO", "");
         std::env::set_var("PIONDES_UPDATE_RESTART", "");
 
@@ -483,7 +513,7 @@ mod tests {
             .oneshot_json(
                 axum::http::Method::POST,
                 "/api/system/update/apply",
-                &serde_json::json!({ "password": "peu-importe" }),
+                &serde_json::json!({}),
             )
             .await;
         assert_eq!(response.status(), axum::http::StatusCode::ACCEPTED);
@@ -499,7 +529,7 @@ mod tests {
         }
 
         std::env::remove_var("PIONDES_UPDATE_DIR");
-        std::env::remove_var("PIONDES_UPDATE_TARGET");
+        std::env::remove_var("PIONDES_UPDATE_HELPER");
         std::env::remove_var("PIONDES_UPDATE_SUDO");
         std::env::remove_var("PIONDES_UPDATE_RESTART");
         drop(guard);
@@ -508,7 +538,9 @@ mod tests {
     #[tokio::test]
     async fn update_apply_without_download_is_rejected() {
         let guard = ENV.lock().await;
-        std::env::set_var("PIONDES_UPDATE_DIR", unique_dir("absent"));
+        let dir = unique_dir("absent");
+        std::env::set_var("PIONDES_UPDATE_DIR", &dir);
+        std::env::set_var("PIONDES_UPDATE_HELPER", fake_helper(&dir));
         std::env::set_var("PIONDES_UPDATE_SUDO", "");
         std::env::set_var("PIONDES_UPDATE_RESTART", "");
 
@@ -518,7 +550,7 @@ mod tests {
             .oneshot_json(
                 axum::http::Method::POST,
                 "/api/system/update/apply",
-                &serde_json::json!({ "password": "x" }),
+                &serde_json::json!({}),
             )
             .await;
         assert_eq!(
@@ -527,6 +559,39 @@ mod tests {
         );
 
         std::env::remove_var("PIONDES_UPDATE_DIR");
+        std::env::remove_var("PIONDES_UPDATE_HELPER");
+        std::env::remove_var("PIONDES_UPDATE_SUDO");
+        std::env::remove_var("PIONDES_UPDATE_RESTART");
+        drop(guard);
+    }
+
+    #[tokio::test]
+    async fn update_apply_without_helper_is_rejected() {
+        let guard = ENV.lock().await;
+        let dir = unique_dir("sans-helper");
+        std::fs::write(dir.join("piondes"), b"nouveau-binaire").expect("binaire de test");
+        std::env::set_var("PIONDES_UPDATE_DIR", &dir);
+        // Helper introuvable : l'installation doit être refusée.
+        std::env::set_var("PIONDES_UPDATE_HELPER", dir.join("inexistant"));
+        std::env::set_var("PIONDES_UPDATE_SUDO", "");
+        std::env::set_var("PIONDES_UPDATE_RESTART", "");
+
+        let state = crate::api::tests::test_state();
+        let app = crate::api::router(state);
+        let response = app
+            .oneshot_json(
+                axum::http::Method::POST,
+                "/api/system/update/apply",
+                &serde_json::json!({}),
+            )
+            .await;
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        );
+
+        std::env::remove_var("PIONDES_UPDATE_DIR");
+        std::env::remove_var("PIONDES_UPDATE_HELPER");
         std::env::remove_var("PIONDES_UPDATE_SUDO");
         std::env::remove_var("PIONDES_UPDATE_RESTART");
         drop(guard);

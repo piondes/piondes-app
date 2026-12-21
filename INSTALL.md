@@ -282,10 +282,12 @@ Le script effectue :
 - **compilation** du backend Rust (le front `web/dist` doit être
   construit avant : `cd web && npm install && npm run build`, le script
   le rappelle) et installation dans `/usr/local/bin/piondes` ;
-- **helper root** `piondes-boot-config` + entrée sudoers
-  `/etc/sudoers.d/piondes` : c'est ce qui permet à l'interface de
-  modifier `config.txt` sans mot de passe (droit limité à ce seul
-  binaire) ;
+- **helpers root** `piondes-boot-config` (écriture de `config.txt`),
+  `piondes-power` (arrêt propre) et `piondes-update` (mise à jour du
+  binaire depuis l'interface) + entrée sudoers
+  `/etc/sudoers.d/piondes` : c'est ce qui permet à l'interface d'agir
+  sur la machine sans mot de passe (droit limité à ces seuls
+  binaires) ;
 - **service systemd utilisateur** `piondes.service` (même session que
   PipeWire) et `loginctl enable-linger` pour un démarrage sans session
   ouverte.
@@ -331,10 +333,12 @@ Le script effectue :
 - **compilation** du backend Rust (le front `web/dist` doit être
   construit avant : `cd web && npm install && npm run build`, le script
   le rappelle) et installation dans `/usr/local/bin/piondes` ;
-- **helper root** `piondes-boot-config` + entrée sudoers
-  `/etc/sudoers.d/piondes` : c'est ce qui permet à l'interface de
-  modifier `config.txt` sans mot de passe (droit limité à ce seul
-  binaire) ;
+- **helpers root** `piondes-boot-config` (écriture de `config.txt`),
+  `piondes-power` (arrêt propre) et `piondes-update` (mise à jour du
+  binaire depuis l'interface) + entrée sudoers
+  `/etc/sudoers.d/piondes` : c'est ce qui permet à l'interface d'agir
+  sur la machine sans mot de passe (droit limité à ces seuls
+  binaires) ;
 - **service systemd utilisateur** `piondes.service` (même session que
   PipeWire) et `loginctl enable-linger` pour un démarrage sans session
   ouverte.

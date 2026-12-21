@@ -236,7 +236,7 @@ export default {
     mcpLabel: 'Activer le serveur MCP',
     updateTitle: 'Mise à jour',
     updateHint:
-      'Vérifie les releases GitHub de piondes. La mise à jour télécharge le binaire de la release, l’installe avec votre mot de passe sudo puis redémarre le serveur — le mot de passe circule sur le réseau local.',
+      'Vérifie les releases GitHub de piondes. La mise à jour télécharge le binaire de la release, l’installe via le helper piondes-update (entrée sudoers dédiée, sans mot de passe) puis redémarre le serveur.',
     updateCurrent: 'Version installée :',
     updateLatest: 'Dernière release :',
     updateAvailable: 'Nouvelle version disponible',
@@ -245,10 +245,11 @@ export default {
     updateRefresh: 'Revérifier',
     updateButton: 'Mettre à jour',
     updateNoAsset: 'Aucun binaire publié pour cette architecture — mettez à jour manuellement.',
+    updateUnavailable:
+      'Installation impossible depuis l’interface : le helper sudo piondes-update n’est pas installé — relancez install/install.sh.',
     updateConfirmTitle: 'Mettre à jour piondes',
     updateConfirmText:
-      'La version {version} sera installée. Saisissez le mot de passe sudo de l’utilisateur du service pour lancer l’installation.',
-    updatePasswordLabel: 'Mot de passe sudo',
+      'La version {version} sera téléchargée et installée, puis le serveur redémarrera.',
     updateCancel: 'Annuler',
     updateConfirm: 'Installer et redémarrer',
     updateDownloading: 'Téléchargement de la mise à jour…',

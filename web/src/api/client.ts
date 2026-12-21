@@ -174,6 +174,8 @@ export interface UpdateStatus {
   latest: string | null
   available: boolean
   asset: string | null
+  /** Le helper sudo piondes-update est accessible. */
+  can_install: boolean
   detail: string | null
 }
 
@@ -192,9 +194,9 @@ export function downloadUpdate(): Promise<UpdateDownload> {
   return postJson<UpdateDownload>('/api/system/update/download', {})
 }
 
-/** Installe le binaire téléchargé (mot de passe sudo) puis redémarre. */
-export function applyUpdate(password: string): Promise<void> {
-  return postJson<void>('/api/system/update/apply', { password })
+/** Installe le binaire téléchargé (helper sudo NOPASSWD) puis redémarre. */
+export function applyUpdate(): Promise<void> {
+  return postJson<void>('/api/system/update/apply', {})
 }
 
 // --- Source DAB+ (welle-cli) ---

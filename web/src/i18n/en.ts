@@ -234,7 +234,7 @@ export default {
     mcpLabel: 'Enable the MCP server',
     updateTitle: 'Update',
     updateHint:
-      'Checks piondes GitHub releases. The update downloads the release binary, installs it with your sudo password, then restarts the server — the password travels over the local network.',
+      'Checks piondes GitHub releases. The update downloads the release binary, installs it through the piondes-update helper (dedicated sudoers entry, no password), then restarts the server.',
     updateCurrent: 'Installed version:',
     updateLatest: 'Latest release:',
     updateAvailable: 'New version available',
@@ -243,10 +243,11 @@ export default {
     updateRefresh: 'Check again',
     updateButton: 'Update',
     updateNoAsset: 'No binary published for this architecture — update manually.',
+    updateUnavailable:
+      'Self-update unavailable: the piondes-update sudo helper is not installed — run install/install.sh again.',
     updateConfirmTitle: 'Update piondes',
     updateConfirmText:
-      'Version {version} will be installed. Enter the sudo password of the service user to start the installation.',
-    updatePasswordLabel: 'Sudo password',
+      'Version {version} will be downloaded and installed, then the server will restart.',
     updateCancel: 'Cancel',
     updateConfirm: 'Install and restart',
     updateDownloading: 'Downloading the update…',

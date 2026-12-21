@@ -80,7 +80,6 @@ use utoipa::OpenApi;
         crate::api::system::SystemInfo,
         crate::api::update::UpdateStatus,
         crate::api::update::UpdateDownload,
-        crate::api::update::UpdateApplyRequest,
         crate::api::update::UpdateApplied,
         crate::boot_config::BootConfigStatus,
         crate::boot_config::BootConfigPatch,

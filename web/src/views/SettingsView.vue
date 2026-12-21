@@ -56,11 +56,11 @@ const location = ref('')
 const locationSaved = ref(false)
 
 /** Mise à jour depuis les releases GitHub : vérification à l'ouverture,
- * mot de passe sudo demandé avant l'installation (modal dédiée). */
+ * installation via le helper sudo piondes-update (confirmation en
+ * modale, aucun mot de passe à saisir). */
 const update = ref<UpdateStatus | null>(null)
 const updateChecking = ref(false)
 const updateConfirming = ref(false)
-const updatePassword = ref('')
 const updateStage = ref<'idle' | 'downloading' | 'applying' | 'waiting'>('idle')
 const updateError = ref<string | null>(null)
 
@@ -80,18 +80,15 @@ function cancelUpdate() {
   updateConfirming.value = false
   updateStage.value = 'idle'
   updateError.value = null
-  updatePassword.value = ''
 }
 
 async function doUpdate() {
   updateError.value = null
-  const password = updatePassword.value
-  updatePassword.value = ''
   try {
     updateStage.value = 'downloading'
     await downloadUpdate()
     updateStage.value = 'applying'
-    await applyUpdate(password)
+    await applyUpdate()
     updateStage.value = 'waiting'
     await waitServerBack()
     // Le front est embarqué dans le binaire : un rechargement complet
@@ -611,7 +608,7 @@ async function save() {
         v-if="update?.available"
         type="button"
         class="rounded bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
-        :disabled="!update.asset || updateStage !== 'idle'"
+        :disabled="!update.asset || !update.can_install || updateStage !== 'idle'"
         @click="updateConfirming = true"
       >
         {{ t('settings.updateButton') }}
@@ -620,8 +617,11 @@ async function save() {
     <p v-if="update?.available && !update.asset" class="mt-2 text-xs text-amber-400">
       {{ t('settings.updateNoAsset') }}
     </p>
+    <p v-else-if="update?.available && !update.can_install" class="mt-2 text-xs text-amber-400">
+      {{ t('settings.updateUnavailable') }}
+    </p>
 
-    <!-- Mot de passe sudo, puis progression du téléchargement et du
+    <!-- Confirmation, puis progression du téléchargement et du
          redémarrage : la page se recharge seule à la fin. -->
     <div
       v-if="updateConfirming || updateStage !== 'idle'"
@@ -638,33 +638,22 @@ async function save() {
             {{ t('settings.updateConfirmText', { version: update?.latest ?? '?' }) }}
           </p>
           <p v-if="updateError" class="mt-2 text-sm text-red-400">{{ updateError }}</p>
-          <form class="mt-4 flex flex-col gap-3" @submit.prevent="doUpdate">
-            <label class="flex flex-col gap-1 text-sm text-slate-300">
-              {{ t('settings.updatePasswordLabel') }}
-              <input
-                v-model="updatePassword"
-                type="password"
-                autocomplete="off"
-                class="rounded border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
-              />
-            </label>
-            <div class="flex justify-end gap-2">
-              <button
-                type="button"
-                class="rounded border border-slate-700 px-3 py-1.5 text-sm text-slate-300 hover:border-slate-500"
-                @click="cancelUpdate"
-              >
-                {{ t('settings.updateCancel') }}
-              </button>
-              <button
-                type="submit"
-                class="rounded bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
-                :disabled="updatePassword.length === 0"
-              >
-                {{ t('settings.updateConfirm') }}
-              </button>
-            </div>
-          </form>
+          <div class="mt-4 flex justify-end gap-2">
+            <button
+              type="button"
+              class="rounded border border-slate-700 px-3 py-1.5 text-sm text-slate-300 hover:border-slate-500"
+              @click="cancelUpdate"
+            >
+              {{ t('settings.updateCancel') }}
+            </button>
+            <button
+              type="button"
+              class="rounded bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-500"
+              @click="doUpdate"
+            >
+              {{ t('settings.updateConfirm') }}
+            </button>
+          </div>
         </template>
         <template v-else>
           <p class="mt-2 text-sm text-amber-300">
