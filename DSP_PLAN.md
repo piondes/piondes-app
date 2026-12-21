@@ -63,6 +63,16 @@
   `apply_preset` n'active pas le DSP s'il est coupé — il charge
   préampli+bandes dans la config, l'activation reste à `PUT /api/dsp`
   (comportement voulu).
+- **4 presets intégrés supplémentaires** (total : 9) :
+  *Bas débit* (HP 70 Hz, -2 dB@3,5 k Q1, shelf -3 dB@8 k, préampli -1 —
+  flux DAB+/webradio compressés : sibilance et souffle de codage),
+  *Petits haut-parleurs* (HP 120 Hz, shelf +2 dB@200, +1,5 dB@3 k Q0,8 —
+  enceintes de bureau/cuisine), *Boost basses* (HP 30 Hz, shelf +4 dB@90,
+  préampli -1 — écoute festive, rumble coupé), *Archives & vieux flux*
+  (HP 50 Hz, +2 dB@2,5 k Q0,8, shelf -3 dB@9 k — enregistrements
+  anciens : rumeur, souffle, présence). Limites assumées : biquads
+  seulement (pas de compression dynamique), presets globaux et non
+  par source.
 
 ### Phases 1-2 (validation machine de dev et Pi réel, moodesalon .180)
 

@@ -182,6 +182,49 @@ pub fn builtin_presets() -> &'static [DspPreset] {
                     band(DspBandKind::HighShelf, 6000.0, -4.0, 1.0),
                 ],
             ),
+            // Flux fortement compressés (DAB+ commerciale, webradio bas
+            // débit) : moins de sibilance dure et de souffle de codage.
+            preset(
+                "Bas débit",
+                -1.0,
+                vec![
+                    band(DspBandKind::HighPass, 70.0, 0.0, 0.7),
+                    band(DspBandKind::Peaking, 3500.0, -2.0, 1.0),
+                    band(DspBandKind::HighShelf, 8000.0, -3.0, 1.0),
+                ],
+            ),
+            // Enceintes de bureau/cuisine sans grave : on protège le
+            // haut-parleur et on redonne corps et présence.
+            preset(
+                "Petits haut-parleurs",
+                0.0,
+                vec![
+                    band(DspBandKind::HighPass, 120.0, 0.0, 0.7),
+                    band(DspBandKind::LowShelf, 200.0, 2.0, 1.0),
+                    band(DspBandKind::Peaking, 3000.0, 1.5, 0.8),
+                ],
+            ),
+            // Écoute festive : assise grave marquée, sans le rumble
+            // inaudible qui consomme la tête de modulation.
+            preset(
+                "Boost basses",
+                -1.0,
+                vec![
+                    band(DspBandKind::HighPass, 30.0, 0.0, 0.7),
+                    band(DspBandKind::LowShelf, 90.0, 4.0, 1.0),
+                ],
+            ),
+            // Enregistrements et radios anciennes : rumeur et souffle
+            // coupés, médium regagné en présence.
+            preset(
+                "Archives & vieux flux",
+                0.0,
+                vec![
+                    band(DspBandKind::HighPass, 50.0, 0.0, 0.7),
+                    band(DspBandKind::Peaking, 2500.0, 2.0, 0.8),
+                    band(DspBandKind::HighShelf, 9000.0, -3.0, 1.0),
+                ],
+            ),
         ]
     });
     &BUILTIN
@@ -1247,7 +1290,11 @@ mod tests {
                 "Parole & débats",
                 "Musique classique",
                 "Variété & pop",
-                "Nuit"
+                "Nuit",
+                "Bas débit",
+                "Petits haut-parleurs",
+                "Boost basses",
+                "Archives & vieux flux"
             ]
         );
         // Tous marqués intégrés, aucun persisté.
