@@ -43,6 +43,26 @@
   stéréo 48 kHz n'ajoutent pas un centième de seconde de CPU au daemon
   (sous 1 % d'un cœur du Pi 2) — la limite matérielle redoutée en
   phase 0 n'existe pas.
+- **Presets intégrés** (`builtin_presets()`, non persistés, retournés
+  après les presets utilisateur) : Neutre (aucune bande), Parole &
+  débats (HP 100 Hz, -2 dB@300 Q1, +2,5 dB@2,5 k Q0,8, préampli -1),
+  Musique classique (+1,5@60 Q0,8, -1@3 k Q1), Variété & pop (shelf
+  +3@80, -1,5@400, shelf +2@10 k), Nuit (shelf +2@120, shelf -4@6 k).
+  Champs `builtin` sur `DspPreset` ; homonymie et suppression refusées
+  (400) ; `apply_preset` cherche utilisateur puis intégré et coupe
+  proprement le DSP si le preset est sans traitement (Neutre).
+  Front : badge intégré dans le select, suppression désactivée.
+- **Validation réelle des presets intégrés (moodesalon .180 et
+  Pi 2 .21, commit 94c8275)** : les 5 intégrés apparaissent après le
+  preset utilisateur ; application de « Parole & débats » avec DSP
+  actif → fragment 8 nœuds bq_ (préampli + 3 bandes × 2 canaux),
+  sink `piondes_dsp` épinglé défaut ; application de « Neutre » →
+  DSP coupé proprement (fragment retiré, défaut rendu au DAC,
+  enabled=false persisté) ; refus 400 homonymie/suppression intégrés ;
+  preset utilisateur « AutoEQ salon » conservé intact. Note :
+  `apply_preset` n'active pas le DSP s'il est coupé — il charge
+  préampli+bandes dans la config, l'activation reste à `PUT /api/dsp`
+  (comportement voulu).
 
 ### Phases 1-2 (validation machine de dev et Pi réel, moodesalon .180)
 
