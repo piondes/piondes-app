@@ -208,7 +208,14 @@
         version: "{{ welle_version }}"
 
     - name: welle.io — configurer CMake (welle-cli uniquement)
-      ansible.builtin.command: cmake -B build -DBUILD_WELLE_IO=OFF
+      # _FILE_OFFSET_BITS=64 : sur armhf, libmpg123 n'exporte que les
+      # variantes _64 des fonctions à paramètre off_t (mpg123_framebyframe_decode
+      # → mpg123_framebyframe_decode_64) ; sans ce flag, l'édition de
+      # liens de dab_decoder.cpp échoue.
+      ansible.builtin.command: >-
+        cmake -B build -DBUILD_WELLE_IO=OFF
+        -DCMAKE_C_FLAGS="-D_FILE_OFFSET_BITS=64"
+        -DCMAKE_CXX_FLAGS="-D_FILE_OFFSET_BITS=64"
       args:
         chdir: "{{ welle_dir }}"
         creates: "{{ welle_dir }}/build/CMakeCache.txt"

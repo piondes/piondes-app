@@ -63,7 +63,12 @@ est servie sur le port 8080.
    git clone https://github.com/AlbrechtL/welle.io.git
    cd welle.io
    git checkout tags/v2.7
-   cmake -B build -DBUILD_WELLE_IO=OFF     # construit welle-cli uniquement
+   # Sur Pi 32 bits (armhf, Pi 1/2) : _FILE_OFFSET_BITS=64 est requis —
+   # libmpg123 n'y exporte que la variante _64 de mpg123_framebyframe_decode.
+   # Sur 64 bits, le flag est inutile mais sans effet.
+   cmake -B build -DBUILD_WELLE_IO=OFF \
+     -DCMAKE_C_FLAGS="-D_FILE_OFFSET_BITS=64" \
+     -DCMAKE_CXX_FLAGS="-D_FILE_OFFSET_BITS=64"
    cmake --build build -j"$(nproc)"
    sudo install -m 0755 build/welle-cli /usr/local/bin/welle-cli
    sudo reboot
