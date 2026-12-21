@@ -31,33 +31,65 @@ pub fn routes() -> Router<AppState> {
         )
 }
 
-async fn dab_status(State(state): State<AppState>) -> Json<DabStatus> {
+#[utoipa::path(
+    get,
+    path = "/api/dab",
+    tag = "dab",
+    responses((status = 200, description = "État DAB+ (running, synced, channel, snr, service en cours…)", body = Object))
+)]
+pub(crate) async fn dab_status(State(state): State<AppState>) -> Json<DabStatus> {
     Json(state.dab.status().await)
 }
 
-#[derive(Deserialize, Serialize, Default)]
+#[derive(Deserialize, Serialize, Default, utoipa::ToSchema)]
 pub struct DabStartRequest {
     pub channel: Option<String>,
 }
 
-async fn dab_start(
+#[utoipa::path(
+    post,
+    path = "/api/dab",
+    tag = "dab",
+    request_body = DabStartRequest,
+    responses(
+        (status = 200, description = "Réception démarrée sur le canal", body = Object),
+        (status = 503, description = "welle-cli introuvable ou erreur de communication"),
+        (status = 409, description = "welle-cli déjà en cours ou scan en cours")
+    )
+)]
+pub(crate) async fn dab_start(
     State(state): State<AppState>,
     Json(request): Json<DabStartRequest>,
 ) -> Result<Json<DabStatus>, ApiError> {
     Ok(Json(state.dab.start(request.channel).await?))
 }
 
-async fn dab_stop(State(state): State<AppState>) -> Json<DabStatus> {
+#[utoipa::path(
+    delete,
+    path = "/api/dab",
+    tag = "dab",
+    responses((status = 200, description = "Réception arrêtée", body = Object))
+)]
+pub(crate) async fn dab_stop(State(state): State<AppState>) -> Json<DabStatus> {
     Json(state.dab.stop().await)
 }
 
-async fn dab_services(
+#[utoipa::path(
+    get,
+    path = "/api/dab/services",
+    tag = "dab",
+    responses(
+        (status = 200, description = "Services du canal accordé (sid, label, pty…)", body = [Object]),
+        (status = 503, description = "welle-cli introuvable ou pas encore accordé")
+    )
+)]
+pub(crate) async fn dab_services(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<crate::sources::dab::DabService>>, ApiError> {
     Ok(Json(state.dab.services().await?))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct DabPlayRequest {
     pub sid: String,
     /// Canal du service (favoris, résultats de scan) : la réception y est
@@ -65,7 +97,19 @@ pub struct DabPlayRequest {
     pub channel: Option<String>,
 }
 
-async fn dab_play(
+#[utoipa::path(
+    post,
+    path = "/api/dab/play",
+    tag = "dab",
+    request_body = DabPlayRequest,
+    description = "Joue un service ; les autres sources sont coupées (exclusivité).",
+    responses(
+        (status = 200, description = "Service joué", body = Object),
+        (status = 400, description = "Service inconnu"),
+        (status = 503, description = "welle-cli indisponible")
+    )
+)]
+pub(crate) async fn dab_play(
     State(state): State<AppState>,
     Json(request): Json<DabPlayRequest>,
 ) -> Result<Json<DabStatus>, ApiError> {
@@ -78,47 +122,93 @@ async fn dab_play(
     ))
 }
 
-async fn dab_stop_playback(State(state): State<AppState>) -> Json<DabStatus> {
+#[utoipa::path(
+    delete,
+    path = "/api/dab/play",
+    tag = "dab",
+    responses((status = 200, description = "Lecture arrêtée (la réception reste accordée)", body = Object))
+)]
+pub(crate) async fn dab_stop_playback(State(state): State<AppState>) -> Json<DabStatus> {
     Json(state.dab.stop_playback().await)
 }
 
 // --- Scan des canaux ---
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, utoipa::ToSchema)]
 pub struct DabScanStartRequest {
     /// Liste explicite de canaux ; sinon toute la bande III (5A–13F).
     pub channels: Option<Vec<String>>,
 }
 
-async fn dab_scan_status(State(state): State<AppState>) -> Json<crate::sources::dab::ScanStatus> {
+#[utoipa::path(
+    get,
+    path = "/api/dab/scan",
+    tag = "dab",
+    responses((status = 200, description = "État du scan (scanning, canaux trouvés…)", body = Object))
+)]
+pub(crate) async fn dab_scan_status(
+    State(state): State<AppState>,
+) -> Json<crate::sources::dab::ScanStatus> {
     Json(state.dab.scan_status().await)
 }
 
-async fn dab_scan_start(
+#[utoipa::path(
+    post,
+    path = "/api/dab/scan",
+    tag = "dab",
+    request_body = DabScanStartRequest,
+    responses(
+        (status = 200, description = "Scan démarré", body = Object),
+        (status = 409, description = "Un scan est déjà en cours"),
+        (status = 503, description = "welle-cli indisponible")
+    )
+)]
+pub(crate) async fn dab_scan_start(
     State(state): State<AppState>,
     Json(request): Json<DabScanStartRequest>,
 ) -> Result<Json<crate::sources::dab::ScanStatus>, ApiError> {
     Ok(Json(state.dab.start_scan(request.channels).await?))
 }
 
-async fn dab_scan_cancel(State(state): State<AppState>) -> Json<crate::sources::dab::ScanStatus> {
+#[utoipa::path(
+    delete,
+    path = "/api/dab/scan",
+    tag = "dab",
+    responses((status = 200, description = "Scan annulé", body = Object))
+)]
+pub(crate) async fn dab_scan_cancel(
+    State(state): State<AppState>,
+) -> Json<crate::sources::dab::ScanStatus> {
     Json(state.dab.cancel_scan().await)
 }
 
 // --- Favoris ---
 
-async fn dab_favorites_list(State(state): State<AppState>) -> Json<Vec<DabFavorite>> {
+#[utoipa::path(
+    get,
+    path = "/api/dab/favorites",
+    tag = "dab",
+    responses((status = 200, description = "Favoris persistés (channel, sid, label)", body = [Object]))
+)]
+pub(crate) async fn dab_favorites_list(State(state): State<AppState>) -> Json<Vec<DabFavorite>> {
     Json(state.dab.favorites().await)
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct DabFavoriteRequest {
     pub channel: String,
     pub sid: String,
     pub label: String,
 }
 
-async fn dab_favorite_add(
+#[utoipa::path(
+    post,
+    path = "/api/dab/favorites",
+    tag = "dab",
+    request_body = DabFavoriteRequest,
+    responses((status = 200, description = "Favori ajouté, liste complète renvoyée", body = [Object]))
+)]
+pub(crate) async fn dab_favorite_add(
     State(state): State<AppState>,
     Json(request): Json<DabFavoriteRequest>,
 ) -> Result<Json<Vec<DabFavorite>>, ApiError> {
@@ -130,7 +220,14 @@ async fn dab_favorite_add(
     ))
 }
 
-async fn dab_favorite_remove(
+#[utoipa::path(
+    delete,
+    path = "/api/dab/favorites/{channel}/{sid}",
+    tag = "dab",
+    params(("channel" = String, Path), ("sid" = String, Path)),
+    responses((status = 200, description = "Favori retiré, liste complète renvoyée", body = [Object]))
+)]
+pub(crate) async fn dab_favorite_remove(
     State(state): State<AppState>,
     Path((channel, sid)): Path<(String, String)>,
 ) -> Result<Json<Vec<DabFavorite>>, ApiError> {

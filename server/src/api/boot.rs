@@ -15,13 +15,31 @@ pub fn routes() -> Router<AppState> {
 
 /// État actuel du boot : contenu du bloc géré, lignes externes,
 /// capacité d'écriture (directe ou sudo).
-async fn boot_config_status() -> Json<BootConfigStatus> {
+#[utoipa::path(
+    get,
+    path = "/api/boot-config",
+    tag = "boot",
+    responses((status = 200, description = "État config.txt : overlays DAC, audio, HDMI, BT, WiFi, LEDs, lignes externes", body = BootConfigStatus))
+)]
+pub(crate) async fn boot_config_status() -> Json<BootConfigStatus> {
     Json(boot_config::status().await)
 }
 
 /// Applique les réglages DAC/audio : réécrit le bloc géré de config.txt
 /// (le reste du fichier est préservé), effective après redémarrage.
-async fn boot_config_apply(
+#[utoipa::path(
+    put,
+    path = "/api/boot-config",
+    tag = "boot",
+    request_body = crate::boot_config::BootConfigPatch,
+    description = "Applique les réglages de la carte : clés existantes éditées en place, absentes ajoutées au bloc PiOndes. Effectif après redémarrage.",
+    responses(
+        (status = 200, description = "Nouvel état", body = BootConfigStatus),
+        (status = 400, description = "Overlay invalide"),
+        (status = 503, description = "Écriture impossible (helper sudo absent)")
+    )
+)]
+pub(crate) async fn boot_config_apply(
     State(state): State<AppState>,
     Json(patch): Json<boot_config::BootConfigPatch>,
 ) -> Result<Json<BootConfigStatus>, ApiError> {

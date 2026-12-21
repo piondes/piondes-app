@@ -21,11 +21,17 @@ pub fn routes() -> Router<AppState> {
         .route("/api/bluetooth/trust", post(bluetooth_trust))
 }
 
-async fn bluetooth_status(State(state): State<AppState>) -> Json<BluetoothStatus> {
+#[utoipa::path(
+    get,
+    path = "/api/bluetooth",
+    tag = "bluetooth",
+    responses((status = 200, description = "État de l'adaptateur et des appareils connectés", body = Object))
+)]
+pub(crate) async fn bluetooth_status(State(state): State<AppState>) -> Json<BluetoothStatus> {
     Json(state.bluetooth.status().await)
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct BluetoothSettingsRequest {
     /// Nom de l'enceinte vue par les téléphones.
     pub name: Option<String>,
@@ -33,7 +39,18 @@ pub struct BluetoothSettingsRequest {
     pub pairable: Option<bool>,
 }
 
-async fn bluetooth_settings(
+#[utoipa::path(
+    post,
+    path = "/api/bluetooth/settings",
+    tag = "bluetooth",
+    request_body = BluetoothSettingsRequest,
+    description = "Applique des réglages (champs optionnels : seuls les présents changent) et les persiste.",
+    responses(
+        (status = 200, description = "Réglages appliqués", body = Object),
+        (status = 503, description = "Erreur D-Bus (adaptateur éteint, indisponible…)")
+    )
+)]
+pub(crate) async fn bluetooth_settings(
     State(state): State<AppState>,
     Json(request): Json<BluetoothSettingsRequest>,
 ) -> Result<Json<BluetoothStatus>, ApiError> {
@@ -50,25 +67,39 @@ async fn bluetooth_settings(
     ))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct BtAddressRequest {
     pub address: String,
 }
 
-async fn bluetooth_disconnect(
+#[utoipa::path(
+    post,
+    path = "/api/bluetooth/disconnect",
+    tag = "bluetooth",
+    request_body = BtAddressRequest,
+    responses((status = 200, description = "Appareil déconnecté", body = Object))
+)]
+pub(crate) async fn bluetooth_disconnect(
     State(state): State<AppState>,
     Json(request): Json<BtAddressRequest>,
 ) -> Result<Json<BluetoothStatus>, ApiError> {
     Ok(Json(state.bluetooth.disconnect(&request.address).await?))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct BtTrustRequest {
     pub address: String,
     pub trusted: bool,
 }
 
-async fn bluetooth_trust(
+#[utoipa::path(
+    post,
+    path = "/api/bluetooth/trust",
+    tag = "bluetooth",
+    request_body = BtTrustRequest,
+    responses((status = 200, description = "Confiance accordée/retirée", body = Object))
+)]
+pub(crate) async fn bluetooth_trust(
     State(state): State<AppState>,
     Json(request): Json<BtTrustRequest>,
 ) -> Result<Json<BluetoothStatus>, ApiError> {
@@ -81,7 +112,14 @@ async fn bluetooth_trust(
 }
 
 /// Oublie un appareil (appairage inclus) : body { address }.
-async fn bluetooth_forget(
+#[utoipa::path(
+    delete,
+    path = "/api/bluetooth/settings",
+    tag = "bluetooth",
+    request_body = BtAddressRequest,
+    responses((status = 200, description = "Appareil oublié (appairage inclus)", body = Object))
+)]
+pub(crate) async fn bluetooth_forget(
     State(state): State<AppState>,
     Json(request): Json<BtAddressRequest>,
 ) -> Result<Json<BluetoothStatus>, ApiError> {

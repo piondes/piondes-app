@@ -265,7 +265,7 @@ fn effective_values<'a>(lines: impl IntoIterator<Item = (&'a str, bool)>) -> Blo
 }
 
 /// État du boot, exposé par l'API.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct BootConfigStatus {
     /// config.txt existe et est lisible.
     pub readable: bool,
@@ -371,7 +371,7 @@ fn default_true() -> bool {
 }
 
 /// Nouvelle configuration à appliquer.
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize, utoipa::ToSchema)]
 pub struct BootConfigPatch {
     /// Audio intégré du Pi (dtparam=audio=on/off).
     pub audio: bool,

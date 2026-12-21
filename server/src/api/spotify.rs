@@ -27,21 +27,56 @@ pub fn routes() -> Router<AppState> {
         .route("/api/spotify/activate", post(spotify_activate))
 }
 
-async fn spotify_status(State(state): State<AppState>) -> Json<SpotifyState> {
+#[utoipa::path(
+    get,
+    path = "/api/spotify",
+    tag = "spotify",
+    responses((status = 200, description = "État de Soloist (running, morceau en cours, volume…)", body = Object))
+)]
+pub(crate) async fn spotify_status(State(state): State<AppState>) -> Json<SpotifyState> {
     Json(state.spotify.status().await)
 }
 
-async fn spotify_start(State(state): State<AppState>) -> Result<Json<SpotifyState>, ApiError> {
+#[utoipa::path(
+    post,
+    path = "/api/spotify",
+    tag = "spotify",
+    description = "Démarre Soloist s'il est configuré (nom d'appareil, chemins…).",
+    responses(
+        (status = 200, description = "Soloist démarré", body = Object),
+        (status = 503, description = "Soloist introuvable ou non configuré")
+    )
+)]
+pub(crate) async fn spotify_start(
+    State(state): State<AppState>,
+) -> Result<Json<SpotifyState>, ApiError> {
     super::stop_other_sources(&state, crate::sources::SourceKind::Spotify).await;
     Ok(Json(state.spotify.start().await?))
 }
 
-async fn spotify_stop(State(state): State<AppState>) -> Json<SpotifyState> {
+#[utoipa::path(
+    delete,
+    path = "/api/spotify",
+    tag = "spotify",
+    responses((status = 200, description = "Soloist arrêté", body = Object))
+)]
+pub(crate) async fn spotify_stop(State(state): State<AppState>) -> Json<SpotifyState> {
     Json(state.spotify.stop().await)
 }
 
 /// Reprise de lecture ou démarrage d'un URI Spotify (morceau, album, playlist).
-async fn spotify_play(
+#[utoipa::path(
+    post,
+    path = "/api/spotify/play",
+    tag = "spotify",
+    request_body = SpotifyPlayRequest,
+    description = "Reprise/lecture (Spotify Connect). Les autres sources sont coupées.",
+    responses(
+        (status = 200, description = "État Soloist", body = Object),
+        (status = 503, description = "Soloist non démarré")
+    )
+)]
+pub(crate) async fn spotify_play(
     State(state): State<AppState>,
     Json(request): Json<SpotifyPlayRequest>,
 ) -> Result<Json<SpotifyState>, ApiError> {
@@ -50,29 +85,60 @@ async fn spotify_play(
     Ok(Json(state.spotify.command("play", fields).await?))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct SpotifyPlayRequest {
     pub uri: Option<String>,
 }
 
-async fn spotify_pause(State(state): State<AppState>) -> Result<Json<SpotifyState>, ApiError> {
+#[utoipa::path(
+    post,
+    path = "/api/spotify/pause",
+    tag = "spotify",
+    responses((status = 200, description = "Lecture en pause", body = Object))
+)]
+pub(crate) async fn spotify_pause(
+    State(state): State<AppState>,
+) -> Result<Json<SpotifyState>, ApiError> {
     Ok(Json(state.spotify.command("pause", None).await?))
 }
 
-async fn spotify_next(State(state): State<AppState>) -> Result<Json<SpotifyState>, ApiError> {
+#[utoipa::path(
+    post,
+    path = "/api/spotify/next",
+    tag = "spotify",
+    responses((status = 200, description = "Piste suivante", body = Object))
+)]
+pub(crate) async fn spotify_next(
+    State(state): State<AppState>,
+) -> Result<Json<SpotifyState>, ApiError> {
     Ok(Json(state.spotify.command("skip_next", None).await?))
 }
 
-async fn spotify_prev(State(state): State<AppState>) -> Result<Json<SpotifyState>, ApiError> {
+#[utoipa::path(
+    post,
+    path = "/api/spotify/prev",
+    tag = "spotify",
+    responses((status = 200, description = "Piste précédente", body = Object))
+)]
+pub(crate) async fn spotify_prev(
+    State(state): State<AppState>,
+) -> Result<Json<SpotifyState>, ApiError> {
     Ok(Json(state.spotify.command("skip_prev", None).await?))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct SpotifySeekRequest {
     pub position_ms: u64,
 }
 
-async fn spotify_seek(
+#[utoipa::path(
+    post,
+    path = "/api/spotify/seek",
+    tag = "spotify",
+    request_body = SpotifySeekRequest,
+    responses((status = 200, description = "Position demandée", body = Object))
+)]
+pub(crate) async fn spotify_seek(
     State(state): State<AppState>,
     Json(request): Json<SpotifySeekRequest>,
 ) -> Result<Json<SpotifyState>, ApiError> {
@@ -87,12 +153,19 @@ async fn spotify_seek(
     ))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct SpotifyVolumeRequest {
     pub volume: u8,
 }
 
-async fn spotify_volume(
+#[utoipa::path(
+    post,
+    path = "/api/spotify/volume",
+    tag = "spotify",
+    request_body = SpotifyVolumeRequest,
+    responses((status = 200, description = "Volume Soloist appliqué", body = Object))
+)]
+pub(crate) async fn spotify_volume(
     State(state): State<AppState>,
     Json(request): Json<SpotifyVolumeRequest>,
 ) -> Result<Json<SpotifyState>, ApiError> {
@@ -107,12 +180,19 @@ async fn spotify_volume(
     ))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct SpotifyShuffleRequest {
     pub enabled: bool,
 }
 
-async fn spotify_shuffle(
+#[utoipa::path(
+    post,
+    path = "/api/spotify/shuffle",
+    tag = "spotify",
+    request_body = SpotifyShuffleRequest,
+    responses((status = 200, description = "Lecture aléatoire activée/désactivée", body = Object))
+)]
+pub(crate) async fn spotify_shuffle(
     State(state): State<AppState>,
     Json(request): Json<SpotifyShuffleRequest>,
 ) -> Result<Json<SpotifyState>, ApiError> {
@@ -129,12 +209,19 @@ async fn spotify_shuffle(
 
 /// Mode de répétition : off, context ou track (mappe sur les deux commandes
 /// Soloist set_repeat_context / set_repeat_track, cf. sa documentation).
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct SpotifyRepeatRequest {
     pub mode: String,
 }
 
-async fn spotify_repeat(
+#[utoipa::path(
+    post,
+    path = "/api/spotify/repeat",
+    tag = "spotify",
+    request_body = SpotifyRepeatRequest,
+    responses((status = 200, description = "Mode de répétition appliqué", body = Object))
+)]
+pub(crate) async fn spotify_repeat(
     State(state): State<AppState>,
     Json(request): Json<SpotifyRepeatRequest>,
 ) -> Result<Json<SpotifyState>, ApiError> {
@@ -166,7 +253,16 @@ async fn spotify_repeat(
     ))
 }
 
-async fn spotify_activate(State(state): State<AppState>) -> Result<Json<SpotifyState>, ApiError> {
+#[utoipa::path(
+    post,
+    path = "/api/spotify/activate",
+    tag = "spotify",
+    description = "Transfère la lecture Spotify Connect vers cet appareil.",
+    responses((status = 200, description = "Appareil activé", body = Object))
+)]
+pub(crate) async fn spotify_activate(
+    State(state): State<AppState>,
+) -> Result<Json<SpotifyState>, ApiError> {
     Ok(Json(state.spotify.command("activate", None).await?))
 }
 

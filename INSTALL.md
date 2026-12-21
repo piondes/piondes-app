@@ -338,6 +338,9 @@ L'interface est disponible sur `http://<ip-du-pi>:8080/`.
 ## 4. Vérification
 
 1. Ouvrez `http://<ip-du-pi>:8080/`.
+   L'API REST est documentée et interactive sur
+   `http://<ip-du-pi>:8080/swagger-ui/` (spec OpenAPI générée depuis le
+   code, servie sur `/api-docs/openapi.json`).
 2. Page Réglages : tous les outils installés doivent afficher
    « Installé ».
 3. Volume global fonctionnel (curseur en haut à droite) : PipeWire est

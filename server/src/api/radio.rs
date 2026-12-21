@@ -26,15 +26,27 @@ pub fn routes() -> Router<AppState> {
         )
 }
 
-async fn radio_status(State(state): State<AppState>) -> Json<RadioStatus> {
+#[utoipa::path(
+    get,
+    path = "/api/radio",
+    tag = "radio",
+    responses((status = 200, description = "État du lecteur radio internet (running, station en cours…)", body = Object))
+)]
+pub(crate) async fn radio_status(State(state): State<AppState>) -> Json<RadioStatus> {
     Json(state.radio.status().await)
 }
 
-async fn radio_stations_list(State(state): State<AppState>) -> Json<Vec<RadioStation>> {
+#[utoipa::path(
+    get,
+    path = "/api/radio/stations",
+    tag = "radio",
+    responses((status = 200, description = "Stations importées (name, url, favorite)", body = [Object]))
+)]
+pub(crate) async fn radio_stations_list(State(state): State<AppState>) -> Json<Vec<RadioStation>> {
     Json(state.radio.stations().await)
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct RadioImportRequest {
     /// URL de la playlist (XSPF export VLC, ou M3U).
     #[serde(default)]
@@ -44,7 +56,19 @@ pub struct RadioImportRequest {
     pub content: Option<String>,
 }
 
-async fn radio_import(
+#[utoipa::path(
+    post,
+    path = "/api/radio/stations",
+    tag = "radio",
+    request_body = RadioImportRequest,
+    description = "Importe une playlist XSPF (export VLC) ou M3U — par URL ou contenu téléversé. Les stations sont persistées.",
+    responses(
+        (status = 200, description = "Stations après import", body = [Object]),
+        (status = 400, description = "Ni URL ni contenu fournis"),
+        (status = 503, description = "Téléchargement ou analyse impossible")
+    )
+)]
+pub(crate) async fn radio_import(
     State(state): State<AppState>,
     Json(request): Json<RadioImportRequest>,
 ) -> Result<Json<Vec<RadioStation>>, ApiError> {
@@ -66,26 +90,52 @@ async fn radio_import(
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct RadioUrlRequest {
     pub url: String,
 }
 
-async fn radio_toggle_favorite(
+#[utoipa::path(
+    post,
+    path = "/api/radio/favorite",
+    tag = "radio",
+    request_body = RadioUrlRequest,
+    responses((status = 200, description = "Favori basculé, liste complète renvoyée", body = [Object]))
+)]
+pub(crate) async fn radio_toggle_favorite(
     State(state): State<AppState>,
     Json(request): Json<RadioUrlRequest>,
 ) -> Result<Json<Vec<RadioStation>>, ApiError> {
     Ok(Json(state.radio.toggle_favorite(&request.url).await?))
 }
 
-async fn radio_remove_station(
+#[utoipa::path(
+    delete,
+    path = "/api/radio/stations",
+    tag = "radio",
+    request_body = RadioUrlRequest,
+    responses((status = 200, description = "Station retirée", body = [Object]))
+)]
+pub(crate) async fn radio_remove_station(
     State(state): State<AppState>,
     Json(request): Json<RadioUrlRequest>,
 ) -> Result<Json<Vec<RadioStation>>, ApiError> {
     Ok(Json(state.radio.remove_station(&request.url).await?))
 }
 
-async fn radio_play(
+#[utoipa::path(
+    post,
+    path = "/api/radio/play",
+    tag = "radio",
+    request_body = RadioUrlRequest,
+    description = "Joue une station ; les autres sources sont coupées (exclusivité).",
+    responses(
+        (status = 200, description = "Lecture démarrée", body = Object),
+        (status = 400, description = "Station inconnue"),
+        (status = 503, description = "Lecteur indisponible")
+    )
+)]
+pub(crate) async fn radio_play(
     State(state): State<AppState>,
     Json(request): Json<RadioUrlRequest>,
 ) -> Result<Json<RadioStatus>, ApiError> {
@@ -93,7 +143,13 @@ async fn radio_play(
     Ok(Json(state.radio.play(&request.url).await?))
 }
 
-async fn radio_stop_playback(State(state): State<AppState>) -> Json<RadioStatus> {
+#[utoipa::path(
+    delete,
+    path = "/api/radio/play",
+    tag = "radio",
+    responses((status = 200, description = "Lecture arrêtée", body = Object))
+)]
+pub(crate) async fn radio_stop_playback(State(state): State<AppState>) -> Json<RadioStatus> {
     Json(state.radio.stop_playback().await)
 }
 

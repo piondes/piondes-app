@@ -6,11 +6,7 @@
 
 use std::process::Stdio;
 
-use axum::{
-    http::StatusCode,
-    routing::get,
-    Json, Router,
-};
+use axum::{http::StatusCode, routing::get, Json, Router};
 use serde::Serialize;
 
 use super::ApiError;
@@ -55,14 +51,20 @@ async fn helper_available() -> bool {
 
 /// Disponibilité de l'arrêt propre, exposée à l'interface (le bouton se
 /// masque ou s'explique quand le helper n'est pas installé).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct PoweroffStatus {
     pub available: bool,
     /// Explication quand l'arrêt est impossible.
     pub detail: Option<String>,
 }
 
-async fn poweroff_status() -> Json<PoweroffStatus> {
+#[utoipa::path(
+    get,
+    path = "/api/system/poweroff",
+    tag = "système",
+    responses((status = 200, description = "L'arrêt propre est-il possible (helper sudo installé) ?", body = PoweroffStatus))
+)]
+pub(crate) async fn poweroff_status() -> Json<PoweroffStatus> {
     Json(poweroff_status_inner().await)
 }
 
@@ -86,7 +88,17 @@ async fn poweroff_status_inner() -> PoweroffStatus {
 /// Déclenche l'arrêt propre. Le helper rend la main immédiatement :
 /// la réponse part avant l'extinction, l'interface affiche ensuite que
 /// la machine s'éteint (et perd la connexion).
-async fn poweroff_request() -> Result<(StatusCode, Json<PoweroffStatus>), ApiError> {
+#[utoipa::path(
+    post,
+    path = "/api/system/poweroff",
+    tag = "système",
+    description = "Éteint le Pi proprement (systemctl poweroff via helper root). Répond 202 avant l'extinction.",
+    responses(
+        (status = 202, description = "Arrêt déclenché", body = PoweroffStatus),
+        (status = 503, description = "Helper absent : relancer install/install.sh")
+    )
+)]
+pub(crate) async fn poweroff_request() -> Result<(StatusCode, Json<PoweroffStatus>), ApiError> {
     if !helper_available().await {
         let status = poweroff_status_inner().await;
         return Err(ApiError::Unavailable(
