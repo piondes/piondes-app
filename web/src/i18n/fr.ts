@@ -216,6 +216,10 @@ export default {
     installed: 'Installé',
     missing: 'Introuvable',
     savedNote: 'Réglages enregistrés',
+    mcpTitle: 'Serveur MCP (assistant IA)',
+    mcpHint:
+      'Permet à un assistant IA (Claude, etc.) de piloter piondes : morceau en cours, volume, source active, radios, Snapcast. Le point d’accès MCP est activé par cette option et conservé entre deux redémarrages.',
+    mcpLabel: 'Activer le serveur MCP',
     otherNote:
       'La disponibilité est vérifiée par le serveur avec les chemins sauvegardés : elle se met à jour après « Enregistrer ». Les autres réglages (Soloist, Bluetooth, multiroom) restent dans leurs pages dédiées.',
     bootTitle: 'DAC et audio du Pi (config.txt)',

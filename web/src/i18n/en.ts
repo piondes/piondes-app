@@ -215,6 +215,10 @@ export default {
     installed: 'Installed',
     missing: 'Not found',
     savedNote: 'Settings saved',
+    mcpTitle: 'MCP server (AI assistant)',
+    mcpHint:
+      'Lets an AI assistant (Claude, etc.) drive piondes: now playing, volume, active source, radios, Snapcast. The MCP endpoint is enabled by this option and persists across reboots.',
+    mcpLabel: 'Enable the MCP server',
     otherNote:
       'Availability is checked by the server against the saved paths: it updates after “Save”. Other settings (Soloist, Bluetooth, multiroom) stay on their dedicated pages.',
     bootTitle: 'Pi DAC and audio (config.txt)',
