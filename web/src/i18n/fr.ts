@@ -216,6 +216,11 @@ export default {
     installed: 'Installé',
     missing: 'Introuvable',
     savedNote: 'Réglages enregistrés',
+    locationTitle: 'Emplacement du Pi dans la maison',
+    locationHint:
+      'Indique où se trouve ce Pi (ex. « Cuisine ») : les assistants IA peuvent ainsi cibler la bonne pièce — « augmente le volume dans la cuisine ». Le nom du Pi sur le réseau est son nom d’hôte.',
+    locationLabel: 'Emplacement',
+    locationPlaceholder: 'ex. Cuisine',
     mcpTitle: 'Serveur MCP (assistant IA)',
     mcpHint:
       'Permet à un assistant IA (Claude, etc.) de piloter piondes : morceau en cours, volume, source active, radios, Snapcast. Le point d’accès MCP est activé par cette option et conservé entre deux redémarrages.',

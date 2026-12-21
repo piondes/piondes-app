@@ -136,6 +136,14 @@ fn rpc_error_payload(code: i64, message: &str) -> (i64, String) {
 fn tools_descriptions() -> Value {
     json!([
         {
+            "name": "get_device_info",
+            "description":
+                "Identité de cette instance piondes : nom du Pi (nom d'hôte) et \
+                 emplacement dans la maison (ex. « Cuisine »), pour cibler la \
+                 bonne pièce (« augmente le volume dans la cuisine »).",
+            "inputSchema": { "type": "object", "properties": {} },
+        },
+        {
             "name": "get_playback_status",
             "description":
                 "État audio de piondes : source active, volume, morceau ou station \
@@ -258,6 +266,13 @@ async fn call_tool(state: &AppState, params: &Value) -> Result<Value, (i64, Stri
         .cloned()
         .unwrap_or_else(|| json!({}));
     match name {
+        "get_device_info" => {
+            let config = state.config.read().await;
+            Ok(json!({
+                "name": crate::fsapi::hostname(),
+                "location": config.device_location,
+            }))
+        }
         "get_playback_status" => playback_status(state).await,
         "list_internet_radio_stations" => {
             let config = state.config.read().await;
@@ -338,6 +353,10 @@ async fn playback_status(state: &AppState) -> Result<Value, (i64, String)> {
     }
     .map_err(|err| tool_error(err.to_string()))?;
     Ok(json!({
+        "device": {
+            "name": crate::fsapi::hostname(),
+            "location": config.device_location,
+        },
         "active_source": config.active_source,
         "volume": config.volume,
         "now_playing": now_playing,
@@ -595,11 +614,39 @@ mod tests {
             .iter()
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
+        assert!(names.contains(&"get_device_info"));
         assert!(names.contains(&"get_playback_status"));
         assert!(names.contains(&"list_internet_radio_stations"));
         assert!(names.contains(&"set_volume"));
         assert!(names.contains(&"play_dab_station"));
         assert!(names.contains(&"snapcast_sharing"));
+    }
+
+    #[tokio::test]
+    async fn mcp_identite_du_pi() {
+        let state = test_state();
+        state.config.write().await.mcp_enabled = true;
+        state.config.write().await.device_location = String::from("Cuisine");
+
+        let response = crate::api::router(state.clone())
+            .oneshot_post_json(
+                "/mcp",
+                &json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": { "name": "get_device_info", "arguments": {} },
+                }),
+            )
+            .await;
+        let body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let info: Value =
+            serde_json::from_str(body["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(info["location"], "Cuisine");
+        assert!(!info["name"].as_str().unwrap().is_empty());
     }
 
     #[tokio::test]

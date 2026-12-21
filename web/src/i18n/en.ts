@@ -215,6 +215,11 @@ export default {
     installed: 'Installed',
     missing: 'Not found',
     savedNote: 'Settings saved',
+    locationTitle: 'Pi location in the house',
+    locationHint:
+      'Tell where this Pi lives (e.g. “Kitchen”): AI assistants can then target the right room — “turn up the volume in the kitchen”. The Pi’s network name is its hostname.',
+    locationLabel: 'Location',
+    locationPlaceholder: 'e.g. Kitchen',
     mcpTitle: 'MCP server (AI assistant)',
     mcpHint:
       'Lets an AI assistant (Claude, etc.) drive piondes: now playing, volume, active source, radios, Snapcast. The MCP endpoint is enabled by this option and persists across reboots.',

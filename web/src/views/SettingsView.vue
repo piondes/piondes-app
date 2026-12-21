@@ -45,6 +45,25 @@ const mcpEnabled = ref(false)
 const mcpSaving = ref(false)
 const mcpSaved = ref(false)
 
+/** Emplacement du Pi dans la maison (identification pour les assistants IA). */
+const location = ref('')
+const locationSaved = ref(false)
+
+async function saveLocation() {
+  loading.value = true
+  error.value = null
+  locationSaved.value = false
+  try {
+    const config = await updateConfig({ device_location: location.value.trim() })
+    location.value = config.device_location
+    locationSaved.value = true
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    loading.value = false
+  }
+}
+
 async function toggleMcp() {
   mcpSaving.value = true
   mcpSaved.value = false
@@ -150,6 +169,7 @@ async function load() {
       paths[field.key] = config[field.key]
     }
     mcpEnabled.value = config.mcp_enabled
+    location.value = config.device_location
     tools.value = toolList
     applyBootToForm(bootStatus)
   } catch (err) {
@@ -305,6 +325,36 @@ async function save() {
         </button>
         <span v-if="bootSaved" class="text-xs text-emerald-400">
           {{ t('settings.rebootNote') }}
+        </span>
+      </div>
+    </form>
+  </section>
+
+  <section :aria-label="t('settings.locationTitle')" class="mt-4 rounded-lg border border-slate-800 p-4">
+    <h2 class="text-base font-medium text-slate-200">{{ t('settings.locationTitle') }}</h2>
+    <p class="mt-1 text-xs text-slate-400">
+      {{ t('settings.locationHint') }}
+    </p>
+    <form class="mt-4 flex flex-col gap-3" @submit.prevent="saveLocation">
+      <label class="flex flex-col gap-1 text-sm text-slate-300">
+        {{ t('settings.locationLabel') }}
+        <input
+          v-model="location"
+          type="text"
+          :placeholder="t('settings.locationPlaceholder')"
+          class="rounded border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+        />
+      </label>
+      <div class="flex items-center gap-3">
+        <button
+          type="submit"
+          class="rounded bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+          :disabled="loading"
+        >
+          {{ t('settings.apply') }}
+        </button>
+        <span v-if="locationSaved" class="text-xs text-emerald-400">
+          {{ t('settings.savedNote') }}
         </span>
       </div>
     </form>
