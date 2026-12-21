@@ -67,30 +67,40 @@ Navigateur ──── HTTP/WS ────> piondes (Rust)
 
 ## Installation
 
-Le guide complet d'installation (préparation de l'OS, DAC I2S, Soloist, welle-cli, Snapcast, vérification, mise à jour, dépannage) se trouve dans [INSTALL.md](INSTALL.md).
+Deux étapes : flasher l'image, laisser Ansible installer le reste.
+Le guide complet (variables, inventaire, vérification, DAC, pilotage
+UNDOK/MCP, mise à jour, dépannage) se trouve dans
+[INSTALL.md](INSTALL.md) (version anglaise :
+[INSTALL_EN.md](INSTALL_EN.md)).
 
-En résumé, sur le Pi, dans le dépôt :
+1. Flashez **Raspberry Pi OS Lite (Debian 13 Trixie)** avec
+   [Raspberry Pi Imager](https://www.raspberrypi.com/software/) —
+   **64 bits** pour un Pi 3/4/5, **32 bits** pour un Pi 1/2 — en
+   configurant le SSH, le nom d'hôte et l'utilisateur.
 
-```bash
-install/install.sh
-```
-
-Le script installe les paquets système (PipeWire, WirePlumber, BlueZ, snapclient, codecs Bluetooth), la règle udev pour le dongle RTL-SDR, la configuration initiale, compile et installe le backend, pose le helper d'écriture de `config.txt` (réglage du DAC depuis l'interface), l'unité systemd utilisateur et active le démarrage automatique sans session ouverte (linger).
-
-Démarrage :
-
-```bash
-systemctl --user daemon-reload && systemctl --user enable --now piondes
-```
-
-L'interface est ensuite disponible sur `http://<ip-du-pi>:8080/`.
-
-Pour un binaire complet, builder le front avant le backend (le front est embarqué) :
+2. Depuis la racine du dépôt, sur votre PC, lancez le playbook
+   correspondant :
 
 ```bash
-(cd web && npm install && npm run build)
-(cd server && cargo build --release)
+# Pi 64 bits (Pi 3/4/5) :
+ansible-playbook -i <ip-du-pi>, install/ansible/piondes-aarch64.yml -u <user-ssh>
+
+# Pi 32 bits (Pi 1/2) :
+ansible-playbook -i <ip-du-pi>, install/ansible/piondes-armhf.yml -u <user-ssh>
 ```
+
+Le playbook installe tout : paquets système (PipeWire, WirePlumber,
+BlueZ, mpv), Snapcast, Soloist, welle-cli (compilé, avec le patch
+armhf sur 32 bits) et le serveur piondes — par défaut le binaire de
+la **release GitHub** (`-e piondes_release=v0.3.0` pour changer,
+`-e piondes_binary=…` pour tester un binaire compilé soi-même). Il
+pose aussi le service systemd utilisateur, les helpers sudo
+(`config.txt`, arrêt propre, mise à jour depuis l'interface) et
+l'entrée sudoers dédiée.
+
+L'interface est ensuite disponible sur `http://<ip-du-pi>:8080/`. La
+compilation manuelle (install.sh, cross-compilation, CI) est décrite
+dans la section Développement de [INSTALL.md](INSTALL.md).
 
 ## Configuration
 
