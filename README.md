@@ -26,12 +26,13 @@ PiOndes ne poursuit pas le même but que les lecteurs « audiophiles » : il vis
 | Bibliothèque musicale locale / NAS | — | oui (MPD) | oui (MPD) | — |
 | Radio internet | oui (playlists VLC/M3U) | oui (annuaires intégrés) | oui (annuaires intégrés) | oui |
 | **Radio DAB+** (dongle RTL-SDR) | **oui** | — | — | — |
-| Spotify Connect | oui (Soloist) | oui (Soloist) | — (Tidal/Qobuz en Premium) | oui (librespot) |
+| Spotify Connect | oui (Soloist) | oui (Soloist) | oui (plugin) | oui (librespot) |
 | Enceinte Bluetooth (réception A2DP) | **oui** | oui (rendu Bluetooth) | — | oui |
 | AirPlay / UPnP | — | oui / oui | oui / oui | oui / oui |
 | Multiroom | Snapcast | synchronisation intégrée | Premium (6 pièces) | Snapcast |
 | App mobile | PWA installable + **UNDOK** | API REST (clients tiers) | app Volumio dédiée | — |
 | **Pilotage par agent IA (MCP)** | **oui** | — (REST + MQTT domotique) | — (REST) | — |
+| Serveur audio | PipeWire (+ WirePlumber) | ALSA direct (CamillaDSP en option) | ALSA direct | PulseAudio |
 | Hi-res / DSD / DSP | — (flux compressés) | oui (DSD, CamillaDSP) | oui (bit-perfect, DSD) | — |
 | Forme | binaire Rust autonome + front embarqué | image OS dédiée | image OS dédiée | conteneurs Docker (balenaOS) |
 | Statut | actif | actif | actif (fonctions Premium payantes) | **plus en développement actif** (légué à la communauté, recherche de mainteneurs) |
