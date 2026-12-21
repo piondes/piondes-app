@@ -84,8 +84,8 @@ passwords, everything can live in an inventory — see
 Without an SSH key, add `-k` (SSH password) or `ansible_ssh_pass`.
 
 **Variables**: `piondes_release` (GitHub release of the server,
-default `v0.4.0` — update it on each new release, or
-`-e piondes_release=v0.4.1`), `piondes_binary` (server binary already
+default `v0.4.1` — update it on each new release, or
+`-e piondes_release=v0.4.2`), `piondes_binary` (server binary already
 compiled on the Ansible machine, takes priority over the release —
 handy to test a cross-compiled binary), `piondes_user` (default: SSH
 user), `piondes_reboot` (final Pi reboot, default `false`).
@@ -183,7 +183,7 @@ entry), then restarts; the page reloads automatically. This is the
 recommended path.
 
 Otherwise, re-run the Ansible playbook with the desired release
-(`-e piondes_release=v0.4.1`), or see the Development section for a
+(`-e piondes_release=v0.4.2`), or see the Development section for a
 manual binary update.
 
 ## 3. Troubleshooting
