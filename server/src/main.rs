@@ -49,7 +49,6 @@ fn default_config_path() -> PathBuf {
 async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let config = config::Config::load_or_default(&config_path);
     let port = config.http_port;
-    let startup_volume = config.volume;
 
     let (event_tx, _event_rx) = broadcast::channel(64);
     let config = Arc::new(RwLock::new(config));
@@ -82,8 +81,10 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     dab.restore_last_scan().await;
 
     // Le volume configuré s'applique à PipeWire (avec retry : la session
-    // peut ne pas être prête au démarrage).
-    audio::apply_configured_volume_at_startup(startup_volume).await;
+    // peut ne pas être prête au démarrage, et WirePlumber peut restaurer
+    // son propre volume de carte juste après — le serveur surveille et
+    // réapplique au besoin).
+    audio::apply_configured_volume_at_startup(config.clone()).await;
     let state = AppState {
         config_path,
         config,

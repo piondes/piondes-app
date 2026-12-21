@@ -61,16 +61,55 @@ pub async fn set_mute(muted: bool, sink: Option<&str>) -> Result<(), AudioError>
     Ok(())
 }
 
+/// Lit le volume actuel (pourcentage) du sink de sortie.
+pub async fn sink_volume(sink: Option<&str>) -> Result<u8, AudioError> {
+    let target = sink.unwrap_or("@DEFAULT_SINK@");
+    let output = Command::new("pactl")
+        .args(["get-sink-volume", target])
+        .output()
+        .await
+        .map_err(|err| match err.kind() {
+            std::io::ErrorKind::NotFound => AudioError::Missing,
+            _ => AudioError::Spawn(err.to_string()),
+        })?;
+    if !output.status.success() {
+        return Err(AudioError::Command(
+            String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        ));
+    }
+    parse_sink_volume(&String::from_utf8_lossy(&output.stdout))
+        .ok_or_else(|| AudioError::Command(String::from("réponse de pactl illisible")))
+}
+
+/// Extrait le pourcentage d'une sortie pactl :
+/// « Volume: front-left: 16384 /  25% / -36.12 dB,   front-right: … ».
+fn parse_sink_volume(text: &str) -> Option<u8> {
+    let after_slash = text.split('/').nth(1)?;
+    let percent = after_slash.trim().split('%').next()?;
+    percent.trim().parse().ok()
+}
+
 /// Applique le volume configuré au démarrage, en réessayant quelques fois :
 /// au boot du Pi, la session PipeWire peut ne pas être prête quand le
 /// service démarre. Best-effort : une erreur n'empêche pas le démarrage.
-pub async fn apply_configured_volume_at_startup(percent: u8) {
+///
+/// PipeWire/WirePlumber restaure aussi le volume sauvegardé du périphérique
+/// au boot — potentiellement APRÈS notre application : on surveille le sink
+/// pendant ~2 min et on réapplique la valeur **configurée** si le volume a
+/// dérivé. La valeur est relue à chaque tour : un volume changé par
+/// l'utilisateur dans l'intervalle n'est jamais écrasé.
+pub async fn apply_configured_volume_at_startup(
+    config: std::sync::Arc<tokio::sync::RwLock<crate::config::Config>>,
+) {
     tokio::spawn(async move {
+        let mut applied = false;
         for attempt in 1..=5 {
+            let percent = config.read().await.volume;
             match set_global_volume(percent, None).await {
                 Ok(()) => {
                     tracing::info!(percent, "volume global appliqué");
-                    return;
+                    applied = true;
+                    break;
                 }
                 Err(err) => {
                     tracing::warn!(attempt, error = %err, "volume global non appliqué, nouvel essai");
@@ -78,8 +117,58 @@ pub async fn apply_configured_volume_at_startup(percent: u8) {
             }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
-        tracing::warn!(
-            "abandon : le volume global ne peut pas être appliqué (pactl/PipeWire indisponible ?)"
-        );
+        if !applied {
+            tracing::warn!(
+                "abandon : le volume global ne peut pas être appliqué (pactl/PipeWire indisponible ?)"
+            );
+            return;
+        }
+        // WirePlumber peut restaurer son propre volume de carte juste
+        // après : on vérifie le volume réel et on réapplique au besoin.
+        for _ in 0..24 {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            let percent = config.read().await.volume;
+            match sink_volume(None).await {
+                Ok(current) if current != percent => {
+                    match set_global_volume(percent, None).await {
+                        Ok(()) => tracing::info!(
+                            current,
+                            percent,
+                            "volume dérivé (restauré par PipeWire/WirePlumber ?) — réapplication du volume configuré"
+                        ),
+                        Err(err) => {
+                            tracing::warn!(error = %err, "réapplication du volume impossible")
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => {} // pactl/PipeWire momentanément indisponible : on réessaie plus tard.
+            }
+        }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_sink_volume;
+
+    #[test]
+    fn extrait_le_pourcentage_dune_ligne_pactl() {
+        let ligne = "Volume: front-left: 16384 /  25% / -36.12 dB,   front-right: 16384 /  25% / -36.12 dB\n";
+        assert_eq!(parse_sink_volume(ligne), Some(25));
+        assert_eq!(
+            parse_sink_volume("Volume: front-left: 65536 / 100% / 0.00 dB"),
+            Some(100)
+        );
+        assert_eq!(
+            parse_sink_volume("Volume: front-left: 0 /   0% / -inf"),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn refuse_une_reponse_illisible() {
+        assert_eq!(parse_sink_volume("n'importe quoi"), None);
+        assert_eq!(parse_sink_volume(""), None);
+    }
 }
