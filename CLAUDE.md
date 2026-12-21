@@ -1,6 +1,6 @@
 # CLAUDE.md — PiOndes
 
-Dépôt : https://github.com/piondes/piondes-app — guide d'installation : `INSTALL.md`
+Dépôt : https://github.com/piondes/piondes-app — guide d'installation : `INSTALL_FR.md`
 
 ## Vue d'ensemble
 
@@ -160,7 +160,7 @@ cd web && npm run lint
 
 Déploiement sur le Pi : `install/` contient le script d'installation (paquets système, build/install du backend, build du front, unités systemd, overlay DT pour le DAC, règle udev RTL-SDR, téléchargement de Soloist interactif). Développement croisé : compiler pour `aarch64-unknown-linux-gnu` ou build natif sur le Pi.
 
-Cross-compilation depuis un PC x86_64 (guide complet : `INSTALL.md` §5) — `server/.cargo/config.toml` câble le linker `aarch64-linux-gnu-gcc` (paquet `gcc-aarch64-linux-gnu`, cible rustup `aarch64-unknown-linux-gnu`) :
+Cross-compilation depuis un PC x86_64 (guide complet : `INSTALL_FR.md` §4.4) — `server/.cargo/config.toml` câble le linker `aarch64-linux-gnu-gcc` (paquet `gcc-aarch64-linux-gnu`, cible rustup `aarch64-unknown-linux-gnu`) :
 
 ```sh
 cd web && npm install && npm run build && cd ..   # front embarqué AVANT le backend

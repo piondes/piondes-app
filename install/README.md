@@ -18,13 +18,13 @@ sudo install -m 0755 server/target/release/piondes /usr/local/bin/
 Options :
 
 - `--no-build` : ne compile rien — le binaire du serveur vient d'ailleurs
-  (cross-compilation, voir `INSTALL.md` §4.4). Il est cherché dans
+  (cross-compilation, voir `INSTALL_FR.md` §4.4). Il est cherché dans
   `server/target/aarch64-unknown-linux-gnu/release/` puis
   `server/target/release/` ; le front est déjà embarqué dans le binaire.
 - `--no-build --binary <chemin>` : utilise ce binaire explicitement.
 - `--help` : usage.
 
-Plus rapide : compiler le binaire aarch64 depuis un PC (cross-compilation) — voir `INSTALL.md` §4.4 à la racine ; `server/.cargo/config.toml` fournit le linker, il reste à installer `gcc-aarch64-linux-gnu` et la cible rustup `aarch64-unknown-linux-gnu`, puis `cargo build --release --target aarch64-unknown-linux-gnu`. Le reste de `install.sh` (paquets, service, helper sudo, udev) se fait toujours sur le Pi.
+Plus rapide : compiler le binaire aarch64 depuis un PC (cross-compilation) — voir `INSTALL_FR.md` §4.4 à la racine ; `server/.cargo/config.toml` fournit le linker, il reste à installer `gcc-aarch64-linux-gnu` et la cible rustup `aarch64-unknown-linux-gnu`, puis `cargo build --release --target aarch64-unknown-linux-gnu`. Le reste de `install.sh` (paquets, service, helper sudo, udev) se fait toujours sur le Pi.
 
 ## Points manuels, hors périmètre du script
 
@@ -32,7 +32,7 @@ Plus rapide : compiler le binaire aarch64 depuis un PC (cross-compilation) — v
    « DAC et audio du Pi ») grâce au helper `piondes-boot-config` posé par
    le script (entrée sudoers NOPASSWD dédiée) — ou à la main dans
    `/boot/firmware/config.txt` (ex. `dtoverlay=hifiberry-dacplus`),
-   puis redémarrer. Voir `INSTALL.md` à la racine.
+   puis redémarrer. Voir `INSTALL_FR.md` à la racine.
 2. **Soloist** : télécharger le binaire depuis Spotify for Developers
    (compte requis) et le credential associé (clé d'API). Le binaire n'est
    pas redistribuable : il ne peut pas être inclus dans ce dépôt ni

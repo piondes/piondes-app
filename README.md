@@ -1,123 +1,120 @@
 # PiOndes
 
-Version anglaise : [README_EN.md](README_EN.md).
+French version: [README_FR.md](README_FR.md).
 
-Application web qui transforme un Raspberry Pi en plateforme audio multi-sources : radio DAB+, Spotify Connect, enceinte Bluetooth et radio internet, pilotées depuis un navigateur, l'app UNDOK ou un agent IA. L'interface est bilingue (français/anglais), le choix de langue est mémorisé dans le navigateur.
+Web application that turns a Raspberry Pi into a multi-source audio platform: DAB+ radio, Spotify Connect, Bluetooth speaker and internet radio, driven from a browser, the UNDOK app or an AI agent. The interface is bilingual (French/English); the language choice is remembered by the browser.
 
-Dépôt : <https://github.com/piondes/piondes-app>
+Repository: <https://github.com/piondes/piondes-app>
 
-## Fonctionnalités
+## Features
 
-- **Radio DAB+** — réception via un dongle RTL-SDR (RTL2832U) et `welle-cli`. Scan de toute la bande III (canaux 5A–13F) avec progression, stations mémorisées après redémarrage, favoris persistés. Le canal DAB+ n'est jamais exposé dans l'interface : la commutation entre stations est transparente.
-- **Spotify Connect** — via **Soloist**, le client headless officiel de Spotify. Démarre automatiquement au boot du serveur, tous les paramètres (chemin du binaire, nom d'appareil, clé d'API, cache...) sont configurables dans l'interface et persistés.
-- **Enceinte Bluetooth** — le Pi se comporte comme une enceinte A2DP : les téléphones s'y connectent sans confirmation (appairage automatique). Nom visible, visibilité et appairage se règlent depuis l'interface ; codecs haute qualité (SBC, AAC, aptX, LDAC selon le matériel) négociés par PipeWire/WirePlumber.
-- **Radio internet** — import de playlists VLC (XSPF) ou M3U depuis une URL ou par téléversement de fichier. Stations et favoris persistés, lecture des flux par mpv.
-- **Exclusivité des sources** — une seule source joue à la fois, appliqué par le backend dans les deux sens : lancer Spotify coupe les radios, lancer une radio met Spotify en pause et déconnecte le Bluetooth, un streaming Bluetooth (déclenché depuis l'app Spotify ou le téléphone) coupe les autres sources.
-- **Multiroom Snapcast** — trois modes indépendants : *client* (le Pi rejoint un snapserver et joue le multiroom sur son DAC), *partage* (les sources locales du Pi sont routées vers un sink virtuel et poussées en PCM au snapserver, pour diffusion dans toutes les pièces) et *serveur local* (piondes lance le snapserver du Pi, les autres pièces s'y raccordent). Adresse du snapserver et latence se règlent dans l'interface, ainsi qu'un démarrage automatique au boot (serveur configuré ou découverte mDNS d'un snapserver sur le réseau) ; quand un flux arrive du snapserver, les autres sources sont coupées.
-- **Contrôle UNDOK (FSAPI)** — le Pi apparaît comme une SmartRadio dans l'app Android UNDOK (protocole Frontier Silicon) : découverte automatique sur le réseau, volume, changement de mode, veille et bouton Parcourir (favoris et stations en DAB+ comme en radio internet). Identité unique par installation : plusieurs Pi cohabitent comme autant d'appareils distincts.
-- **Pilotage par agent IA (MCP)** — piondes embarque un serveur MCP (Model Context Protocol) sur `POST /mcp` : un assistant IA peut lire le morceau en cours, régler le volume, changer de source, jouer une radio (DAB+ ou internet), passer à la chanson suivante et piloter Snapcast. Désactivé par défaut, activé depuis Réglages (persisté) ; le lieu du Pi dans la maison (`device_location`, ex. « Cuisine ») permet à l'agent de cibler la bonne pièce, et le skill `/piondes` (`skills/`) gère la sélection parmi plusieurs Pi.
+- **DAB+ radio** — reception through an RTL-SDR dongle (RTL2832U) and `welle-cli`. Full band III scan (channels 5A–13F) with progress, stations remembered across reboots, persistent favourites. The DAB+ channel is never exposed in the interface: switching between stations is transparent.
+- **Spotify Connect** — via **Soloist**, Spotify's official headless client. Starts automatically with the server; all parameters (binary path, device name, API key, cache...) are configured in the interface and persisted.
+- **Bluetooth speaker** — the Pi behaves as an A2DP speaker: phones connect without confirmation (auto-pairing). Visible name, discoverability and pairing are managed from the interface; high-quality codecs (SBC, AAC, aptX, LDAC depending on hardware) negotiated by PipeWire/WirePlumber.
+- **Internet radio** — import VLC playlists (XSPF) or M3U from a URL or by file upload. Stations and favourites persisted, streams played by mpv.
+- **Source exclusivity** — only one source plays at a time, enforced by the backend in both directions: starting Spotify stops the radios, starting a radio pauses Spotify and disconnects Bluetooth, an incoming Bluetooth stream (triggered from the Spotify app or the phone) cuts the other sources.
+- **Snapcast multiroom** — three independent modes: *client* (the Pi joins a snapserver and plays the multiroom on its DAC), *sharing* (the Pi's local sources are routed to a virtual sink and pushed as PCM to the snapserver, for whole-house playback) and *local server* (piondes runs the Pi's snapserver, other rooms connect to it). Snapserver address and latency are configured in the interface, along with automatic start at boot (configured server or mDNS discovery of a snapserver on the network); when a stream arrives from the snapserver, the other sources are cut.
+- **UNDOK control (FSAPI)** — the Pi appears as a SmartRadio in the Android UNDOK app (Frontier Silicon protocol): automatic discovery on the network, volume, mode switching, standby and the Browse button (favourites and DAB+ as well as internet radio stations). Unique identity per install: several Pis coexist as as many distinct devices.
+- **AI agent control (MCP)** — piondes embeds an MCP server (Model Context Protocol) on `POST /mcp`: an AI assistant can read the current track, set the volume, switch sources, play a radio (DAB+ or internet), skip to the next song and drive Snapcast. Disabled by default, enabled from Settings (persisted); the Pi's room in the house (`device_location`, e.g. "Kitchen") lets the agent target the right room, and the `/piondes` skill (`skills/`) handles the selection among several Pis.
 
-L'état est **persisté côté serveur** (et non dans le navigateur) : favoris, stations, réglages et volume survivent aux redémarrages du Pi.
+State is **persisted server-side** (not in the browser): favourites, stations, settings and volume survive Pi reboots.
 
-## Comparatif avec d'autres projets open source
+## Comparison with other open source projects
 
-PiOndes ne poursuit pas le même but que les lecteurs « audiophiles » : il vise les **sources en direct** (DAB+, radio internet, Spotify, Bluetooth entrant, multiroom) et le pilotage par app ou agent IA, pas la lecture d'une grosse bibliothèque musicale locale. Tableau factuel, établi d'après la documentation officielle de chaque projet (déc. 2026) :
+PiOndes does not pursue the same goal as "audiophile" players: it targets **live sources** (DAB+, internet radio, Spotify, incoming Bluetooth, multiroom) and control from an app or an AI agent, not playback of a large local music library. Factual table, established from each project's official documentation (Dec. 2026):
 
-| | **PiOndes** | [moOde](https://moodeaudio.org) | [Volumio](https://volumio.com) | [IoTSound](https://github.com/iotsound/iotsound) (ex-balenaSound) |
+| | **PiOndes** | [moOde](https://moodeaudio.org) | [Volumio](https://volumio.com) | [IoTSound](https://github.com/iotsound/iotsound) (formerly balenaSound) |
 |---|---|---|---|---|
-| Bibliothèque musicale locale / NAS | — | oui (MPD) | oui (MPD) | — |
-| Radio internet | oui (playlists VLC/M3U) | oui (annuaires intégrés) | oui (annuaires intégrés) | oui |
-| **Radio DAB+** (dongle RTL-SDR) | **oui** | — | — | — |
-| Spotify Connect | oui (Soloist) | oui (Soloist) | oui (plugin) | oui (librespot) |
-| Enceinte Bluetooth (réception A2DP) | **oui** | oui (rendu Bluetooth) | — | oui |
-| AirPlay / UPnP | — | oui / oui | oui / oui | oui / oui |
-| Multiroom | Snapcast | synchronisation intégrée | Premium (6 pièces) | Snapcast |
-| App mobile | PWA installable + **UNDOK** | API REST (clients tiers) | app Volumio dédiée | — |
-| **Pilotage par agent IA (MCP)** | **oui** | — (REST + MQTT domotique) | — (REST) | — |
-| Serveur audio | PipeWire (+ WirePlumber) | ALSA direct (CamillaDSP en option) | ALSA direct | PulseAudio |
-| Hi-res / DSD / DSP | — (flux compressés) | oui (DSD, CamillaDSP) | oui (bit-perfect, DSD) | — |
-| Forme | binaire Rust autonome + front embarqué | image OS dédiée | image OS dédiée | conteneurs Docker (balenaOS) |
-| Statut | actif | actif | actif (fonctions Premium payantes) | **plus en développement actif** (légué à la communauté, recherche de mainteneurs) |
+| Local music library / NAS | — | yes (MPD) | yes (MPD) | — |
+| Internet radio | yes (VLC/M3U playlists) | yes (built-in directories) | yes (built-in directories) | yes |
+| **DAB+ radio** (RTL-SDR dongle) | **yes** | — | — | — |
+| Spotify Connect | yes (Soloist) | yes (Soloist) | yes (plugin) | yes (librespot) |
+| Bluetooth speaker (A2DP sink) | **yes** | yes (Bluetooth rendering) | — | yes |
+| AirPlay / UPnP | — | yes / yes | yes / yes | yes / yes |
+| Multiroom | Snapcast | built-in synchronisation | Premium (6 rooms) | Snapcast |
+| Mobile app | installable PWA + **UNDOK** | REST API (third-party clients) | dedicated Volumio app | — |
+| **AI agent control (MCP)** | **yes** | — (REST + home-automation MQTT) | — (REST) | — |
+| Audio server | PipeWire (+ WirePlumber) | direct ALSA (optional CamillaDSP) | direct ALSA | PulseAudio |
+| Hi-res / DSD / DSP | — (compressed streams) | yes (DSD, CamillaDSP) | yes (bit-perfect, DSD) | — |
+| Form factor | standalone Rust binary + embedded front | dedicated OS image | dedicated OS image | Docker containers (balenaOS) |
+| Status | active | active | active (paid Premium features) | **no longer actively developed** (handed to the community, looking for maintainers) |
 
-En bref : pour une bibliothèque locale audiophile ( FLAC/DSD, tri, UPnP, AirPlay), moOde ou Volumio restent la référence ; PiOndes se concentre sur la radio au sens large (DAB+ matériel, flux, Bluetooth entrant), le multiroom libre et le pilotage « moderne » (PWA, UNDOK, agent IA) — le tout dans un unique binaire Rust qu'on pose sur un Raspberry Pi OS standard.
+In short: for an audiophile local library (FLAC/DSD, browsing, UPnP, AirPlay), moOde or Volumio remain the reference; PiOndes focuses on radio in the broad sense (hardware DAB+, streams, incoming Bluetooth), free multiroom and "modern" control (PWA, UNDOK, AI agent) — all in a single Rust binary you drop onto a stock Raspberry Pi OS.
 
 ## Architecture
 
-Un seul binaire **Rust** (framework [axum](https://github.com/tokio-rs/axum)) sert l'API REST + WebSocket, orchestre les sources audio et délivre le front embarqué (rust-embed). Le client **Vue 3 + TypeScript + Tailwind CSS** (Vite) communique avec l'API typée.
+A single **Rust** binary ([axum](https://github.com/tokio-rs/axum) framework) serves the REST + WebSocket API, orchestrates the audio sources and delivers the embedded front (rust-embed). The **Vue 3 + TypeScript + Tailwind CSS** client (Vite) talks to the typed API.
 
 ```
-Navigateur ──── HTTP/WS ────> piondes (Rust)
-                               ├── DAB+     : subprocess welle-cli + mpv (flux MP3)
-                               ├── Spotify   : subprocess Soloist + WebSocket vers son API
-                               ├── Bluetooth : D-Bus (BlueZ) — l'audio par PipeWire
-                               ├── Radio IP  : mpv sur les flux http(s)
-                               └── Audio     : PipeWire (volume global, routage)
+Browser ──── HTTP/WS ───> piondes (Rust)
+                           ├── DAB+     : welle-cli subprocess + mpv (MP3 stream)
+                           ├── Spotify   : Soloist subprocess + WebSocket to its API
+                           ├── Bluetooth : D-Bus (BlueZ) — audio through PipeWire
+                           ├── IP radio  : mpv on http(s) streams
+                           └── Audio     : PipeWire (global volume, routing)
 ```
 
-- `server/` — backend Rust : `src/sources/` (un module par source), `src/api/` (routes REST + WebSocket, serveur UNDOK/FSAPI, serveur MCP), `src/fsapi/` (protocole UNDOK + découverte SSDP), `src/config/` (configuration persistée TOML), `src/audio/` (PipeWire), `src/stale.rs` (nettoyage des orphelins au démarrage).
-- `web/` — front Vue 3 : vues par source, stores Pinia, client HTTP typé, PWA installable.
-- `skills/` — skill `/piondes` : pilotage par un agent IA via les serveurs MCP (un par Pi de la maison).
-- `install/` — script d'installation, unité systemd utilisateur, configuration d'exemple.
+- `server/` — Rust backend: `src/sources/` (one module per source), `src/api/` (REST routes + WebSocket, UNDOK/FSAPI server, MCP server), `src/fsapi/` (UNDOK protocol + SSDP discovery), `src/config/` (persistent TOML configuration), `src/audio/` (PipeWire), `src/stale.rs` (orphan cleanup at startup).
+- `web/` — Vue 3 front: one view per source, Pinia stores, typed HTTP client, installable PWA.
+- `skills/` — `/piondes` skill: control by an AI agent through the MCP servers (one per Pi in the house).
+- `install/` — installation script, user systemd unit, example configuration.
 
-## Matériel et pré-requis
+## Hardware and prerequisites
 
-- Tous les Raspberry Pi, du Pi 1 au Pi 5 — Pi 1/2 : Raspberry Pi OS Lite Trixie 32 bits ; Pi 3/4/5 : Raspberry Pi OS Lite Trixie 64 bits (aarch64), Debian 13.
-- Dongle RTL-SDR RTL2832U pour la radio DAB+.
-- DAC I2S ou sortie audio du Pi (PipeWire).
-- Pour Spotify : compte Spotify Premium et binaire **Soloist** téléchargé depuis [Spotify for Developers](https://developer.spotify.com) (non redistribuable, à déposer dans `/usr/local/bin/`).
-- `welle-cli` (welle.io) compilé depuis les sources — pas de paquet officiel Raspberry Pi OS.
+- All Raspberry Pis, from Pi 1 to Pi 5 — Pi 1/2: Raspberry Pi OS Lite Trixie 32-bit; Pi 3/4/5: Raspberry Pi OS Lite Trixie 64-bit (aarch64), Debian 13.
+- RTL-SDR RTL2832U dongle for DAB+ radio.
+- I2S DAC or the Pi's audio output (PipeWire).
+- For Spotify: a Spotify Premium account and the **Soloist** binary downloaded from [Spotify for Developers](https://developer.spotify.com) (not redistributable, to be placed in `/usr/local/bin/`).
+- `welle-cli` (welle.io) compiled from sources — no official Raspberry Pi OS package.
 
 ## Installation
 
-Deux étapes : flasher l'image, laisser Ansible installer le reste.
-Le guide complet (variables, inventaire, vérification, DAC, pilotage
-UNDOK/MCP, mise à jour, dépannage) se trouve dans
-[INSTALL.md](INSTALL.md) (version anglaise :
-[INSTALL_EN.md](INSTALL_EN.md)).
+Two steps: flash the image, let Ansible install the rest.
+The full guide (variables, inventory, verification, DAC, UNDOK/MCP
+control, updating, troubleshooting) is in [INSTALL.md](INSTALL.md)
+(French version: [INSTALL_FR.md](INSTALL_FR.md)).
 
-1. Flashez **Raspberry Pi OS Lite (Debian 13 Trixie)** avec
+1. Flash **Raspberry Pi OS Lite (Debian 13 Trixie)** with
    [Raspberry Pi Imager](https://www.raspberrypi.com/software/) —
-   **64 bits** pour un Pi 3/4/5, **32 bits** pour un Pi 1/2 — en
-   configurant le SSH, le nom d'hôte et l'utilisateur.
+   **64-bit** for a Pi 3/4/5, **32-bit** for a Pi 1/2 — configuring
+   SSH, hostname and user along the way.
 
-2. Depuis la racine du dépôt, sur votre PC, lancez le playbook
-   correspondant :
+2. From the repository root, on your PC, run the matching playbook:
 
 ```bash
-# Pi 64 bits (Pi 3/4/5) :
-ansible-playbook -i <ip-du-pi>, install/ansible/piondes-aarch64.yml -u <user-ssh>
+# 64-bit Pi (Pi 3/4/5):
+ansible-playbook -i <pi-ip>, install/ansible/piondes-aarch64.yml -u <ssh-user>
 
-# Pi 32 bits (Pi 1/2) :
-ansible-playbook -i <ip-du-pi>, install/ansible/piondes-armhf.yml -u <user-ssh>
+# 32-bit Pi (Pi 1/2):
+ansible-playbook -i <pi-ip>, install/ansible/piondes-armhf.yml -u <ssh-user>
 ```
 
-Le playbook installe tout : paquets système (PipeWire, WirePlumber,
-BlueZ, mpv), Snapcast, Soloist, welle-cli (compilé, avec le patch
-armhf sur 32 bits) et le serveur piondes — par défaut le binaire de
-la **release GitHub** (`-e piondes_release=v0.3.0` pour changer,
-`-e piondes_binary=…` pour tester un binaire compilé soi-même). Il
-pose aussi le service systemd utilisateur, les helpers sudo
-(`config.txt`, arrêt propre, mise à jour depuis l'interface) et
-l'entrée sudoers dédiée.
+The playbook installs everything: system packages (PipeWire,
+WirePlumber, BlueZ, mpv), Snapcast, Soloist, welle-cli (compiled, with
+the armhf patch on 32-bit) and the piondes server — by default the
+**GitHub release** binary (`-e piondes_release=v0.3.0` to change,
+`-e piondes_binary=…` to test a self-compiled binary). It also sets up
+the user systemd service, the sudo helpers (`config.txt`, clean
+shutdown, update from the interface) and the dedicated sudoers entry.
 
-L'interface est ensuite disponible sur `http://<ip-du-pi>:8080/`. La
-compilation manuelle (install.sh, cross-compilation, CI) est décrite
-dans la section Développement de [INSTALL.md](INSTALL.md).
+The interface is then available on `http://<pi-ip>:8080/`. Manual
+compilation (install.sh, cross-compilation, CI) is described in the
+Development section of [INSTALL.md](INSTALL.md).
 
 ## Configuration
 
-Persistée dans `~/.config/piondes/config.toml` (ou `$PIONDES_CONFIG_PATH` si définie). Tous les réglages sont modifiables depuis l'interface web ; le fichier est sauvegardé avec une copie de secours `config.toml.bak` à chaque écriture.
+Persisted in `~/.config/piondes/config.toml` (or `$PIONDES_CONFIG_PATH` if set). All settings are editable from the web interface; the file is written with a `config.toml.bak` backup copy on each save.
 
-Contient notamment : le canal DAB+ par défaut, les favoris et le dernier scan DAB+, les stations de radio internet, le mode de diffusion multiroom, le volume global, le nom Bluetooth, les réglages Soloist complets (la clé d'API est un secret : stockée localement, jamais renvoyée par l'API).
+It notably contains: the default DAB+ channel, DAB+ favourites and last scan, internet radio stations, the multiroom mode, the global volume, the Bluetooth name, the full Soloist settings (the API key is a secret: stored locally, never returned by the API).
 
-## Développement
+## Development
 
 ```bash
-cd server && cargo test          # tests unitaires (sources mockées)
-cd server && cargo clippy       # doit être sans warning
+cd server && cargo test          # unit tests (mocked sources)
+cd server && cargo clippy       # must be warning-free
 cd web && npm run lint          # oxlint + eslint
-cd web && npm run build         # build Vite (consommé par le backend)
-cd web && npm run dev           # serveur de dev avec proxy vers le backend
+cd web && npm run build         # Vite build (consumed by the backend)
+cd web && npm run dev           # dev server with proxy to the backend
 ```
 
-Les conventions de développement détaillées (style, exclusivité des sources, gestion des processus enfants, pièges connus) sont dans [`CLAUDE.md`](CLAUDE.md).
+Detailed development conventions (style, source exclusivity, child process management, known pitfalls) are in [`CLAUDE.md`](CLAUDE.md).
