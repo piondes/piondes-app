@@ -235,6 +235,7 @@ export default {
     otherNote:
       'Availability is checked by the server against the saved paths: it updates after “Save”. Other settings (Soloist, Bluetooth, multiroom) stay on their dedicated pages.',
     bootTitle: 'Pi DAC, board and audio (config.txt)',
+    hostModel: 'Host:',
     bootHint:
       'Sets the I2S DAC overlay, the onboard audio and the board components in {file}. Keys already present are edited in place (your file layout is respected); only missing keys are appended in a piondes block at the end of the file (a {backup} backup is created). Changes apply after a Pi reboot.',
     writeImpossible: 'Write not possible ({detail}).',

@@ -5,11 +5,13 @@ import { useI18n } from 'vue-i18n'
 import {
   fetchBootConfig,
   fetchConfig,
+  fetchSystemInfo,
   fetchTools,
   updateBootConfig,
   updateConfig,
   type AppConfig,
   type BootConfigStatus,
+  type SystemInfo,
   type ToolStatus,
 } from '@/api/client'
 
@@ -140,6 +142,7 @@ const DAC_OVERLAYS = [
 ] as const
 
 const boot = ref<BootConfigStatus | null>(null)
+const systemInfo = ref<SystemInfo | null>(null)
 const bootError = ref<string | null>(null)
 const bootAudio = ref(true)
 const bootHdmi = ref(true)
@@ -234,11 +237,13 @@ async function load() {
   loading.value = true
   error.value = null
   try {
-    const [config, toolList, bootStatus] = await Promise.all([
+    const [config, toolList, bootStatus, info] = await Promise.all([
       fetchConfig(),
       fetchTools(),
       fetchBootConfig(),
+      fetchSystemInfo(),
     ])
+    systemInfo.value = info
     initial.value = config
     for (const field of FIELDS) {
       paths[field.key] = config[field.key]
@@ -329,6 +334,11 @@ async function save() {
 
   <section :aria-label="t('settings.bootTitle')" class="mt-4 rounded-lg border border-slate-800 p-4">
     <h2 class="text-base font-medium text-slate-200">{{ t('settings.bootTitle') }}</h2>
+    <p v-if="systemInfo?.model" class="mt-1 text-xs text-slate-500">
+      {{ t('settings.hostModel') }}
+      <span class="font-medium text-slate-400">{{ systemInfo.model }}</span>
+      — {{ systemInfo.hostname }}
+    </p>
     <p class="mt-1 text-xs text-slate-400">
       {{ t('settings.bootHint', { file: '/boot/firmware/config.txt', backup: 'config.txt.piondes-bak' }) }}
     </p>

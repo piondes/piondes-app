@@ -237,6 +237,7 @@ export default {
     otherNote:
       'La disponibilité est vérifiée par le serveur avec les chemins sauvegardés : elle se met à jour après « Enregistrer ». Les autres réglages (Soloist, Bluetooth, multiroom) restent dans leurs pages dédiées.',
     bootTitle: 'DAC, carte et audio du Pi (config.txt)',
+    hostModel: 'Hôte :',
     bootHint:
       'Règle l’overlay du DAC I2S, l’audio intégré et les composants de la carte dans {file}. Les clés déjà présentes sont modifiées en place (votre organisation du fichier est respectée) ; seules les clés absentes sont ajoutées dans un bloc PiOndes en fin de fichier (sauvegarde {backup} créée). Les changements s’appliquent après un redémarrage du Pi.',
     writeImpossible: 'Écriture impossible ({detail}).',

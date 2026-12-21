@@ -69,10 +69,12 @@ use utoipa::OpenApi;
         crate::api::boot::boot_config_apply,
         crate::api::system::poweroff_status,
         crate::api::system::poweroff_request,
+        crate::api::system::system_info,
     ),
     components(schemas(
         crate::api::ToolStatus,
         crate::api::system::PoweroffStatus,
+        crate::api::system::SystemInfo,
         crate::boot_config::BootConfigStatus,
         crate::boot_config::BootConfigPatch,
         crate::api::dab::DabStartRequest,

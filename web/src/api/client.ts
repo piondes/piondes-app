@@ -142,6 +142,17 @@ export interface PoweroffStatus {
   detail: string | null
 }
 
+/** Identité de la machine hôte (modèle de la carte, nom d'hôte). */
+export interface SystemInfo {
+  model: string | null
+  hostname: string
+}
+
+/** Modèle du Pi (device tree) et nom d'hôte — affichés dans Réglages. */
+export function fetchSystemInfo(): Promise<SystemInfo> {
+  return requestJson<SystemInfo>('/api/system/info')
+}
+
 /** L'arrêt propre est-il possible (helper sudo installé) ? */
 export function fetchPoweroff(): Promise<PoweroffStatus> {
   return requestJson<PoweroffStatus>('/api/system/poweroff')
