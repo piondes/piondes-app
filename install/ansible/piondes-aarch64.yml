@@ -47,6 +47,9 @@
          if piondes_binary.startswith('/')
          else playbook_dir ~ '/../../' ~ piondes_binary }}
 
+    # Port de la source TCP PiOndes (mode partage) dans snapserver.conf.
+    snapserver_share_port: 4953
+
     # Redémarrer le Pi à la fin (overlays DAC, mise à jour du noyau...).
     piondes_reboot: false
 
@@ -133,6 +136,16 @@
       loop:
         - /tmp/snapserver_pipewire.deb
         - /tmp/snapclient_pipewire.deb
+
+    - name: Snapserver — ajouter la source TCP PiOndes (mode partage)
+      # /etc/snapserver.conf livré par le paquet ne définit que la source
+      # pipe standard ; la source TCP en mode serveur permet à un autre
+      # piondes (ou à un script) de pousser son PCM vers ce snapserver.
+      ansible.builtin.lineinfile:
+        path: /etc/snapserver.conf
+        regexp: '^stream = tcp://0\.0\.0\.0:\d+\?name=PiOndes'
+        line: "stream = tcp://0.0.0.0:{{ snapserver_share_port }}?name=PiOndes&mode=server&sampleformat=48000:16:2&codec=pcm"
+        insertafter: '^source = pipe:///tmp/snapfifo\?name=default'
 
     - name: Snapcast — désactiver les services système (piondes les pilote)
       ansible.builtin.systemd:
