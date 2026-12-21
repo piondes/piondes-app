@@ -38,8 +38,14 @@
     piondes_user: "{{ ansible_user | default(ssh_login_user.stdout) }}"
 
     # Binaire serveur cross-compilé, présent sur la machine Ansible.
-    # Vide : tout est compilé sur le Pi (rustup + Node.js installés ici).
+    # Absolu tel quel, sinon relatif à la racine du dépôt (résolu via
+    # playbook_dir/../..). Vide : tout est compilé sur le Pi
+    # (rustup + Node.js installés ici).
     piondes_binary: ""
+    piondes_binary_path: >-
+      {{ piondes_binary
+         if piondes_binary.startswith('/')
+         else playbook_dir ~ '/../../' ~ piondes_binary }}
 
     # Redémarrer le Pi à la fin (overlays DAC, mise à jour du noyau...).
     piondes_reboot: false
@@ -204,7 +210,7 @@
       block:
         - name: PiOndes — copier le binaire cross-compilé
           ansible.builtin.copy:
-            src: "{{ piondes_binary }}"
+            src: "{{ piondes_binary_path }}"
             dest: /tmp/piondes
             mode: "0755"
 
