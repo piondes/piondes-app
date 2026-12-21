@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import {
@@ -7,13 +7,17 @@ import {
   downloadUpdate,
   fetchBootConfig,
   fetchConfig,
+  fetchDsp,
   fetchSystemInfo,
   fetchTools,
   fetchUpdateCheck,
   updateBootConfig,
   updateConfig,
+  updateDsp,
   type AppConfig,
   type BootConfigStatus,
+  type DspBand,
+  type DspStatus,
   type SystemInfo,
   type ToolStatus,
   type UpdateStatus,
@@ -50,6 +54,227 @@ const saved = ref(false)
 const mcpEnabled = ref(false)
 const mcpSaving = ref(false)
 const mcpSaved = ref(false)
+
+// --- Égaliseur DSP (module-filter-chain PipeWire, désactivé par défaut) ---
+
+const dsp = ref<DspStatus | null>(null)
+const dspBands = ref<DspBand[]>([])
+const dspError = ref<string | null>(null)
+const dspBusy = ref(false)
+const dspSaved = ref(false)
+let dspPollTimer: ReturnType<typeof setInterval> | null = null
+const DSP_MAX_BANDS = 16
+
+async function loadDsp() {
+  try {
+    const status = await fetchDsp()
+    dsp.value = status
+    dspBands.value = status.bands.map((band) => ({ ...band }))
+  } catch (err) {
+    dspError.value = err instanceof Error ? err.message : String(err)
+  }
+}
+
+/** Après une modification, l'application redémarre PipeWire côté serveur
+ * (tâche de fond) : on rafraîchit l'état jusqu'à la fin de l'application. */
+function watchDspApplying() {
+  if (dspPollTimer) return
+  dspPollTimer = setInterval(async () => {
+    try {
+      const status = await fetchDsp()
+      dsp.value = status
+      if (!status.applying) {
+        if (dspPollTimer) clearInterval(dspPollTimer)
+        dspPollTimer = null
+      }
+    } catch {
+      // PipeWire/piondes redémarre : l'erreur est transitoire, on
+      // continue de scruter jusqu'au retour.
+    }
+  }, 2000)
+}
+
+/** Active/désactive le DSP : restart PipeWire immédiat (~3 s de coupure). */
+async function toggleDsp() {
+  dspBusy.value = true
+  dspError.value = null
+  try {
+    const status = await updateDsp({ enabled: dsp.value?.enabled ?? false })
+    dsp.value = status
+    watchDspApplying()
+  } catch (err) {
+    dspError.value = err instanceof Error ? err.message : String(err)
+    // Retour à l'état serveur en cas d'échec.
+    await loadDsp()
+  } finally {
+    dspBusy.value = false
+  }
+}
+
+const dspBandsDirty = computed(() => {
+  const current = dsp.value?.bands ?? []
+  return JSON.stringify(dspBands.value) !== JSON.stringify(current)
+})
+
+async function applyDspBands() {
+  dspBusy.value = true
+  dspError.value = null
+  dspSaved.value = false
+  try {
+    const status = await updateDsp({ bands: dspBands.value })
+    dsp.value = status
+    dspBands.value = status.bands.map((band) => ({ ...band }))
+    dspSaved.value = true
+    watchDspApplying()
+  } catch (err) {
+    dspError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    dspBusy.value = false
+  }
+}
+
+function addDspBand() {
+  if (dspBands.value.length >= DSP_MAX_BANDS) return
+  dspBands.value.push({ kind: 'peaking', frequency: 1000, gain: 0, q: 1, enabled: true })
+}
+
+function removeDspBand(index: number) {
+  dspBands.value.splice(index, 1)
+}
+
+// --- Courbe de réponse : biquads RBJ côté client (mêmes formules que
+// les filtres builtin PipeWire), cumul des bandes actives en dB.
+
+interface Biquad {
+  b0: number
+  b1: number
+  b2: number
+  a1: number
+  a2: number
+}
+
+function bandBiquad(band: DspBand): Biquad | null {
+  if (!band.enabled || band.gain === 0) return null
+  const w0 = (2 * Math.PI * band.frequency) / 48000
+  const cw = Math.cos(w0)
+  const sw = Math.sin(w0)
+  const A = Math.pow(10, band.gain / 40)
+  if (band.kind === 'peaking') {
+    const alpha = sw / (2 * band.q)
+    const a0 = 1 + alpha / A
+    return {
+      b0: (1 + alpha * A) / a0,
+      b1: (-2 * cw) / a0,
+      b2: (1 - alpha * A) / a0,
+      a1: (-2 * cw) / a0,
+      a2: (1 - alpha / A) / a0,
+    }
+  }
+  const alpha = (sw / 2) * Math.SQRT2
+  const sq = 2 * Math.sqrt(A) * alpha
+  if (band.kind === 'lowshelf') {
+    const a0 = A + 1 + (A - 1) * cw + sq
+    return {
+      b0: (A * (A + 1 - (A - 1) * cw + sq)) / a0,
+      b1: (2 * A * (A - 1 - (A + 1) * cw)) / a0,
+      b2: (A * (A + 1 - (A - 1) * cw - sq)) / a0,
+      a1: (-2 * (A - 1 + (A + 1) * cw)) / a0,
+      a2: (A + 1 + (A - 1) * cw - sq) / a0,
+    }
+  }
+  const a0 = A + 1 - (A - 1) * cw + sq
+  return {
+    b0: (A * (A + 1 + (A - 1) * cw + sq)) / a0,
+    b1: (-2 * A * (A - 1 + (A + 1) * cw)) / a0,
+    b2: (A * (A + 1 + (A - 1) * cw - sq)) / a0,
+    a1: (2 * (A - 1 - (A + 1) * cw)) / a0,
+    a2: (A + 1 - (A - 1) * cw - sq) / a0,
+  }
+}
+
+/** Réponse cumulée (dB) des bandes actives à une fréquence donnée. */
+function responseDb(bands: DspBand[], frequency: number): number {
+  let total = 0
+  for (const band of bands) {
+    const bq = bandBiquad(band)
+    if (!bq) continue
+    const w = (2 * Math.PI * frequency) / 48000
+    const cos = Math.cos(w)
+    const sin = Math.sin(w)
+    const re = bq.b0 + bq.b1 * cos + bq.b2 * Math.cos(2 * w)
+    const im = -(bq.b1 * sin + bq.b2 * Math.sin(2 * w))
+    const reD = 1 + bq.a1 * cos + bq.a2 * Math.cos(2 * w)
+    const imD = -(bq.a1 * sin + bq.a2 * Math.sin(2 * w))
+    const num = re * re + im * im
+    const den = reD * reD + imD * imD
+    total += 10 * Math.log10(num / den)
+  }
+  return total
+}
+
+const curveCanvas = ref<HTMLCanvasElement | null>(null)
+
+/** Dessine la courbe : axe X log (20 Hz à 20 kHz), axe Y dB (-24 à +24). */
+function drawCurve() {
+  const canvas = curveCanvas.value
+  if (!canvas) return
+  const dpr = window.devicePixelRatio || 1
+  const width = canvas.clientWidth
+  const height = canvas.clientHeight
+  if (canvas.width !== width * dpr || canvas.height !== height * dpr) {
+    canvas.width = width * dpr
+    canvas.height = height * dpr
+  }
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.clearRect(0, 0, width, height)
+  const fMin = 20
+  const fMax = 20000
+  const dbMin = -24
+  const dbMax = 24
+  const xOf = (f: number) =>
+    ((Math.log10(f) - Math.log10(fMin)) / (Math.log10(fMax) - Math.log10(fMin))) * width
+  const yOf = (db: number) => height - ((db - dbMin) / (dbMax - dbMin)) * height
+
+  ctx.strokeStyle = '#334155'
+  ctx.lineWidth = 1
+  for (const db of [-24, -12, -6, 0, 6, 12, 24]) {
+    ctx.beginPath()
+    ctx.moveTo(0, yOf(db))
+    ctx.lineTo(width, yOf(db))
+    ctx.stroke()
+  }
+  ctx.fillStyle = '#64748b'
+  ctx.font = '10px sans-serif'
+  for (const f of [20, 100, 1000, 10000]) {
+    const x = xOf(f)
+    ctx.beginPath()
+    ctx.moveTo(x, 0)
+    ctx.lineTo(x, height)
+    ctx.stroke()
+    ctx.fillText(f >= 1000 ? `${f / 1000}k` : `${f}`, Math.min(x + 2, width - 20), height - 3)
+  }
+  for (const db of [-24, -12, 12, 24]) {
+    ctx.fillText(`${db > 0 ? '+' : ''}${db}`, 2, yOf(db) - 2)
+  }
+
+  ctx.strokeStyle = '#34d399'
+  ctx.lineWidth = 2
+  ctx.beginPath()
+  const steps = 200
+  for (let i = 0; i <= steps; i++) {
+    const f = fMin * Math.pow(fMax / fMin, i / steps)
+    const db = responseDb(dspBands.value, f)
+    const x = xOf(f)
+    const y = yOf(Math.max(dbMin, Math.min(dbMax, db)))
+    if (i === 0) ctx.moveTo(x, y)
+    else ctx.lineTo(x, y)
+  }
+  ctx.stroke()
+}
+
+watch(dspBands, drawCurve, { deep: true })
 
 /** Emplacement du Pi dans la maison (identification pour les assistants IA). */
 const location = ref('')
@@ -294,9 +519,16 @@ async function saveBoot() {
 
 onMounted(async () => {
   await load()
+  // Section DSP : chargée hors du chemin principal, la courbe se dessine
+  // quand les bandes sont là.
+  void loadDsp().then(drawCurve)
   // Vérification des releases GitHub hors du chargement principal :
   // elle dépend du réseau externe et ne doit pas ralentir la page.
   void refreshUpdate()
+})
+
+onUnmounted(() => {
+  if (dspPollTimer) clearInterval(dspPollTimer)
 })
 
 async function load() {
@@ -563,6 +795,137 @@ async function save() {
     <span v-if="mcpSaved" class="ml-2 text-xs text-emerald-400">
       {{ t('settings.savedNote') }}
     </span>
+  </section>
+
+  <section :aria-label="t('settings.dspTitle')" class="mt-4 rounded-lg border border-slate-800 p-4">
+    <h2 class="text-base font-medium text-slate-200">{{ t('settings.dspTitle') }}</h2>
+    <p class="mt-1 text-xs text-slate-400">
+      {{ t('settings.dspHint') }}
+    </p>
+
+    <div
+      v-if="dspError"
+      class="mt-3 rounded border border-red-500/50 bg-red-500/10 p-3 text-sm text-red-300"
+    >
+      {{ dspError }}
+    </div>
+    <p v-if="dsp?.detail" class="mt-3 text-xs text-amber-400">
+      {{ t('settings.dspDetail') }} : {{ dsp.detail }}
+    </p>
+
+    <label class="mt-4 flex items-center gap-2 text-sm text-slate-300">
+      <input
+        v-model="dsp!.enabled"
+        type="checkbox"
+        class="h-4 w-4 accent-emerald-600"
+        :disabled="dspBusy || dsp?.applying"
+        @change="toggleDsp"
+      />
+      {{ t('settings.dspEnableLabel') }}
+    </label>
+    <p class="mt-1 text-xs text-amber-400">
+      {{ t('settings.dspCutWarning') }}
+    </p>
+    <p v-if="dsp?.applying" class="mt-1 text-xs text-emerald-300">
+      {{ t('settings.dspApplying') }}
+    </p>
+    <p v-else-if="dsp?.enabled" class="mt-1 text-xs text-slate-400">
+      {{ dsp.active ? t('settings.dspActive') : t('settings.dspInactive') }}
+    </p>
+
+    <div class="mt-4 flex flex-col gap-2">
+      <span class="text-xs text-slate-400">{{ t('settings.dspBandsTitle') }}</span>
+      <div
+        v-for="(band, index) in dspBands"
+        :key="index"
+        class="flex flex-wrap items-center gap-2 rounded border border-slate-800 p-2"
+      >
+        <select
+          v-model="band.kind"
+          class="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+          :aria-label="t('settings.dspKind')"
+        >
+          <option value="peaking">{{ t('settings.dspKindPeaking') }}</option>
+          <option value="lowshelf">{{ t('settings.dspKindLowShelf') }}</option>
+          <option value="highshelf">{{ t('settings.dspKindHighShelf') }}</option>
+        </select>
+        <label class="flex items-center gap-1 text-xs text-slate-400">
+          {{ t('settings.dspFrequency') }}
+          <input
+            v-model.number="band.frequency"
+            type="number"
+            min="10"
+            max="20000"
+            class="w-20 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+          />
+          Hz
+        </label>
+        <label class="flex items-center gap-1 text-xs text-slate-400">
+          {{ t('settings.dspGain') }}
+          <input
+            v-model.number="band.gain"
+            type="number"
+            min="-24"
+            max="24"
+            step="0.5"
+            class="w-16 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+          />
+          dB
+        </label>
+        <label class="flex items-center gap-1 text-xs text-slate-400">
+          {{ t('settings.dspQuality') }}
+          <input
+            v-model.number="band.q"
+            type="number"
+            min="0.1"
+            max="20"
+            step="0.1"
+            class="w-16 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+          />
+        </label>
+        <label class="flex items-center gap-1 text-xs text-slate-400">
+          <input v-model="band.enabled" type="checkbox" class="h-4 w-4 accent-emerald-600" />
+          {{ t('settings.dspBandEnabled') }}
+        </label>
+        <button
+          type="button"
+          class="ml-auto rounded border border-slate-700 px-2 py-1 text-xs text-slate-400 hover:border-red-500 hover:text-red-400"
+          @click="removeDspBand(index)"
+        >
+          {{ t('settings.dspRemoveBand') }}
+        </button>
+      </div>
+      <div class="flex items-center gap-3">
+        <button
+          type="button"
+          class="rounded border border-slate-700 px-3 py-1.5 text-sm text-slate-300 hover:border-slate-500 disabled:opacity-50"
+          :disabled="dspBands.length >= 16"
+          @click="addDspBand"
+        >
+          {{ t('settings.dspAddBand') }}
+        </button>
+        <button
+          type="button"
+          class="rounded bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+          :disabled="dspBusy || dsp?.applying || !dspBandsDirty"
+          @click="applyDspBands"
+        >
+          {{ t('settings.dspApply') }}
+        </button>
+        <span v-if="dspSaved && !dsp?.applying" class="text-xs text-emerald-400">
+          {{ t('settings.savedNote') }}
+        </span>
+      </div>
+    </div>
+
+    <div class="mt-4 flex flex-col gap-1">
+      <span class="text-xs text-slate-400">{{ t('settings.dspCurve') }}</span>
+      <canvas
+        ref="curveCanvas"
+        class="h-40 w-full rounded border border-slate-800 bg-slate-950"
+        :aria-label="t('settings.dspCurve')"
+      ></canvas>
+    </div>
   </section>
 
   <section :aria-label="t('settings.updateTitle')" class="mt-4 rounded-lg border border-slate-800 p-4">

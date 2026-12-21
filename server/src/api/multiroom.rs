@@ -83,7 +83,20 @@ pub(crate) async fn multiroom_sharing(
     State(state): State<AppState>,
     Json(request): Json<MultiroomSharingRequest>,
 ) -> Result<Json<MultiroomStatus>, ApiError> {
-    Ok(Json(state.multiroom.set_sharing(request.enabled).await?))
+    let status = state.multiroom.set_sharing(request.enabled).await?;
+    // Le DSP cible le sink de sortie selon le mode : DAC seul, sink
+    // multiroom en partage. Le basculement du partage re-cible donc le
+    // fragment (restart PipeWire en tâche de fond, ~3 s de coupure).
+    let dsp = state.dsp.clone();
+    let dsp_active = state.dsp.status().await.active;
+    if dsp_active {
+        tokio::spawn(async move {
+            if let Err(err) = dsp.apply().await {
+                tracing::warn!(error = %err, "re-ciblage du DSP après bascule du partage impossible");
+            }
+        });
+    }
+    Ok(Json(status))
 }
 
 /// Lance le snapserver local (redémarre s'il tournait : applique les

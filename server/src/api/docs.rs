@@ -65,6 +65,8 @@ use utoipa::OpenApi;
         crate::api::multiroom::multiroom_sharing,
         crate::api::multiroom::multiroom_server_start,
         crate::api::multiroom::multiroom_server_stop,
+        crate::api::dsp::dsp_status,
+        crate::api::dsp::dsp_update,
         crate::api::boot::boot_config_status,
         crate::api::boot::boot_config_apply,
         crate::api::system::poweroff_status,
@@ -98,6 +100,10 @@ use utoipa::OpenApi;
         crate::api::bluetooth::BtAddressRequest,
         crate::api::bluetooth::BtTrustRequest,
         crate::api::multiroom::MultiroomSharingRequest,
+        crate::dsp::DspStatus,
+        crate::api::dsp::DspPatch,
+        crate::dsp::DspBand,
+        crate::dsp::DspBandKind,
     )),
     tags(
         (name = "système", description = "Santé, outils, arrêt du Pi"),
@@ -108,6 +114,7 @@ use utoipa::OpenApi;
         (name = "spotify", description = "Spotify Connect (Soloist)"),
         (name = "bluetooth", description = "Enceinte Bluetooth A2DP (BlueZ)"),
         (name = "multiroom", description = "Snapcast : client, serveur local, partage"),
+        (name = "dsp", description = "Égaliseur (module-filter-chain PipeWire, désactivé par défaut)"),
         (name = "boot", description = "Réglages de la carte (config.txt)"),
     )
 )]

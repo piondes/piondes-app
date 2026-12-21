@@ -1,8 +1,45 @@
-# DSP — module-filter-chain PipeWire + plugins LSP : plan de tâches
+# DSP — module-filter-chain PipeWire : plan de tâches
 
 > Branche : `feat/dsp-filter-chain`. Ce document est le plan de
 > référence de la fonctionnalité. Ne rien merger avant la fin des
 > phases 1 et 2.
+
+## Statut — phases 1 et 2 IMPLÉMENTÉES (validation machine de dev)
+
+Arbitrage utilisateur : **biquads natifs PipeWire** (`builtin`
+`bq_peaking`/`bq_lowshelf`/`bq_highshelf`) retenus — zéro dépendance
+(lsp-plugins écarté), contrôles `Freq` (Hz) / `Q` / `Gain` (dB)
+directement, mêmes formules RBJ que la courbe du front.
+
+Validations end-to-end sur la machine de dev (PipeWire 1.6.2, piondes
+local sur port 18080, mesures au monitor DAC via `parec` — attention,
+`pw-record --target <sink>` retombe silencieusement sur le micro si le
+nœud monitor est caché) :
+
+- Activation par `PUT /api/dsp` : fragment généré, restart, sink
+  `piondes_dsp` créé, défaut épinglé, réponse **-20,0 dB exact** à
+  440 Hz (8485 → 848,5, répétable).
+- Chaîne multi-bandes (lowshelf + peaking liés par canal) : **-4,0 dB
+  exact** à 1 kHz.
+- Changement de bandes pendant que le DSP tourne : cible DAC
+  **mémorisée** et réutilisée (le sink par défaut est le sink DSP, le
+  relire donnerait « auto »).
+- Désactivation : fragment retiré, sink disparu, défaut revenu au DAC.
+- Réconciliation au boot : fragment persistant relu (cible encodée en
+  commentaire), sink attendu puis épinglé, sans restart supplémentaire.
+
+Pièges supplémentaires découverts en implémentation (gérés dans le
+code, cf. `pin_default_sink` dans `src/dsp.rs`) :
+
+- WirePlumber **restaure son propre sink par défaut** juste après le
+  restart : l'épinglage se fait avec retry/vérification.
+- WirePlumber **restaure un volume mémorisé au sink DSP** (atténuation
+  avant filtrage) : le sink DSP est forcé à 100 % ; le volume global
+  vise le DAC cible (aussi dans `apply_configured_volume_at_startup`,
+  sinon le surveilleur de volume règle le sink DSP).
+- Bascule du partage multiroom pendant que le DSP tourne : la route
+  `/api/multiroom/sharing` re-applique le DSP pour re-cibler le
+  fragment (DAC ↔ sink multiroom).
 
 ## Résultats du spike (machine de dev, PipeWire 1.6.2)
 

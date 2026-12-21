@@ -135,6 +135,48 @@ export function updateConfig(patch: Partial<AppConfig>): Promise<AppConfig> {
   })
 }
 
+// --- Égaliseur DSP (module-filter-chain PipeWire, désactivé par défaut) ---
+
+export type DspBandKind = 'peaking' | 'lowshelf' | 'highshelf'
+
+export interface DspBand {
+  kind: DspBandKind
+  /** Fréquence centrale en Hz (10 à 20000). */
+  frequency: number
+  /** Gain en dB (-24 à +24). */
+  gain: number
+  /** Facteur de qualité (0.1 à 20). */
+  q: number
+  /** Bande active : seules les bandes actives sont appliquées. */
+  enabled: boolean
+}
+
+export interface DspStatus {
+  enabled: boolean
+  active: boolean
+  applying: boolean
+  bands: DspBand[]
+  target: string | null
+  detail: string | null
+}
+
+export function fetchDsp(): Promise<DspStatus> {
+  return requestJson<DspStatus>('/api/dsp')
+}
+
+/**
+ * Modification du DSP : activation et/ou bandes. L'application redémarre
+ * la session PipeWire (quelques secondes de coupure) côté serveur, en
+ * tâche de fond — rafraîchir par GET /api/dsp ensuite.
+ */
+export function updateDsp(patch: { enabled?: boolean; bands?: DspBand[] }): Promise<DspStatus> {
+  return requestJson<DspStatus>('/api/dsp', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  })
+}
+
 // --- Arrêt propre du Pi (helper root piondes-power) ---
 
 export interface PoweroffStatus {
