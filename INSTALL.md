@@ -303,6 +303,27 @@ L'interface est disponible sur `http://<ip-du-pi>:8080/`.
 5. Page Multiroom : démarrez le serveur local, activez le partage —
    l'audio du Pi est poussé vers les autres pièces.
 
+## 4bis. Pilotage : UNDOK et agents IA (MCP)
+
+Deux moyens de piloter piondes hors navigateur, tous deux **activables
+depuis la page Réglages et persistés entre deux sessions** :
+
+- **App UNDOK (Android)** — le Pi se découvre comme une SmartRadio
+  sur le réseau (SSDP, port 80 sans privilège posé par `install.sh`).
+  Installez UNDOK, forcez son arrêt une première fois pour vider son
+  cache, puis connectez-vous : volume, modes, veille et bouton
+  Parcourir (favoris et stations DAB+ ou radio internet). Chaque Pi a
+  une identité unique — plusieurs Pi cohabitent comme autant de
+  SmartRadios distinctes.
+- **Agent IA (serveur MCP)** — activé depuis Réglages (« Serveur MCP
+  (assistant IA) »), le point d'accès est `POST /mcp` (MCP, transport
+  streamable HTTP) : l'agent lit le morceau en cours, règle le volume,
+  change de source, joue une radio, pilote Snapcast. Renseignez aussi
+  l'**emplacement du Pi dans la maison** (ex. « Cuisine ») : avec un
+  serveur MCP configuré par Pi dans le harnais, l'agent cible la
+  bonne pièce — « augmente le volume dans la cuisine ». Le skill
+  `/piondes` du dépôt (`skills/piondes/`) automatise cette sélection.
+
 ## 5. Mise à jour
 
 ```sh

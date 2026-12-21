@@ -1,6 +1,6 @@
 # PiOndes
 
-Application web qui transforme un Raspberry Pi en plateforme audio multi-sources : radio DAB+, Spotify Connect, enceinte Bluetooth et radio internet, pilotées depuis un navigateur. L'interface est bilingue (français/anglais), le choix de langue est mémorisé dans le navigateur.
+Application web qui transforme un Raspberry Pi en plateforme audio multi-sources : radio DAB+, Spotify Connect, enceinte Bluetooth et radio internet, pilotées depuis un navigateur, l'app UNDOK ou un agent IA. L'interface est bilingue (français/anglais), le choix de langue est mémorisé dans le navigateur.
 
 Dépôt : <https://github.com/piondes/piondes-app>
 
@@ -12,6 +12,8 @@ Dépôt : <https://github.com/piondes/piondes-app>
 - **Radio internet** — import de playlists VLC (XSPF) ou M3U depuis une URL ou par téléversement de fichier. Stations et favoris persistés, lecture des flux par mpv.
 - **Exclusivité des sources** — une seule source joue à la fois, appliqué par le backend dans les deux sens : lancer Spotify coupe les radios, lancer une radio met Spotify en pause et déconnecte le Bluetooth, un streaming Bluetooth (déclenché depuis l'app Spotify ou le téléphone) coupe les autres sources.
 - **Multiroom Snapcast** — trois modes indépendants : *client* (le Pi rejoint un snapserver et joue le multiroom sur son DAC), *partage* (les sources locales du Pi sont routées vers un sink virtuel et poussées en PCM au snapserver, pour diffusion dans toutes les pièces) et *serveur local* (piondes lance le snapserver du Pi, les autres pièces s'y raccordent). Adresse du snapserver et latence se règlent dans l'interface, ainsi qu'un démarrage automatique au boot (serveur configuré ou découverte mDNS d'un snapserver sur le réseau) ; quand un flux arrive du snapserver, les autres sources sont coupées.
+- **Contrôle UNDOK (FSAPI)** — le Pi apparaît comme une SmartRadio dans l'app Android UNDOK (protocole Frontier Silicon) : découverte automatique sur le réseau, volume, changement de mode, veille et bouton Parcourir (favoris et stations en DAB+ comme en radio internet). Identité unique par installation : plusieurs Pi cohabitent comme autant d'appareils distincts.
+- **Pilotage par agent IA (MCP)** — piondes embarque un serveur MCP (Model Context Protocol) sur `POST /mcp` : un assistant IA peut lire le morceau en cours, régler le volume, changer de source, jouer une radio (DAB+ ou internet), passer à la chanson suivante et piloter Snapcast. Désactivé par défaut, activé depuis Réglages (persisté) ; le lieu du Pi dans la maison (`device_location`, ex. « Cuisine ») permet à l'agent de cibler la bonne pièce, et le skill `/piondes` (`skills/`) gère la sélection parmi plusieurs Pi.
 
 L'état est **persisté côté serveur** (et non dans le navigateur) : favoris, stations, réglages et volume survivent aux redémarrages du Pi.
 
@@ -28,8 +30,9 @@ Navigateur ──── HTTP/WS ────> piondes (Rust)
                                └── Audio     : PipeWire (volume global, routage)
 ```
 
-- `server/` — backend Rust : `src/sources/` (un module par source), `src/api/` (routes REST + WebSocket), `src/config/` (configuration persistée TOML), `src/audio/` (PipeWire), `src/stale.rs` (nettoyage des orphelins au démarrage).
-- `web/` — front Vue 3 : vues par source, stores Pinia, client HTTP typé.
+- `server/` — backend Rust : `src/sources/` (un module par source), `src/api/` (routes REST + WebSocket, serveur UNDOK/FSAPI, serveur MCP), `src/fsapi/` (protocole UNDOK + découverte SSDP), `src/config/` (configuration persistée TOML), `src/audio/` (PipeWire), `src/stale.rs` (nettoyage des orphelins au démarrage).
+- `web/` — front Vue 3 : vues par source, stores Pinia, client HTTP typé, PWA installable.
+- `skills/` — skill `/piondes` : pilotage par un agent IA via les serveurs MCP (un par Pi de la maison).
 - `install/` — script d'installation, unité systemd utilisateur, configuration d'exemple.
 
 ## Matériel et pré-requis
