@@ -17,10 +17,17 @@ pub enum AudioError {
     Command(String),
 }
 
-/// Applique le volume global (0-100 %) au sink par défaut de PipeWire.
-pub async fn set_global_volume(percent: u8) -> Result<(), AudioError> {
+/// Applique le volume global (0-100 %) au sink de sortie réel.
+///
+/// `sink` : cible explicite (le DAC, résolu par le multiroom pendant le
+/// partage) ; `None` = sink par défaut. En mode partage, le défaut est
+/// le sink virtuel, dont le monitor capture avant le volume — le virtuel
+/// ne doit jamais être la cible du slider (ni le son local ni le PCM
+/// envoyé aux pièces ne bougeraient).
+pub async fn set_global_volume(percent: u8, sink: Option<&str>) -> Result<(), AudioError> {
+    let target = sink.unwrap_or("@DEFAULT_SINK@");
     let output = Command::new("pactl")
-        .args(["set-sink-volume", "@DEFAULT_SINK@", &format!("{percent}%")])
+        .args(["set-sink-volume", target, &format!("{percent}%")])
         .output()
         .await
         .map_err(|err| match err.kind() {
@@ -35,14 +42,11 @@ pub async fn set_global_volume(percent: u8) -> Result<(), AudioError> {
     Ok(())
 }
 
-/// Coupe ou rétablit le son du sink par défaut (mute PipeWire).
-pub async fn set_mute(muted: bool) -> Result<(), AudioError> {
+/// Coupe ou rétablit le son du sink de sortie réel (mute PipeWire).
+pub async fn set_mute(muted: bool, sink: Option<&str>) -> Result<(), AudioError> {
+    let target = sink.unwrap_or("@DEFAULT_SINK@");
     let output = Command::new("pactl")
-        .args([
-            "set-sink-mute",
-            "@DEFAULT_SINK@",
-            if muted { "1" } else { "0" },
-        ])
+        .args(["set-sink-mute", target, if muted { "1" } else { "0" }])
         .output()
         .await
         .map_err(|err| match err.kind() {
@@ -63,7 +67,7 @@ pub async fn set_mute(muted: bool) -> Result<(), AudioError> {
 pub async fn apply_configured_volume_at_startup(percent: u8) {
     tokio::spawn(async move {
         for attempt in 1..=5 {
-            match set_global_volume(percent).await {
+            match set_global_volume(percent, None).await {
                 Ok(()) => {
                     tracing::info!(percent, "volume global appliqué");
                     return;

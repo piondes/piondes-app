@@ -385,7 +385,9 @@ async fn set_volume(state: &AppState, volume: u8) -> Result<(), String> {
             .map_err(|err| err.to_string())?;
     }
     // Même tolérance que l'API REST : sans pactl, la config reste sauvegardée.
-    if let Err(err) = crate::audio::set_global_volume(volume).await {
+    // Cible = DAC (le multiroom résout le sink matériel en mode partage).
+    let sink = state.multiroom.output_sink().await;
+    if let Err(err) = crate::audio::set_global_volume(volume, sink.as_deref()).await {
         tracing::warn!(error = %err, "MCP : volume non appliqué à PipeWire");
     }
     let _ = state.events.send(super::ws::Event::ConfigChanged);
