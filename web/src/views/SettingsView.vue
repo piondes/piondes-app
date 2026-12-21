@@ -3,16 +3,20 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import {
+  applyUpdate,
+  downloadUpdate,
   fetchBootConfig,
   fetchConfig,
   fetchSystemInfo,
   fetchTools,
+  fetchUpdateCheck,
   updateBootConfig,
   updateConfig,
   type AppConfig,
   type BootConfigStatus,
   type SystemInfo,
   type ToolStatus,
+  type UpdateStatus,
 } from '@/api/client'
 
 const { t } = useI18n({ useScope: 'global' })
@@ -50,6 +54,68 @@ const mcpSaved = ref(false)
 /** Emplacement du Pi dans la maison (identification pour les assistants IA). */
 const location = ref('')
 const locationSaved = ref(false)
+
+/** Mise à jour depuis les releases GitHub : vérification à l'ouverture,
+ * mot de passe sudo demandé avant l'installation (modal dédiée). */
+const update = ref<UpdateStatus | null>(null)
+const updateChecking = ref(false)
+const updateConfirming = ref(false)
+const updatePassword = ref('')
+const updateStage = ref<'idle' | 'downloading' | 'applying' | 'waiting'>('idle')
+const updateError = ref<string | null>(null)
+
+async function refreshUpdate() {
+  updateChecking.value = true
+  updateError.value = null
+  try {
+    update.value = await fetchUpdateCheck()
+  } catch (err) {
+    updateError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    updateChecking.value = false
+  }
+}
+
+function cancelUpdate() {
+  updateConfirming.value = false
+  updateStage.value = 'idle'
+  updateError.value = null
+  updatePassword.value = ''
+}
+
+async function doUpdate() {
+  updateError.value = null
+  const password = updatePassword.value
+  updatePassword.value = ''
+  try {
+    updateStage.value = 'downloading'
+    await downloadUpdate()
+    updateStage.value = 'applying'
+    await applyUpdate(password)
+    updateStage.value = 'waiting'
+    await waitServerBack()
+    // Le front est embarqué dans le binaire : un rechargement complet
+    // sert la nouvelle interface après redémarrage du serveur.
+    window.location.reload()
+  } catch (err) {
+    updateError.value = err instanceof Error ? err.message : String(err)
+    updateStage.value = 'idle'
+  }
+}
+
+/** Attend le retour du serveur après son redémarrage (max ~90 s). */
+async function waitServerBack() {
+  for (let attempt = 0; attempt < 60; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 1500))
+    try {
+      const response = await fetch('/api/health')
+      if (response.ok) return
+    } catch {
+      // Serveur arrêté ou en cours de redémarrage : on réessaie.
+    }
+  }
+  throw new Error(t('settings.updateTimeout'))
+}
 
 async function saveLocation() {
   loading.value = true
@@ -231,6 +297,9 @@ async function saveBoot() {
 
 onMounted(async () => {
   await load()
+  // Vérification des releases GitHub hors du chargement principal :
+  // elle dépend du réseau externe et ne doit pas ralentir la page.
+  void refreshUpdate()
 })
 
 async function load() {
@@ -497,6 +566,122 @@ async function save() {
     <span v-if="mcpSaved" class="ml-2 text-xs text-emerald-400">
       {{ t('settings.savedNote') }}
     </span>
+  </section>
+
+  <section :aria-label="t('settings.updateTitle')" class="mt-4 rounded-lg border border-slate-800 p-4">
+    <h2 class="text-base font-medium text-slate-200">{{ t('settings.updateTitle') }}</h2>
+    <p class="mt-1 text-xs text-slate-400">
+      {{ t('settings.updateHint') }}
+    </p>
+    <div v-if="update" class="mt-4 flex flex-wrap items-center gap-3 text-sm text-slate-300">
+      <span>
+        {{ t('settings.updateCurrent') }}
+        <span class="font-mono text-slate-100">{{ update.current }}</span>
+      </span>
+      <span v-if="update.latest">
+        {{ t('settings.updateLatest') }}
+        <span class="font-mono text-slate-100">{{ update.latest }}</span>
+      </span>
+      <span
+        v-if="update.available"
+        class="rounded-full bg-emerald-500/20 px-2 py-0.5 text-xs text-emerald-300"
+      >
+        {{ t('settings.updateAvailable') }}
+      </span>
+      <span
+        v-else-if="!update.detail"
+        class="rounded-full bg-slate-500/20 px-2 py-0.5 text-xs text-slate-300"
+      >
+        {{ t('settings.updateUpToDate') }}
+      </span>
+    </div>
+    <p v-if="update?.detail" class="mt-2 text-xs text-amber-400">
+      {{ t('settings.updateCheckFailed') }} : {{ update.detail }}
+    </p>
+    <div class="mt-3 flex flex-wrap items-center gap-2">
+      <button
+        type="button"
+        class="rounded border border-slate-700 px-3 py-1.5 text-sm text-slate-300 hover:border-slate-500 disabled:opacity-50"
+        :disabled="updateChecking"
+        @click="refreshUpdate"
+      >
+        {{ t('settings.updateRefresh') }}
+      </button>
+      <button
+        v-if="update?.available"
+        type="button"
+        class="rounded bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+        :disabled="!update.asset || updateStage !== 'idle'"
+        @click="updateConfirming = true"
+      >
+        {{ t('settings.updateButton') }}
+      </button>
+    </div>
+    <p v-if="update?.available && !update.asset" class="mt-2 text-xs text-amber-400">
+      {{ t('settings.updateNoAsset') }}
+    </p>
+
+    <!-- Mot de passe sudo, puis progression du téléchargement et du
+         redémarrage : la page se recharge seule à la fin. -->
+    <div
+      v-if="updateConfirming || updateStage !== 'idle'"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4"
+      role="dialog"
+      :aria-label="t('settings.updateConfirmTitle')"
+    >
+      <div class="w-full max-w-sm rounded-lg border border-slate-700 bg-slate-900 p-5 shadow-xl">
+        <h2 class="text-base font-medium text-slate-100">
+          {{ t('settings.updateConfirmTitle') }}
+        </h2>
+        <template v-if="updateStage === 'idle'">
+          <p class="mt-2 text-sm text-slate-400">
+            {{ t('settings.updateConfirmText', { version: update?.latest ?? '?' }) }}
+          </p>
+          <p v-if="updateError" class="mt-2 text-sm text-red-400">{{ updateError }}</p>
+          <form class="mt-4 flex flex-col gap-3" @submit.prevent="doUpdate">
+            <label class="flex flex-col gap-1 text-sm text-slate-300">
+              {{ t('settings.updatePasswordLabel') }}
+              <input
+                v-model="updatePassword"
+                type="password"
+                autocomplete="off"
+                class="rounded border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+              />
+            </label>
+            <div class="flex justify-end gap-2">
+              <button
+                type="button"
+                class="rounded border border-slate-700 px-3 py-1.5 text-sm text-slate-300 hover:border-slate-500"
+                @click="cancelUpdate"
+              >
+                {{ t('settings.updateCancel') }}
+              </button>
+              <button
+                type="submit"
+                class="rounded bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+                :disabled="updatePassword.length === 0"
+              >
+                {{ t('settings.updateConfirm') }}
+              </button>
+            </div>
+          </form>
+        </template>
+        <template v-else>
+          <p class="mt-2 text-sm text-amber-300">
+            {{
+              updateStage === 'downloading'
+                ? t('settings.updateDownloading')
+                : updateStage === 'applying'
+                  ? t('settings.updateApplying')
+                  : t('settings.updateWaiting')
+            }}
+          </p>
+          <p v-if="updateStage === 'waiting'" class="mt-1 text-xs text-slate-500">
+            {{ t('settings.updateReloadNote') }}
+          </p>
+        </template>
+      </div>
+    </div>
   </section>
 
   <p class="mt-4 text-xs text-slate-500">

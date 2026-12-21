@@ -167,6 +167,36 @@ export function requestPoweroff(): Promise<PoweroffStatus> {
   })
 }
 
+// --- Mise à jour depuis les releases GitHub ---
+
+export interface UpdateStatus {
+  current: string
+  latest: string | null
+  available: boolean
+  asset: string | null
+  detail: string | null
+}
+
+/** Compare la version courante à la dernière release GitHub. */
+export function fetchUpdateCheck(): Promise<UpdateStatus> {
+  return requestJson<UpdateStatus>('/api/system/update')
+}
+
+export interface UpdateDownload {
+  path: string
+  size: number
+}
+
+/** Télécharge le binaire de la release vers /tmp/updatepiondes. */
+export function downloadUpdate(): Promise<UpdateDownload> {
+  return postJson<UpdateDownload>('/api/system/update/download', {})
+}
+
+/** Installe le binaire téléchargé (mot de passe sudo) puis redémarre. */
+export function applyUpdate(password: string): Promise<void> {
+  return postJson<void>('/api/system/update/apply', { password })
+}
+
 // --- Source DAB+ (welle-cli) ---
 
 export interface DabCurrent {

@@ -232,6 +232,28 @@ export default {
     mcpHint:
       'Lets an AI assistant (Claude, etc.) drive piondes: now playing, volume, active source, radios, Snapcast. The MCP endpoint is enabled by this option and persists across reboots.',
     mcpLabel: 'Enable the MCP server',
+    updateTitle: 'Update',
+    updateHint:
+      'Checks piondes GitHub releases. The update downloads the release binary, installs it with your sudo password, then restarts the server — the password travels over the local network.',
+    updateCurrent: 'Installed version:',
+    updateLatest: 'Latest release:',
+    updateAvailable: 'New version available',
+    updateUpToDate: 'Up to date',
+    updateCheckFailed: 'Check failed',
+    updateRefresh: 'Check again',
+    updateButton: 'Update',
+    updateNoAsset: 'No binary published for this architecture — update manually.',
+    updateConfirmTitle: 'Update piondes',
+    updateConfirmText:
+      'Version {version} will be installed. Enter the sudo password of the service user to start the installation.',
+    updatePasswordLabel: 'Sudo password',
+    updateCancel: 'Cancel',
+    updateConfirm: 'Install and restart',
+    updateDownloading: 'Downloading the update…',
+    updateApplying: 'Installing, the server is about to restart…',
+    updateWaiting: 'Waiting for the server to come back…',
+    updateReloadNote: 'This page will reload automatically.',
+    updateTimeout: 'The server did not come back after the restart — reload the page.',
     otherNote:
       'Availability is checked by the server against the saved paths: it updates after “Save”. Other settings (Soloist, Bluetooth, multiroom) stay on their dedicated pages.',
     bootTitle: 'Pi DAC, board and audio (config.txt)',

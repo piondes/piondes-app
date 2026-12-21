@@ -7,6 +7,7 @@ pub mod multiroom;
 pub mod radio;
 pub mod spotify;
 pub mod system;
+pub mod update;
 pub mod ws;
 
 use std::{path::PathBuf, sync::Arc};
@@ -52,6 +53,7 @@ pub fn router(state: AppState) -> Router {
         .merge(bluetooth::routes())
         .merge(boot::routes())
         .merge(system::routes())
+        .merge(update::routes())
         .merge(dab::routes())
         .merge(mcp::routes())
         .merge(multiroom::routes())

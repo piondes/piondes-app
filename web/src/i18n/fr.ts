@@ -234,6 +234,28 @@ export default {
     mcpHint:
       'Permet à un assistant IA (Claude, etc.) de piloter piondes : morceau en cours, volume, source active, radios, Snapcast. Le point d’accès MCP est activé par cette option et conservé entre deux redémarrages.',
     mcpLabel: 'Activer le serveur MCP',
+    updateTitle: 'Mise à jour',
+    updateHint:
+      'Vérifie les releases GitHub de piondes. La mise à jour télécharge le binaire de la release, l’installe avec votre mot de passe sudo puis redémarre le serveur — le mot de passe circule sur le réseau local.',
+    updateCurrent: 'Version installée :',
+    updateLatest: 'Dernière release :',
+    updateAvailable: 'Nouvelle version disponible',
+    updateUpToDate: 'À jour',
+    updateCheckFailed: 'Vérification impossible',
+    updateRefresh: 'Revérifier',
+    updateButton: 'Mettre à jour',
+    updateNoAsset: 'Aucun binaire publié pour cette architecture — mettez à jour manuellement.',
+    updateConfirmTitle: 'Mettre à jour piondes',
+    updateConfirmText:
+      'La version {version} sera installée. Saisissez le mot de passe sudo de l’utilisateur du service pour lancer l’installation.',
+    updatePasswordLabel: 'Mot de passe sudo',
+    updateCancel: 'Annuler',
+    updateConfirm: 'Installer et redémarrer',
+    updateDownloading: 'Téléchargement de la mise à jour…',
+    updateApplying: 'Installation, le serveur va redémarrer…',
+    updateWaiting: 'Attente du retour du serveur…',
+    updateReloadNote: 'Cette page se rechargera automatiquement.',
+    updateTimeout: 'Le serveur n’est pas revenu après le redémarrage — rechargez la page.',
     otherNote:
       'La disponibilité est vérifiée par le serveur avec les chemins sauvegardés : elle se met à jour après « Enregistrer ». Les autres réglages (Soloist, Bluetooth, multiroom) restent dans leurs pages dédiées.',
     bootTitle: 'DAC, carte et audio du Pi (config.txt)',
