@@ -125,6 +125,7 @@ pub const SOUND_CARD_OVERLAYS: &[&str] = &[
     "hifiberry-dac",
     "hifiberry-dacplus",
     "hifiberry-dacplus-pro",
+    "hifiberry-dacplus-std",
     "hifiberry-dac2pro",
     "hifiberry-dacplusadc",
     "hifiberry-dacplusadcpro",

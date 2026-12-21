@@ -86,6 +86,7 @@ const DAC_OVERLAYS = [
   { value: 'hifiberry-dac', label: 'HiFiBerry DAC' },
   { value: 'hifiberry-dacplus', label: 'HiFiBerry DAC+' },
   { value: 'hifiberry-dacplus-pro', label: 'HiFiBerry DAC+ Pro' },
+  { value: 'hifiberry-dacplus-std', label: 'HiFiBerry DAC+ Standard' },
   { value: 'hifiberry-dac2pro', label: 'HiFiBerry DAC2 Pro' },
   { value: 'hifiberry-dacplusadc', label: 'HiFiBerry DAC+ ADC' },
   { value: 'hifiberry-dacplusadcpro', label: 'HiFiBerry DAC+ ADC Pro' },
