@@ -4,7 +4,40 @@
 > référence de la fonctionnalité. Ne rien merger avant la fin des
 > phases 1 et 2.
 
-## Statut — phases 1 et 2 IMPLÉMENTÉES (validation machine de dev)
+## Statut — phases 1, 2 et 3 IMPLÉMENTÉES (validation machine de dev + Pi)
+
+### Phase 3 (préampli, presets, AutoEQ, convolveur IR)
+
+- **Préampli** (`dsp_preamp`, dB) : node `bq_raw` à gain constant en
+  tête de chaîne — coefficients insensibles à la fréquence
+  d'échantillonnage. Validé : -6 dB → RMS exactement 0,501× l'échelle
+  pleine, -12 dB → 0,251×.
+- **Types étendus** : `lowpass`/`highpass` (`bq_lowpass`/`bq_highpass`)
+  en plus des cloches/rampes.
+- **Presets nommés** (config `dsp_presets`) : sauvegarde de l'état
+  courant (préampli + bandes), application (restart si DSP actif,
+  tâche de fond), suppression — routes `/api/dsp/presets*`. Le preset
+  ne capture pas l'IR (choix : l'impulse est un réglage de l'appareil,
+  pas de la courbe).
+- **Import APO/AutoEQ** (`parse_apo`) : `Preamp` + lignes `Filter` ;
+  types PK/PE/LS/HS/LP/HP (insensible à la casse), OFF → bande inactive,
+  types exotiques comptés ignorés. Route `POST /api/dsp/import` : analyse
+  sans application, le front confirme via `PUT /api/dsp`.
+- **Convolveur IR** (`dsp_ir_enabled` + dépôt WAV dans
+  `~/.local/share/piondes/dsp/ir.wav`, 16 Mo max, en-tête RIFF
+  vérifiée) : une node `convolver` par canal en fin de chaîne, canal IR
+  explicite (un IR mono est réutilisé pour les deux canaux).
+  **La réserve du plan est levée** : PipeWire ré-échantillonne l'IR
+  au taux du graphe (`resample_quality` builtin) — un IR mono 44,1 kHz
+  à tap unique 0,5 charge et traite sur un flux 48 kHz (atténuation
+  mesurée 0,454 ≈ 0,5×44,1/48, artefact du ré-échantillonnage d'un
+  tap unique ; les IR réels conservent leur forme).
+- **Course corrigée** : drapeau `apply_pending` posé avant le spawn de
+  l'application — un poll ne voit plus « inactif » entre la réponse
+  HTTP et l'ordonnancement de la tâche (le front pollait trop tôt et
+  l'IHM redevenait « prête » pendant le restart).
+
+### Phases 1-2 (validation machine de dev et Pi réel, moodesalon .180)
 
 Arbitrage utilisateur : **biquads natifs PipeWire** (`builtin`
 `bq_peaking`/`bq_lowshelf`/`bq_highshelf`) retenus — zéro dépendance

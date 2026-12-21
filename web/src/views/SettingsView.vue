@@ -3,20 +3,29 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import {
+  applyDspPreset,
   applyUpdate,
+  deleteDspPreset,
   downloadUpdate,
   fetchBootConfig,
   fetchConfig,
   fetchDsp,
+  fetchDspPresets,
   fetchSystemInfo,
   fetchTools,
   fetchUpdateCheck,
+  importDspApo,
+  removeDspIr,
+  saveDspPreset,
   updateBootConfig,
   updateConfig,
   updateDsp,
+  uploadDspIr,
   type AppConfig,
   type BootConfigStatus,
   type DspBand,
+  type DspImportResult,
+  type DspPreset,
   type DspStatus,
   type SystemInfo,
   type ToolStatus,
@@ -59,17 +68,30 @@ const mcpSaved = ref(false)
 
 const dsp = ref<DspStatus | null>(null)
 const dspBands = ref<DspBand[]>([])
+const dspPreamp = ref(0)
 const dspError = ref<string | null>(null)
 const dspBusy = ref(false)
 const dspSaved = ref(false)
 let dspPollTimer: ReturnType<typeof setInterval> | null = null
 const DSP_MAX_BANDS = 16
 
+/** Presets nommés (liste complète) et nom en cours d'édition. */
+const dspPresets = ref<DspPreset[]>([])
+const dspPresetName = ref('')
+const dspPresetSelected = ref('')
+const dspPresetSaved = ref(false)
+
+/** Import APO/AutoEQ : texte collé, résultat de l'analyse en attente. */
+const dspApoText = ref('')
+const dspApoResult = ref<DspImportResult | null>(null)
+
 async function loadDsp() {
   try {
-    const status = await fetchDsp()
+    const [status, presets] = await Promise.all([fetchDsp(), fetchDspPresets()])
     dsp.value = status
     dspBands.value = status.bands.map((band) => ({ ...band }))
+    dspPreamp.value = status.preamp
+    dspPresets.value = presets
   } catch (err) {
     dspError.value = err instanceof Error ? err.message : String(err)
   }
@@ -113,18 +135,153 @@ async function toggleDsp() {
 
 const dspBandsDirty = computed(() => {
   const current = dsp.value?.bands ?? []
-  return JSON.stringify(dspBands.value) !== JSON.stringify(current)
+  return (
+    JSON.stringify(dspBands.value) !== JSON.stringify(current) ||
+    dspPreamp.value !== (dsp.value?.preamp ?? 0)
+  )
 })
 
+/** Applique les bandes et le préampli édités (restart si DSP actif). */
 async function applyDspBands() {
   dspBusy.value = true
   dspError.value = null
   dspSaved.value = false
   try {
-    const status = await updateDsp({ bands: dspBands.value })
+    const status = await updateDsp({ bands: dspBands.value, preamp: dspPreamp.value })
     dsp.value = status
     dspBands.value = status.bands.map((band) => ({ ...band }))
+    dspPreamp.value = status.preamp
     dspSaved.value = true
+    watchDspApplying()
+  } catch (err) {
+    dspError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    dspBusy.value = false
+  }
+}
+
+// --- Presets : sauvegarder / appliquer / supprimer ---
+
+async function saveCurrentAsPreset() {
+  const name = dspPresetName.value.trim()
+  if (!name) return
+  dspBusy.value = true
+  dspError.value = null
+  dspPresetSaved.value = false
+  try {
+    dspPresets.value = await saveDspPreset(name)
+    dspPresetName.value = ''
+    dspPresetSelected.value = name
+    dspPresetSaved.value = true
+  } catch (err) {
+    dspError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    dspBusy.value = false
+  }
+}
+
+async function applySelectedPreset() {
+  if (!dspPresetSelected.value) return
+  dspBusy.value = true
+  dspError.value = null
+  try {
+    const status = await applyDspPreset(dspPresetSelected.value)
+    dsp.value = status
+    dspBands.value = status.bands.map((band) => ({ ...band }))
+    dspPreamp.value = status.preamp
+    watchDspApplying()
+  } catch (err) {
+    dspError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    dspBusy.value = false
+  }
+}
+
+async function deleteSelectedPreset() {
+  if (!dspPresetSelected.value) return
+  dspBusy.value = true
+  dspError.value = null
+  try {
+    dspPresets.value = await deleteDspPreset(dspPresetSelected.value)
+    dspPresetSelected.value = ''
+  } catch (err) {
+    dspError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    dspBusy.value = false
+  }
+}
+
+// --- Import APO / AutoEQ : analyser puis appliquer sur confirmation ---
+
+async function analyzeApo() {
+  dspError.value = null
+  dspApoResult.value = null
+  if (!dspApoText.value.trim()) return
+  try {
+    dspApoResult.value = await importDspApo(dspApoText.value)
+  } catch (err) {
+    dspError.value = err instanceof Error ? err.message : String(err)
+  }
+}
+
+/** Applique le résultat de l'import : remplace préampli et bandes. */
+async function applyApoResult() {
+  const result = dspApoResult.value
+  if (!result) return
+  dspBusy.value = true
+  dspError.value = null
+  try {
+    const status = await updateDsp({ preamp: result.preamp, bands: result.bands })
+    dsp.value = status
+    dspBands.value = status.bands.map((band) => ({ ...band }))
+    dspPreamp.value = status.preamp
+    dspApoText.value = ''
+    dspApoResult.value = null
+    watchDspApplying()
+  } catch (err) {
+    dspError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    dspBusy.value = false
+  }
+}
+
+// --- Convolveur IR : dépôt, activation, retrait ---
+
+async function uploadIr(event: Event) {
+  const file = (event.target as HTMLInputElement).files?.[0]
+  if (!file) return
+  dspBusy.value = true
+  dspError.value = null
+  try {
+    dsp.value = await uploadDspIr(file)
+  } catch (err) {
+    dspError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    dspBusy.value = false
+    ;(event.target as HTMLInputElement).value = ''
+  }
+}
+
+async function toggleIr() {
+  dspBusy.value = true
+  dspError.value = null
+  try {
+    const status = await updateDsp({ ir_enabled: dsp.value?.ir.enabled ?? false })
+    dsp.value = status
+    watchDspApplying()
+  } catch (err) {
+    dspError.value = err instanceof Error ? err.message : String(err)
+    await loadDsp()
+  } finally {
+    dspBusy.value = false
+  }
+}
+
+async function removeIr() {
+  dspBusy.value = true
+  dspError.value = null
+  try {
+    dsp.value = await removeDspIr()
     watchDspApplying()
   } catch (err) {
     dspError.value = err instanceof Error ? err.message : String(err)
@@ -154,10 +311,34 @@ interface Biquad {
 }
 
 function bandBiquad(band: DspBand): Biquad | null {
-  if (!band.enabled || band.gain === 0) return null
+  if (!band.enabled) return null
   const w0 = (2 * Math.PI * band.frequency) / 48000
   const cw = Math.cos(w0)
   const sw = Math.sin(w0)
+  // Coupures : RBJ passe-bas/passe-haut, le gain ne s'applique pas.
+  if (band.kind === 'lowpass') {
+    const alpha = sw / (2 * band.q)
+    const a0 = 1 + alpha
+    return {
+      b0: (1 - cw) / 2 / a0,
+      b1: (1 - cw) / a0,
+      b2: (1 - cw) / 2 / a0,
+      a1: (-2 * cw) / a0,
+      a2: (1 - alpha) / a0,
+    }
+  }
+  if (band.kind === 'highpass') {
+    const alpha = sw / (2 * band.q)
+    const a0 = 1 + alpha
+    return {
+      b0: (1 + cw) / 2 / a0,
+      b1: (-(1 + cw)) / a0,
+      b2: (1 + cw) / 2 / a0,
+      a1: (-2 * cw) / a0,
+      a2: (1 - alpha) / a0,
+    }
+  }
+  if (band.gain === 0) return null
   const A = Math.pow(10, band.gain / 40)
   if (band.kind === 'peaking') {
     const alpha = sw / (2 * band.q)
@@ -193,8 +374,9 @@ function bandBiquad(band: DspBand): Biquad | null {
 }
 
 /** Réponse cumulée (dB) des bandes actives à une fréquence donnée. */
-function responseDb(bands: DspBand[], frequency: number): number {
-  let total = 0
+/** Réponse cumulée (dB) : préampli (offset constant) + bandes actives. */
+function responseDb(bands: DspBand[], preamp: number, frequency: number): number {
+  let total = preamp
   for (const band of bands) {
     const bq = bandBiquad(band)
     if (!bq) continue
@@ -265,7 +447,7 @@ function drawCurve() {
   const steps = 200
   for (let i = 0; i <= steps; i++) {
     const f = fMin * Math.pow(fMax / fMin, i / steps)
-    const db = responseDb(dspBands.value, f)
+    const db = responseDb(dspBands.value, dspPreamp.value, f)
     const x = xOf(f)
     const y = yOf(Math.max(dbMin, Math.min(dbMax, db)))
     if (i === 0) ctx.moveTo(x, y)
@@ -274,7 +456,7 @@ function drawCurve() {
   ctx.stroke()
 }
 
-watch(dspBands, drawCurve, { deep: true })
+watch([dspBands, dspPreamp], drawCurve, { deep: true })
 
 /** Emplacement du Pi dans la maison (identification pour les assistants IA). */
 const location = ref('')
@@ -835,6 +1017,18 @@ async function save() {
 
     <div class="mt-4 flex flex-col gap-2">
       <span class="text-xs text-slate-400">{{ t('settings.dspBandsTitle') }}</span>
+      <label class="flex items-center gap-2 text-xs text-slate-400">
+        {{ t('settings.dspPreamp') }}
+        <input
+          v-model.number="dspPreamp"
+          type="number"
+          min="-24"
+          max="24"
+          step="0.5"
+          class="w-16 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+        />
+        dB
+      </label>
       <div
         v-for="(band, index) in dspBands"
         :key="index"
@@ -848,6 +1042,8 @@ async function save() {
           <option value="peaking">{{ t('settings.dspKindPeaking') }}</option>
           <option value="lowshelf">{{ t('settings.dspKindLowShelf') }}</option>
           <option value="highshelf">{{ t('settings.dspKindHighShelf') }}</option>
+          <option value="lowpass">{{ t('settings.dspKindLowPass') }}</option>
+          <option value="highpass">{{ t('settings.dspKindHighPass') }}</option>
         </select>
         <label class="flex items-center gap-1 text-xs text-slate-400">
           {{ t('settings.dspFrequency') }}
@@ -925,6 +1121,127 @@ async function save() {
         class="h-40 w-full rounded border border-slate-800 bg-slate-950"
         :aria-label="t('settings.dspCurve')"
       ></canvas>
+    </div>
+
+    <div class="mt-4 flex flex-col gap-2">
+      <span class="text-xs text-slate-400">{{ t('settings.dspPresetsTitle') }}</span>
+      <div class="flex flex-wrap items-center gap-2">
+        <select
+          v-model="dspPresetSelected"
+          class="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+          :aria-label="t('settings.dspPresetSelect')"
+        >
+          <option value="" disabled>{{ t('settings.dspPresetSelect') }}</option>
+          <option v-for="preset in dspPresets" :key="preset.name" :value="preset.name">
+            {{ preset.name }} ({{ preset.bands.length }})
+          </option>
+        </select>
+        <button
+          type="button"
+          class="rounded border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:border-slate-500 disabled:opacity-50"
+          :disabled="dspBusy || dsp?.applying || !dspPresetSelected"
+          @click="applySelectedPreset"
+        >
+          {{ t('settings.dspPresetApply') }}
+        </button>
+        <button
+          type="button"
+          class="rounded border border-slate-700 px-2 py-1 text-xs text-slate-400 hover:border-red-500 hover:text-red-400 disabled:opacity-50"
+          :disabled="dspBusy || !dspPresetSelected"
+          @click="deleteSelectedPreset"
+        >
+          {{ t('settings.dspPresetDelete') }}
+        </button>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <input
+          v-model="dspPresetName"
+          type="text"
+          :placeholder="t('settings.dspPresetNamePlaceholder')"
+          class="w-40 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+        />
+        <button
+          type="button"
+          class="rounded border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:border-slate-500 disabled:opacity-50"
+          :disabled="dspBusy || !dspPresetName.trim()"
+          @click="saveCurrentAsPreset"
+        >
+          {{ t('settings.dspPresetSave') }}
+        </button>
+        <span v-if="dspPresetSaved" class="text-xs text-emerald-400">
+          {{ t('settings.savedNote') }}
+        </span>
+      </div>
+    </div>
+
+    <div class="mt-4 flex flex-col gap-2">
+      <span class="text-xs text-slate-400">{{ t('settings.dspApoTitle') }}</span>
+      <p class="text-xs text-slate-500">{{ t('settings.dspApoHint') }}</p>
+      <textarea
+        v-model="dspApoText"
+        rows="4"
+        class="rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+        :placeholder="t('settings.dspApoPlaceholder')"
+      ></textarea>
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          class="rounded border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:border-slate-500 disabled:opacity-50"
+          :disabled="!dspApoText.trim()"
+          @click="analyzeApo"
+        >
+          {{ t('settings.dspApoAnalyze') }}
+        </button>
+        <button
+          v-if="dspApoResult"
+          type="button"
+          class="rounded bg-emerald-600 px-2 py-1 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+          :disabled="dspBusy || dsp?.applying"
+          @click="applyApoResult"
+        >
+          {{ t('settings.dspApoApply') }}
+        </button>
+      </div>
+      <p v-if="dspApoResult" class="text-xs text-slate-400">
+        {{ t('settings.dspApoResult', { bands: dspApoResult.bands.length, skipped: dspApoResult.skipped }) }}
+        <span class="text-slate-200">{{ t('settings.dspPreamp') }} {{ dspApoResult.preamp }} dB</span>
+      </p>
+    </div>
+
+    <div class="mt-4 flex flex-col gap-2">
+      <span class="text-xs text-slate-400">{{ t('settings.dspIrTitle') }}</span>
+      <p class="text-xs text-slate-500">{{ t('settings.dspIrHint') }}</p>
+      <div class="flex flex-wrap items-center gap-2">
+        <input
+          type="file"
+          accept="audio/wav,.wav"
+          class="text-xs text-slate-400"
+          :disabled="dspBusy"
+          @change="uploadIr"
+        />
+        <button
+          v-if="dsp?.ir.present"
+          type="button"
+          class="rounded border border-slate-700 px-2 py-1 text-xs text-slate-400 hover:border-red-500 hover:text-red-400 disabled:opacity-50"
+          :disabled="dspBusy"
+          @click="removeIr"
+        >
+          {{ t('settings.dspIrRemove') }}
+        </button>
+      </div>
+      <label v-if="dsp?.ir.present" class="flex items-center gap-2 text-xs text-slate-400">
+        <input
+          v-model="dsp!.ir.enabled"
+          type="checkbox"
+          class="h-4 w-4 accent-emerald-600"
+          :disabled="dspBusy || dsp?.applying"
+          @change="toggleIr"
+        />
+        {{ t('settings.dspIrEnable') }}
+      </label>
+      <p v-if="dsp?.ir.present && !dsp.ir.enabled" class="text-xs text-slate-500">
+        {{ t('settings.dspIrEnableHint') }}
+      </p>
     </div>
   </section>
 

@@ -33,13 +33,17 @@ pub const FRAGMENT_NAME: &str = "99-piondes-dsp.conf";
 pub const MAX_BANDS: usize = 16;
 
 /// Type d'une bande d'égaliseur. Les libellés PipeWire correspondants :
-/// `bq_peaking` (cloche), `bq_lowshelf`/`bq_highshelf` (rampes).
+/// `bq_peaking` (cloche), `bq_lowshelf`/`bq_highshelf` (rampes),
+/// `bq_lowpass`/`bq_highpass` (coupures, Q de pente ; le gain est
+/// ignoré par ces filtres).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum DspBandKind {
     Peaking,
     LowShelf,
     HighShelf,
+    LowPass,
+    HighPass,
 }
 
 impl DspBandKind {
@@ -48,6 +52,8 @@ impl DspBandKind {
             DspBandKind::Peaking => "bq_peaking",
             DspBandKind::LowShelf => "bq_lowshelf",
             DspBandKind::HighShelf => "bq_highshelf",
+            DspBandKind::LowPass => "bq_lowpass",
+            DspBandKind::HighPass => "bq_highpass",
         }
     }
 }
@@ -60,9 +66,10 @@ pub struct DspBand {
     pub kind: DspBandKind,
     /// Fréquence centrale en Hz (10 à 20000).
     pub frequency: f32,
-    /// Gain en dB (-24 à +24 ; les rampes utilisent la même plage).
+    /// Gain en dB (-24 à +24 ; les rampes utilisent la même plage,
+    /// les coupures l'ignorent).
     pub gain: f32,
-    /// Facteur de qualité (0.1 à 20 ; sans effet sur les rampes).
+    /// Facteur de qualité (0.1 à 20).
     pub q: f32,
     /// Bande active : les bandes inactives ne sont pas matérialisées.
     pub enabled: bool,
@@ -76,6 +83,28 @@ impl Default for DspBand {
             gain: 0.0,
             q: 1.0,
             enabled: true,
+        }
+    }
+}
+
+/// Un preset nommé : préampli + bandes, persisté dans la configuration.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(default)]
+pub struct DspPreset {
+    /// Nom affiché (unique dans la liste).
+    pub name: String,
+    /// Préampli du preset en dB.
+    pub preamp: f32,
+    /// Bandes du preset.
+    pub bands: Vec<DspBand>,
+}
+
+impl Default for DspPreset {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            preamp: 0.0,
+            bands: Vec::new(),
         }
     }
 }
@@ -94,19 +123,53 @@ fn fragment_dir() -> PathBuf {
     PathBuf::from("pipewire.conf.d")
 }
 
-/// Génère le fragment PipeWire pour les bandes actives.
+/// Génère le fragment PipeWire pour la chaîne DSP.
 ///
-/// Chaque bande devient deux nœuds (L et R, plugins mono) chaînés par
-/// canal ; sans `inputs`/`outputs` explicites un nœud mono avale
-/// silencieusement l'audio (cf. spike).
-pub fn fragment(bands: &[DspBand], target: &str) -> Result<String, DspError> {
+/// Trois étages en série par canal : préampli (gain constant, `bq_raw`
+/// à coefficients insensibles à la fréquence d'échantillonnage), bandes
+/// actives (une node L + une node R par bande, chaînées), puis
+/// convolveur IR (builtin, une node par canal, canal IR explicite —
+/// un IR mono est réutilisé pour les deux canaux). Sans
+/// `inputs`/`outputs` explicites un nœud mono avale silencieusement
+/// l'audio (cf. spike).
+pub fn fragment(
+    bands: &[DspBand],
+    preamp: f32,
+    ir_path: Option<&str>,
+    target: &str,
+) -> Result<String, DspError> {
     let active: Vec<&DspBand> = bands.iter().filter(|b| b.enabled).collect();
-    if active.is_empty() {
-        return Err(DspError::NoBands);
+    let preamp_on = preamp != 0.0;
+    let ir_on = ir_path.is_some();
+    if active.is_empty() && !preamp_on && !ir_on {
+        return Err(DspError::NothingToDo);
     }
     if active.len() > MAX_BANDS {
         return Err(DspError::TooManyBands(active.len()));
     }
+
+    // Premiers et derniers nœuds de chaque canal : préampli → bandes →
+    // convolveur. Les entrées du graphe visent les premiers, les
+    // sorties les derniers.
+    let stage_names = |side: char| -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        if preamp_on {
+            names.push(format!("preamp{side}"));
+        }
+        for index in 0..active.len() {
+            names.push(format!("b{index}{side}"));
+        }
+        if ir_on {
+            names.push(format!("conv{side}"));
+        }
+        names
+    };
+    let names_l = stage_names('L');
+    let names_r = stage_names('R');
+    let first_l = names_l.first().map(String::as_str).unwrap_or("convL");
+    let first_r = names_r.first().map(String::as_str).unwrap_or("convR");
+    let last_l = names_l.last().map(String::as_str).unwrap_or("preampL");
+    let last_r = names_r.last().map(String::as_str).unwrap_or("preampR");
 
     let mut lines: Vec<String> = vec![
         String::from("# Fragment généré par PiOndes (Réglages > DSP) — ne pas éditer."),
@@ -120,8 +183,18 @@ pub fn fragment(bands: &[DspBand], target: &str) -> Result<String, DspError> {
         String::from("      filter.graph = {"),
         String::from("        nodes = ["),
     ];
-    for (index, band) in active.iter().enumerate() {
-        for side in ["L", "R"] {
+    for side in ["L", "R"] {
+        if preamp_on {
+            // Gain constant : b0 = 10^(dB/20), dénominateur unitaire.
+            let gain = 10f32.powf(preamp / 20.0);
+            lines.push(format!(
+                "          {{ type = builtin name = preamp{side} label = bq_raw"
+            ));
+            lines.push(format!(
+                "            config = {{ coefficients = [ {{ rate = 48000 b0 = {gain} b1 = 0.0 b2 = 0.0 a0 = 1.0 a1 = 0.0 a2 = 0.0 }} ] }} }}"
+            ));
+        }
+        for (index, band) in active.iter().enumerate() {
             lines.push(format!(
                 "          {{ type = builtin name = b{index}{side} label = {}",
                 band.kind.pipe_label()
@@ -131,24 +204,33 @@ pub fn fragment(bands: &[DspBand], target: &str) -> Result<String, DspError> {
                 band.frequency, band.q, band.gain
             ));
         }
+        if let Some(path) = ir_path {
+            let channel = if side == "L" { 0 } else { 1 };
+            lines.push(format!(
+                "          {{ type = builtin name = conv{side} label = convolver"
+            ));
+            lines.push(format!(
+                "            config = {{ filename = \"{path}\" channel = {channel} gain = 1.0 }} }}"
+            ));
+        }
     }
     lines.push(String::from("        ]"));
+    // Liens internes : chaîne préampli → bandes → convolveur, par canal.
     lines.push(String::from("        links = ["));
-    for index in 0..active.len() - 1 {
-        lines.push(format!(
-            "          {{ output = \"b{index}L:Out\" input = \"b{}L:In\" }}",
-            index + 1
-        ));
-        lines.push(format!(
-            "          {{ output = \"b{index}R:Out\" input = \"b{}R:In\" }}",
-            index + 1
-        ));
+    for names in [&names_l, &names_r] {
+        for pair in names.windows(2) {
+            lines.push(format!(
+                "          {{ output = \"{}:Out\" input = \"{}:In\" }}",
+                pair[0], pair[1]
+            ));
+        }
     }
     lines.push(String::from("        ]"));
-    lines.push(String::from("        inputs = [ \"b0L:In\" \"b0R:In\" ]"));
-    let last = active.len() - 1;
     lines.push(format!(
-        "        outputs = [ \"b{last}L:Out\" \"b{last}R:Out\" ]"
+        "        inputs = [ \"{first_l}:In\" \"{first_r}:In\" ]"
+    ));
+    lines.push(format!(
+        "        outputs = [ \"{last_l}:Out\" \"{last_r}:Out\" ]"
     ));
     lines.push(String::from("      }"));
     lines.push(String::from("      capture.props = {"));
@@ -183,8 +265,8 @@ fn fragment_target(content: &str) -> Option<&str> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum DspError {
-    #[error("aucune bande d'égaliseur active")]
-    NoBands,
+    #[error("rien à appliquer : aucune bande active, préampli nul, ni impulse")]
+    NothingToDo,
     #[error("trop de bandes actives : {0} (maximum {MAX_BANDS})")]
     TooManyBands(usize),
     #[error("{0} est introuvable : installez pulseaudio-utils / pipewire")]
@@ -193,6 +275,21 @@ pub enum DspError {
     Command(String),
     #[error("le fragment n'a pas pu être écrit ou relu : {0}")]
     Io(String),
+    #[error("preset introuvable : {0}")]
+    UnknownPreset(String),
+    #[error("fichier d'impulse invalide : {0}")]
+    InvalidIr(String),
+}
+
+/// État du convolveur IR exposé par l'API.
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct DspIrStatus {
+    /// Convolveur activé dans la configuration.
+    pub enabled: bool,
+    /// Chemin du WAV d'impulse (présent quand un IR est déposé).
+    pub path: Option<String>,
+    /// Le fichier d'impulse existe sur le disque.
+    pub present: bool,
 }
 
 /// État du DSP exposé par l'API.
@@ -204,8 +301,14 @@ pub struct DspStatus {
     pub active: bool,
     /// Application en cours (restart PipeWire et remise en route).
     pub applying: bool,
+    /// Préampli configuré (dB).
+    pub preamp: f32,
     /// Bandes configurées (actives ou non).
     pub bands: Vec<DspBand>,
+    /// Presets nommés disponibles.
+    pub presets: Vec<String>,
+    /// Convolveur IR.
+    pub ir: DspIrStatus,
     /// Sink de sortie visé par le filtrage (DAC, ou sink multiroom).
     pub target: Option<String>,
     /// Dernier incident informatif (timeout, sink absent…).
@@ -229,6 +332,10 @@ pub struct DspManager {
     detail: Mutex<Option<String>>,
     /// Sérialise les applications concurrentes (PUT /api/dsp en rafale).
     applying: Mutex<()>,
+    /// Application demandée mais pas encore démarrée par le runtime :
+    /// évite qu'un poll voie `applying == false` entre la réponse HTTP
+    /// et l'ordonnancement de la tâche spawnée.
+    apply_pending: std::sync::atomic::AtomicBool,
 }
 
 impl DspManager {
@@ -248,6 +355,7 @@ impl DspManager {
             active: Mutex::new(false),
             detail: Mutex::new(None),
             applying: Mutex::new(()),
+            apply_pending: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -255,15 +363,43 @@ impl DspManager {
         self.fragment_dir.join(FRAGMENT_NAME)
     }
 
+    /// Répertoire de stockage du WAV d'impulse
+    /// (`~/.local/share/piondes/dsp`).
+    fn ir_dir(&self) -> PathBuf {
+        if let Some(dir) = std::env::var_os("XDG_DATA_HOME") {
+            return PathBuf::from(dir).join("piondes").join("dsp");
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("piondes")
+                .join("dsp");
+        }
+        PathBuf::from("piondes-dsp")
+    }
+
     /// État courant : configuration + runtime.
     pub async fn status(&self) -> DspStatus {
         let config = self.config.read().await;
         let active = *self.active.lock().await;
+        let ir_path = config.dsp_ir_path.clone();
+        let ir = DspIrStatus {
+            enabled: config.dsp_ir_enabled,
+            present: ir_path
+                .as_deref()
+                .is_some_and(|path| Path::new(path).exists()),
+            path: ir_path,
+        };
         DspStatus {
             enabled: config.dsp_enabled,
             active,
-            applying: self.applying.try_lock().is_err(),
+            applying: self.applying.try_lock().is_err()
+                || self.apply_pending.load(std::sync::atomic::Ordering::SeqCst),
+            preamp: config.dsp_preamp,
             bands: config.dsp_bands.clone(),
+            presets: config.dsp_presets.iter().map(|p| p.name.clone()).collect(),
+            ir,
             target: self.target.lock().await.clone(),
             detail: self.detail.lock().await.clone(),
         }
@@ -327,12 +463,43 @@ impl DspManager {
 
     /// Applique l'état de la configuration : active (fragment + restart)
     /// ou désactive (retrait + restart). Orchestre la remise en route.
+    /// Demande l'application et rend la main immédiatement : la tâche
+    /// de fond fait le restart PipeWire. Le drapeau `apply_pending`
+    /// couvre l'intervalle entre cet appel et l'ordonnancement de la
+    /// tâche — un poll ne doit jamais voir « inactif » pendant ce
+    /// temps.
+    pub fn request_apply(self: &Arc<Self>) {
+        self.apply_pending
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let manager = Arc::clone(self);
+        tokio::spawn(async move {
+            if let Err(err) = manager.apply().await {
+                tracing::error!(error = %err, "application du DSP impossible");
+            }
+        });
+    }
+
     pub async fn apply(self: &Arc<Self>) -> Result<DspStatus, DspError> {
         let _guard = self.applying.lock().await;
-        let (enabled, bands) = {
+        // La tâche tourne : le mutex relaie l'état « en cours ».
+        self.apply_pending
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let (enabled, bands, preamp, ir_enabled, ir_path) = {
             let config = self.config.read().await;
-            (config.dsp_enabled, config.dsp_bands.clone())
+            (
+                config.dsp_enabled,
+                config.dsp_bands.clone(),
+                config.dsp_preamp,
+                config.dsp_ir_enabled,
+                config.dsp_ir_path.clone(),
+            )
         };
+        // Le convolveur ne charge que si l'utilisateur l'a activé ET que
+        // le fichier existe : une impulse déposée mais désactivée reste
+        // hors de la chaîne, une impulse supprimée à la main ne casse
+        // pas la session.
+        let ir_path =
+            if ir_enabled { ir_path } else { None }.filter(|path| Path::new(path).exists());
 
         // État à restaurer après le restart (validé en phase 0) :
         // le partage meurt avec le daemon, le flux Soloist ne revient
@@ -362,7 +529,7 @@ impl DspManager {
                         .unwrap_or_else(|| String::from("auto")),
                 }
             };
-            let content = fragment(&bands, &target)?;
+            let content = fragment(&bands, preamp, ir_path.as_deref(), &target)?;
             if let Err(err) = write_fragment(&path, &content) {
                 return Err(DspError::Io(err.to_string()));
             }
@@ -437,6 +604,237 @@ impl DspManager {
             tracing::warn!(error = %err, "volume global non réappliqué après restart");
         }
     }
+
+    // --- Presets : sauvegarde, application, suppression ---
+
+    /// Liste des presets persistés (préampli + bandes complets).
+    pub async fn presets(&self) -> Vec<DspPreset> {
+        self.config.read().await.dsp_presets.clone()
+    }
+
+    /// Sauvegarde l'état courant (préampli + bandes) sous un nom ;
+    /// un preset homonyme est remplacé.
+    pub async fn save_preset(&self, name: &str, config_path: &Path) -> Result<(), DspError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(DspError::Io(String::from(
+                "le nom du preset ne peut pas être vide",
+            )));
+        }
+        let preset = {
+            let mut config = self.config.write().await;
+            let preset = DspPreset {
+                name: name.to_string(),
+                preamp: config.dsp_preamp,
+                bands: config.dsp_bands.clone(),
+            };
+            config
+                .dsp_presets
+                .retain(|existing| existing.name != preset.name);
+            config.dsp_presets.push(preset.clone());
+            config
+                .save(config_path)
+                .map_err(|err| DspError::Io(err.to_string()))?;
+            preset
+        };
+        tracing::info!(preset = %preset.name, "preset DSP sauvegardé");
+        let _ = self.events.send(crate::api::ws::Event::DspChanged);
+        Ok(())
+    }
+
+    /// Applique un preset : préampli et bandes deviennent la
+    /// configuration courante (le DSP est ré-appliqué s'il est actif).
+    pub async fn apply_preset(
+        self: &Arc<Self>,
+        name: &str,
+        config_path: &Path,
+    ) -> Result<DspStatus, DspError> {
+        let needs_apply = {
+            let mut config = self.config.write().await;
+            let preset = config
+                .dsp_presets
+                .iter()
+                .find(|preset| preset.name == name)
+                .cloned()
+                .ok_or_else(|| DspError::UnknownPreset(name.to_string()))?;
+            config.dsp_preamp = preset.preamp;
+            config.dsp_bands = preset.bands.clone();
+            config.validate().map_err(DspError::Io)?;
+            let needs_apply = config.dsp_enabled;
+            config
+                .save(config_path)
+                .map_err(|err| DspError::Io(err.to_string()))?;
+            needs_apply
+        };
+        if needs_apply {
+            self.request_apply();
+        } else {
+            let _ = self.events.send(crate::api::ws::Event::DspChanged);
+        }
+        Ok(self.status().await)
+    }
+
+    /// Supprime un preset (la configuration courante ne bouge pas).
+    pub async fn delete_preset(&self, name: &str, config_path: &Path) -> Result<(), DspError> {
+        let removed = {
+            let mut config = self.config.write().await;
+            let before = config.dsp_presets.len();
+            config.dsp_presets.retain(|preset| preset.name != name);
+            let removed = before != config.dsp_presets.len();
+            if removed {
+                config
+                    .save(config_path)
+                    .map_err(|err| DspError::Io(err.to_string()))?;
+            }
+            removed
+        };
+        if !removed {
+            return Err(DspError::UnknownPreset(name.to_string()));
+        }
+        let _ = self.events.send(crate::api::ws::Event::DspChanged);
+        Ok(())
+    }
+
+    // --- Convolveur IR : dépôt du WAV, retrait ---
+
+    /// Dépose un WAV d'impulse (contenu binaire) et l'active comme IR
+    /// courant. Seule l'en-tête RIFF/WAVE est vérifiée : le format est
+    /// relu par le convolveur au chargement.
+    pub async fn store_ir(
+        self: &Arc<Self>,
+        bytes: Vec<u8>,
+        config_path: &Path,
+    ) -> Result<DspStatus, DspError> {
+        if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+            return Err(DspError::InvalidIr(String::from(
+                "le fichier doit être un WAV (en-tête RIFF/WAVE)",
+            )));
+        }
+        let dir = self.ir_dir();
+        let path = dir.join("ir.wav");
+        std::fs::create_dir_all(&dir).map_err(|err| DspError::Io(err.to_string()))?;
+        std::fs::write(&path, &bytes).map_err(|err| DspError::Io(err.to_string()))?;
+        let stored = path.to_string_lossy().to_string();
+        {
+            let mut config = self.config.write().await;
+            config.dsp_ir_path = Some(stored.clone());
+            config
+                .save(config_path)
+                .map_err(|err| DspError::Io(err.to_string()))?;
+        }
+        tracing::info!(ir = %stored, "impulse déposée");
+        let _ = self.events.send(crate::api::ws::Event::DspChanged);
+        Ok(self.status().await)
+    }
+
+    /// Retire l'impulse (fichier + configuration) ; le DSP est
+    /// ré-appliqué s'il est actif, sans l'étage convolveur.
+    pub async fn remove_ir(self: &Arc<Self>, config_path: &Path) -> Result<DspStatus, DspError> {
+        let path = {
+            let mut config = self.config.write().await;
+            config.dsp_ir_enabled = false;
+            let path = config.dsp_ir_path.take();
+            config
+                .save(config_path)
+                .map_err(|err| DspError::Io(err.to_string()))?;
+            path
+        };
+        if let Some(path) = path {
+            let _ = std::fs::remove_file(&path);
+        }
+        if self.config.read().await.dsp_enabled {
+            self.request_apply();
+        } else {
+            let _ = self.events.send(crate::api::ws::Event::DspChanged);
+        }
+        Ok(self.status().await)
+    }
+}
+
+/// Import du format APO / AutoEQ (Equalizer APO « Graphic EQ » /
+/// résultats AutoEQ) : `Preamp` + lignes `Filter N: ON TYPE Fc X Hz
+/// Gain Y dB Q Z`. Les types gérés : PK/PE (cloche), LS/HS (rampes),
+/// LP/HP (coupures) ; les filtres OFF sont importés inactifs, les
+/// types exotiques sont ignorés (comptés).
+pub fn parse_apo(text: &str) -> Result<(f32, Vec<DspBand>, usize), DspError> {
+    let mut preamp = 0.0f32;
+    let mut bands: Vec<DspBand> = Vec::new();
+    let mut skipped = 0usize;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+        if let Some(value) = lower.strip_prefix("preamp:") {
+            preamp = value
+                .trim()
+                .trim_end_matches("db")
+                .trim()
+                .parse::<f32>()
+                .map_err(|_| DspError::Io(format!("préampli illisible : {line}")))?;
+            continue;
+        }
+        if !lower.starts_with("filter") {
+            continue;
+        }
+        // « Filter 3: ON PK Fc 21 Hz Gain 6.5 dB Q 1.410 »
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let (enabled, rest) = match fields
+            .iter()
+            .position(|f| f.eq_ignore_ascii_case("ON") || f.eq_ignore_ascii_case("OFF"))
+        {
+            Some(index) => (
+                fields[index].eq_ignore_ascii_case("ON"),
+                &fields[index + 1..],
+            ),
+            None => continue,
+        };
+        let kind_token = rest.first().copied().unwrap_or_default();
+        let kind = match kind_token.to_ascii_uppercase().as_str() {
+            "PK" | "PE" => DspBandKind::Peaking,
+            "LS" => DspBandKind::LowShelf,
+            "HS" => DspBandKind::HighShelf,
+            "LP" => DspBandKind::LowPass,
+            "HP" => DspBandKind::HighPass,
+            _ => {
+                skipped += 1;
+                continue;
+            }
+        };
+        let value_of = |key: &str| -> Option<f32> {
+            rest.windows(2)
+                .find(|pair| pair[0].eq_ignore_ascii_case(key))
+                .and_then(|pair| {
+                    pair[1]
+                        .trim_end_matches(|c: char| !c.is_ascii_digit())
+                        .parse()
+                        .ok()
+                })
+        };
+        let Some(frequency) = value_of("Fc") else {
+            skipped += 1;
+            continue;
+        };
+        let gain = value_of("Gain").unwrap_or(0.0);
+        let q = value_of("Q").unwrap_or(1.0);
+        bands.push(DspBand {
+            kind,
+            frequency,
+            gain,
+            q,
+            enabled,
+        });
+        if bands.len() > MAX_BANDS {
+            return Err(DspError::TooManyBands(bands.len()));
+        }
+    }
+    if bands.is_empty() {
+        return Err(DspError::Io(String::from(
+            "aucun filtre reconnu dans le texte APO/AutoEQ",
+        )));
+    }
+    Ok((preamp, bands, skipped))
 }
 
 /// Écrit le fragment de manière atomique (répertoire créé au besoin).
@@ -541,19 +939,21 @@ mod tests {
     }
 
     #[test]
-    fn fragment_refuses_no_active_band() {
+    fn fragment_refuses_nothing_to_do() {
         let bands = [DspBand {
             enabled: false,
             ..DspBand::default()
         }];
-        assert!(matches!(fragment(&bands, "dac"), Err(DspError::NoBands)));
+        assert!(matches!(
+            fragment(&bands, 0.0, None, "dac"),
+            Err(DspError::NothingToDo)
+        ));
     }
 
     #[test]
     fn fragment_single_band_structure() {
         let bands = [band(DspBandKind::Peaking, 440.0, -20.0, 5.0)];
-        let text = fragment(&bands, "alsa_dac").expect("fragment généré");
-        // Sink virtuel, cible et contrôles de la bande validés en spike.
+        let text = fragment(&bands, 0.0, None, "alsa_dac").expect("fragment généré");
         assert!(text.contains("name = libpipewire-module-filter-chain"));
         assert!(text.contains(&format!("node.name = \"{SINK_NAME}\"")));
         assert!(text.contains("node.target = \"alsa_dac\""));
@@ -574,14 +974,52 @@ mod tests {
             band(DspBandKind::Peaking, 1000.0, -2.0, 1.4),
             band(DspBandKind::HighShelf, 8000.0, -1.5, 0.9),
         ];
-        let text = fragment(&bands, "dac").expect("fragment généré");
+        let text = fragment(&bands, 0.0, None, "dac").expect("fragment généré");
         assert!(text.contains("label = bq_lowshelf"));
         assert!(text.contains("label = bq_highshelf"));
-        // Chaînage L : b0 → b1 → b2, idem R ; sorties sur la dernière.
         assert!(text.contains("output = \"b0L:Out\" input = \"b1L:In\""));
         assert!(text.contains("output = \"b1L:Out\" input = \"b2L:In\""));
         assert!(text.contains("output = \"b0R:Out\" input = \"b1R:In\""));
         assert!(text.contains("outputs = [ \"b2L:Out\" \"b2R:Out\" ]"));
+    }
+
+    #[test]
+    fn fragment_lowpass_and_highpass_labels() {
+        let bands = [
+            band(DspBandKind::HighPass, 30.0, 0.0, 0.7),
+            band(DspBandKind::LowPass, 16000.0, 0.0, 0.7),
+        ];
+        let text = fragment(&bands, 0.0, None, "dac").expect("fragment généré");
+        assert!(text.contains("label = bq_highpass"));
+        assert!(text.contains("label = bq_lowpass"));
+    }
+
+    #[test]
+    fn fragment_preamp_leads_the_chain() {
+        let bands = [band(DspBandKind::Peaking, 1000.0, 2.0, 1.0)];
+        let text = fragment(&bands, -6.0, None, "dac").expect("fragment généré");
+        assert!(text.contains("name = preampL label = bq_raw"));
+        assert!(text.contains("b0 = 0.5011872"));
+        assert!(text.contains("inputs = [ \"preampL:In\" \"preampR:In\" ]"));
+        assert!(text.contains("output = \"preampL:Out\" input = \"b0L:In\""));
+        // Sans bandes, le préampli seul suffit.
+        let text = fragment(&[], -6.0, None, "dac").expect("fragment généré");
+        assert!(text.contains("inputs = [ \"preampL:In\" \"preampR:In\" ]"));
+        assert!(text.contains("outputs = [ \"preampL:Out\" \"preampR:Out\" ]"));
+    }
+
+    #[test]
+    fn fragment_convolver_closes_the_chain() {
+        let bands = [band(DspBandKind::Peaking, 1000.0, 2.0, 1.0)];
+        let text = fragment(&bands, 0.0, Some("/data/ir.wav"), "dac").expect("fragment");
+        assert!(text.contains("name = convL label = convolver"));
+        assert!(text.contains("filename = \"/data/ir.wav\" channel = 0"));
+        assert!(text.contains("filename = \"/data/ir.wav\" channel = 1"));
+        assert!(text.contains("output = \"b0L:Out\" input = \"convL:In\""));
+        assert!(text.contains("outputs = [ \"convL:Out\" \"convR:Out\" ]"));
+        // Convolveur seul, sans bandes.
+        let text = fragment(&[], 0.0, Some("/data/ir.wav"), "dac").expect("fragment");
+        assert!(text.contains("inputs = [ \"convL:In\" \"convR:In\" ]"));
     }
 
     #[test]
@@ -594,9 +1032,8 @@ mod tests {
             },
             band(DspBandKind::Peaking, 9000.0, -3.0, 1.0),
         ];
-        let text = fragment(&bands, "dac").expect("fragment généré");
+        let text = fragment(&bands, 0.0, None, "dac").expect("fragment généré");
         assert!(!text.contains("500"));
-        // Les indices se compactent : b0 → b1.
         assert!(text.contains("output = \"b0L:Out\" input = \"b1L:In\""));
         assert!(text.contains("outputs = [ \"b1L:Out\" \"b1R:Out\" ]"));
     }
@@ -607,7 +1044,7 @@ mod tests {
             .map(|i| band(DspBandKind::Peaking, 100.0 + i as f32, 1.0, 1.0))
             .collect();
         assert!(matches!(
-            fragment(&bands, "dac"),
+            fragment(&bands, 0.0, None, "dac"),
             Err(DspError::TooManyBands(_))
         ));
     }
@@ -623,8 +1060,6 @@ mod tests {
 
     #[test]
     fn band_deserializes_tolerant_schema() {
-        // Schéma ancien ou partiel : les champs manquants prennent les
-        // valeurs par défaut, le type est en minuscules.
         let band: DspBand = toml::from_str(
             "kind = \"lowshelf\"\nfrequency = 120\ngain = 2\nq = 0.7\nenabled = true\n",
         )
@@ -634,5 +1069,55 @@ mod tests {
         let partial: DspBand = toml::from_str("kind = \"peaking\"\n").expect("champs par défaut");
         assert_eq!(partial.frequency, 1000.0);
         assert!(partial.enabled);
+    }
+
+    #[test]
+    fn apo_autoeq_import_parses_typical_file() {
+        let text = "Preamp: -6.5 dB\n\
+                     Filter 1: ON PE Fc 21 Hz Gain 6.5 dB Q 1.4100\n\
+                     Filter 2: ON LS Fc 100 Hz Gain 2.0 dB\n\
+                     Filter 3: ON HP Fc 30 Hz\n\
+                     Filter 4: OFF PK Fc 9000 Hz Gain -1 dB Q 1.0\n\
+                     Filter 5: ON AP Fc 500 Hz Q 2.0\n";
+        let (preamp, bands, skipped) = parse_apo(text).expect("import APO");
+        assert_eq!(preamp, -6.5);
+        assert_eq!(bands.len(), 4);
+        assert_eq!(bands[0].kind, DspBandKind::Peaking);
+        assert_eq!(bands[0].frequency, 21.0);
+        assert_eq!(bands[0].gain, 6.5);
+        assert_eq!(bands[1].kind, DspBandKind::LowShelf);
+        assert_eq!(bands[2].kind, DspBandKind::HighPass);
+        assert!(!bands[3].enabled, "les filtres OFF sont importés inactifs");
+        assert_eq!(skipped, 1, "le type AP non géré est compté ignoré");
+    }
+
+    #[test]
+    fn apo_apo_style_pk_and_case_insensitive() {
+        // Variante APO classique : « PK », préampli sans espace.
+        let text = "Preamp: +3.5 dB\nFilter 1: on pk fc 500 hz gain 1.2 db q 0.8\n";
+        let (preamp, bands, skipped) = parse_apo(text).expect("import APO");
+        assert_eq!(preamp, 3.5);
+        assert_eq!(bands.len(), 1);
+        assert_eq!(bands[0].kind, DspBandKind::Peaking);
+        assert_eq!(bands[0].frequency, 500.0);
+        assert_eq!(skipped, 0);
+    }
+
+    #[test]
+    fn apo_rejects_unrecognized_text() {
+        assert!(parse_apo("bonjour tout le monde").is_err());
+        assert!(parse_apo("Filter 1: ON ZZ Fc 100 Hz").is_err());
+    }
+
+    #[test]
+    fn preset_round_trip_default() {
+        let preset = DspPreset {
+            name: String::from("Salon"),
+            ..DspPreset::default()
+        };
+        let round: DspPreset = toml::from_str("name = \"Salon\"\n").expect("preset lisible");
+        assert_eq!(round.name, preset.name);
+        assert_eq!(round.preamp, 0.0);
+        assert!(round.bands.is_empty());
     }
 }

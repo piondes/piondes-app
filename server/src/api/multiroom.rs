@@ -87,14 +87,8 @@ pub(crate) async fn multiroom_sharing(
     // Le DSP cible le sink de sortie selon le mode : DAC seul, sink
     // multiroom en partage. Le basculement du partage re-cible donc le
     // fragment (restart PipeWire en tâche de fond, ~3 s de coupure).
-    let dsp = state.dsp.clone();
-    let dsp_active = state.dsp.status().await.active;
-    if dsp_active {
-        tokio::spawn(async move {
-            if let Err(err) = dsp.apply().await {
-                tracing::warn!(error = %err, "re-ciblage du DSP après bascule du partage impossible");
-            }
-        });
+    if state.dsp.status().await.active {
+        state.dsp.request_apply();
     }
     Ok(Json(status))
 }

@@ -221,7 +221,8 @@ pub(crate) async fn put_config(
                 // Le DSP passe par /api/dsp : son application redémarre
                 // PipeWire, ce ne doit pas survenir d'une fusion générique.
                 "dab_favorites" | "dab_last_scan" | "dab_channel" => {}
-                "dsp_enabled" | "dsp_bands" => {}
+                "dsp_enabled" | "dsp_preamp" | "dsp_bands" | "dsp_presets" | "dsp_ir_enabled"
+                | "dsp_ir_path" => {}
                 _ => {
                     merged.insert(key.clone(), value.clone());
                 }
