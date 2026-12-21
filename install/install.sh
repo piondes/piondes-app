@@ -170,9 +170,13 @@ CONFIG_DIR="/home/${INSTALL_USER}/.config/piondes"
 mkdir -p "${CONFIG_DIR}"
 if [ ! -f "${CONFIG_DIR}/config.toml" ]; then
   cp "${REPO_DIR}/install/config.example.toml" "${CONFIG_DIR}/config.toml"
-  chown "${INSTALL_USER}:${INSTALL_GROUP}" "${CONFIG_DIR}/config.toml"
   echo "Configuration créée : ${CONFIG_DIR}/config.toml"
 fi
+# Le répertoire (pas seulement le fichier) doit appartenir à l'utilisateur :
+# le service tourne en session utilisateur et écrit des fichiers temporaires
+# et .bak dedans à chaque sauvegarde — un répertoire root rendrait toute
+# persistance impossible (EACCES).
+chown -R "${INSTALL_USER}:${INSTALL_GROUP}" "${CONFIG_DIR}"
 
 # 5. Backend Rust : compilation locale, ou binaire issu d'ailleurs
 #    (--no-build : le front est déjà embarqué dans le binaire).

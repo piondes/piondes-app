@@ -63,9 +63,15 @@ jobs:
       - name: Toolchain de cross-compilation (linkers GNU)
         run: |
           sudo apt-get update
+          # libc6-dev-*-cross : headers libc des CIBLES — gcc-*-linux-gnu
+          # ne les fait que « Recommander », et --no-install-recommends les
+          # saute ; sans eux, le C de ring (rustls) compile contre les
+          # headers x86_64 de l'hôte et échoue (bits/libc-header-start.h).
           sudo apt-get install -y --no-install-recommends \
             gcc-aarch64-linux-gnu \
-            gcc-arm-linux-gnueabihf
+            libc6-dev-arm64-cross \
+            gcc-arm-linux-gnueabihf \
+            libc6-dev-armhf-cross
 
       - uses: Swatinem/rust-cache@v2
         with:
