@@ -63,9 +63,14 @@ est servie sur le port 8080.
    git clone https://github.com/AlbrechtL/welle.io.git
    cd welle.io
    git checkout tags/v2.7
-   # Sur Pi 32 bits (armhf, Pi 1/2) : _FILE_OFFSET_BITS=64 est requis —
-   # libmpg123 n'y exporte que la variante _64 de mpg123_framebyframe_decode.
-   # Sur 64 bits, le flag est inutile mais sans effet.
+   # Sur Pi 32 bits (armhf, Pi 1/2), deux ajustements sont requis :
+   # 1. libmpg123 (Trixie) n'exporte que la variante _64 de
+   #    mpg123_framebyframe_decode ; welle.io force le nom plein via
+   #    MPG123_NO_LARGENAME — on retire cette macro ;
+   # 2. le renommage vers _64 par mpg123.h exige _FILE_OFFSET_BITS=64.
+   # Sur 64 bits, les deux sont sans effet mais inoffensifs.
+   sed -i 's|^#define MPG123_NO_LARGENAME.*|// patch : symboles _64 de libmpg123 sur armhf|' \
+     src/backend/dab_decoder.h
    cmake -B build -DBUILD_WELLE_IO=OFF \
      -DCMAKE_C_FLAGS="-D_FILE_OFFSET_BITS=64" \
      -DCMAKE_CXX_FLAGS="-D_FILE_OFFSET_BITS=64"

@@ -207,6 +207,18 @@
         dest: "{{ welle_dir }}"
         version: "{{ welle_version }}"
 
+    - name: welle.io — retirer MPG123_NO_LARGENAME (armhf)
+      # Sur 32 bits, libmpg123 (Trixie) n'exporte plus les symboles à
+      # paramètre off_t en nom plein, seulement les variantes _64
+      # (mpg123_framebyframe_decode_64). welle.io force les noms pleins
+      # via MPG123_NO_LARGENAME : l'édition de liens de dab_decoder.cpp
+      # échoue. On retire la macro ; le renommage en _64 se fait alors
+      # par -D_FILE_OFFSET_BITS=64 (cf. tâche de configuration CMake).
+      ansible.builtin.replace:
+        path: "{{ welle_dir }}/src/backend/dab_decoder.h"
+        regexp: '^#define MPG123_NO_LARGENAME.*$'
+        replace: '// patch PiOndes : symboles _64 de libmpg123 sur armhf'
+
     - name: welle.io — configurer CMake (welle-cli uniquement)
       # _FILE_OFFSET_BITS=64 : sur armhf, libmpg123 n'exporte que les
       # variantes _64 des fonctions à paramètre off_t (mpg123_framebyframe_decode
