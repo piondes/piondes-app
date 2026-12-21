@@ -36,6 +36,13 @@
   l'application — un poll ne voit plus « inactif » entre la réponse
   HTTP et l'ordonnancement de la tâche (le front pollait trop tôt et
   l'IHM redevenait « prête » pendant le restart).
+- **Validation armv7 (Pi 2, .21, Trixie 32 bits, PipeWire 1.4.2)** :
+  activation et réponse **-20,0 dB exact** au DAC (358,0 vs 3579,6 en
+  direct, ratio 0,1000), labels `bq_*` présents, et **overhead CPU d'un
+  EQ 8 bandes × 2 canaux (16 biquads) négligeable** : 20 s de lecture
+  stéréo 48 kHz n'ajoutent pas un centième de seconde de CPU au daemon
+  (sous 1 % d'un cœur du Pi 2) — la limite matérielle redoutée en
+  phase 0 n'existe pas.
 
 ### Phases 1-2 (validation machine de dev et Pi réel, moodesalon .180)
 
