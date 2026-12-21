@@ -136,13 +136,13 @@
     - name: Soloist — extraire le binaire
       ansible.builtin.unarchive:
         src: /tmp/soloist_release.tar.gz
-        dest: /tmp/piondes-soloist
+        dest: /tmp
         remote_src: true
-        creates: /tmp/piondes-soloist/soloist
+        creates: /tmp/soloist
 
     - name: Soloist — installer dans /usr/local/bin
       ansible.builtin.copy:
-        src: /tmp/piondes-soloist/soloist
+        src: /tmp/soloist
         dest: /usr/local/bin/soloist
         mode: "0755"
         remote_src: true
