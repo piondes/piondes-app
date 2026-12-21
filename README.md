@@ -17,6 +17,27 @@ Dépôt : <https://github.com/piondes/piondes-app>
 
 L'état est **persisté côté serveur** (et non dans le navigateur) : favoris, stations, réglages et volume survivent aux redémarrages du Pi.
 
+## Comparatif avec d'autres projets open source
+
+PiOndes ne poursuit pas le même but que les lecteurs « audiophiles » : il vise les **sources en direct** (DAB+, radio internet, Spotify, Bluetooth entrant, multiroom) et le pilotage par app ou agent IA, pas la lecture d'une grosse bibliothèque musicale locale. Tableau factuel, établi d'après la documentation officielle de chaque projet (déc. 2026) :
+
+| | **PiOndes** | [moOde](https://moodeaudio.org) | [Volumio](https://volumio.com) | [IoTSound](https://github.com/iotsound/iotsound) (ex-balenaSound) |
+|---|---|---|---|---|
+| Bibliothèque musicale locale / NAS | — | oui (MPD) | oui (MPD) | — |
+| Radio internet | oui (playlists VLC/M3U) | oui (annuaires intégrés) | oui (annuaires intégrés) | oui |
+| **Radio DAB+** (dongle RTL-SDR) | **oui** | — | — | — |
+| Spotify Connect | oui (Soloist) | oui (Soloist) | — (Tidal/Qobuz en Premium) | oui (librespot) |
+| Enceinte Bluetooth (réception A2DP) | **oui** | oui (rendu Bluetooth) | — | oui |
+| AirPlay / UPnP | — | oui / oui | oui / oui | oui / oui |
+| Multiroom | Snapcast | synchronisation intégrée | Premium (6 pièces) | Snapcast |
+| App mobile | PWA installable + **UNDOK** | API REST (clients tiers) | app Volumio dédiée | — |
+| **Pilotage par agent IA (MCP)** | **oui** | — (REST + MQTT domotique) | — (REST) | — |
+| Hi-res / DSD / DSP | — (flux compressés) | oui (DSD, CamillaDSP) | oui (bit-perfect, DSD) | — |
+| Forme | binaire Rust autonome + front embarqué | image OS dédiée | image OS dédiée | conteneurs Docker (balenaOS) |
+| Statut | actif | actif | actif (fonctions Premium payantes) | **plus en développement actif** (légué à la communauté, recherche de mainteneurs) |
+
+En bref : pour une bibliothèque locale audiophile ( FLAC/DSD, tri, UPnP, AirPlay), moOde ou Volumio restent la référence ; PiOndes se concentre sur la radio au sens large (DAB+ matériel, flux, Bluetooth entrant), le multiroom libre et le pilotage « moderne » (PWA, UNDOK, agent IA) — le tout dans un unique binaire Rust qu'on pose sur un Raspberry Pi OS standard.
+
 ## Architecture
 
 Un seul binaire **Rust** (framework [axum](https://github.com/tokio-rs/axum)) sert l'API REST + WebSocket, orchestre les sources audio et délivre le front embarqué (rust-embed). Le client **Vue 3 + TypeScript + Tailwind CSS** (Vite) communique avec l'API typée.
