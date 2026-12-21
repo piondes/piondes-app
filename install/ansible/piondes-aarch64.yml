@@ -22,7 +22,7 @@
 #   piondes_release_sha256  somme de contrôle du binaire (SHA256SUMS de la
 #                   release) — optionnelle
 #
-# Cross-compilation depuis un PC x86_64 (optionnelle, cf. INSTALL.md §3.A) :
+# Cross-compilation depuis un PC x86_64 (optionnelle, cf. INSTALL.md §4.4) :
 #   rustup target add aarch64-unknown-linux-gnu
 #   sudo apt install -y gcc-aarch64-linux-gnu
 #   cd web && npm install && npm run build && cd ..
@@ -73,7 +73,7 @@
     # Redémarrer le Pi à la fin (overlays DAC, mise à jour du noyau...).
     piondes_reboot: false
 
-    # --- Spécifique 64 bits (aarch64) — cf. INSTALL.md §2 -------------------
+    # --- Spécifique 64 bits (aarch64) — cf. INSTALL.md §4.1 -------------------
     # Snapcast : pas de paquet Trixie avec PipeWire dans Raspberry Pi OS,
     # paquets .deb de la release GitHub.
     snapcast_base: https://github.com/snapcast/snapcast/releases/download/v0.35.0
@@ -108,7 +108,7 @@
       ansible.builtin.apt:
         state: present
         name:
-          # Pile audio (INSTALL.md §2)
+          # Pile audio (INSTALL.md §4.1)
           - pipewire
           - pipewire-alsa
           - pipewire-pulse
