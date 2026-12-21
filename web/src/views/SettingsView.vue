@@ -351,7 +351,8 @@ function bandBiquad(band: DspBand): Biquad | null {
       a2: (1 - alpha / A) / a0,
     }
   }
-  const alpha = (sw / 2) * Math.SQRT2
+  // Rampes : formule RBJ basée sur Q (celle de PipeWire : alpha = sin(w0)/(2Q)).
+  const alpha = sw / (2 * band.q)
   const sq = 2 * Math.sqrt(A) * alpha
   if (band.kind === 'lowshelf') {
     const a0 = A + 1 + (A - 1) * cw + sq
