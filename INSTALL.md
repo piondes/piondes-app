@@ -209,12 +209,14 @@ scp server/target/aarch64-unknown-linux-gnu/release/piondes pi@<ip>:/tmp
 
 Un push sur la branche `release` déclenche
 `.github/workflows/release.yml` : le front est construit puis le
-serveur cross-compilé pour aarch64 et armv7 ; les binaires (avec
-sommes de contrôle) sont publiés en artefacts sur la page **Actions**
-du dépôt — téléchargez `piondes-aarch64-unknown-linux-gnu` ou
-`piondes-armv7-unknown-linux-gnueabihf`, puis déposez le binaire sur
-le Pi comme ci-dessus (option `--binary` d'`install.sh` ou variable
-`piondes_binary` du playbook Ansible).
+serveur cross-compilé pour aarch64 et armv7 ; les binaires sont publiés
+en **GitHub Release** (tag `v<version>` lu dans `server/Cargo.toml`,
+fichiers `piondes-<version>-aarch64`, `piondes-<version>-armv7` et
+`SHA256SUMS`) — et aussi en artefacts sur la page **Actions**.
+Déposez le binaire sur le Pi comme ci-dessus (option `--binary`
+d'`install.sh` ou variable `piondes_binary` du playbook Ansible).
+Avant chaque release, incrémentez la version dans
+`server/Cargo.toml` : une release existante serait mise à jour.
 
 
 ### B. Si Mise à jour seule du binaire (le reste est déjà installé) :

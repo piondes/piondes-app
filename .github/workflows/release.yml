@@ -1,5 +1,5 @@
 ---
-# PiOndes — binaires de release cross-compilés.
+# PiOndes — binaires de release cross-compilés + GitHub Release.
 #
 # Déclenché par un push sur la branche « release » (ou à la main) :
 # construit le front Vue (embarqué dans le binaire par rust-embed), puis
@@ -11,8 +11,11 @@
 # glibc : le runner Ubuntu 24.04 fournit glibc 2.39, Trixie en a 2.41 —
 # le binaire s'exécute donc sur Raspberry Pi OS Trixie.
 #
-# Les binaires (+ sommes de contrôle) sont publiés en artefacts
-# téléchargeables depuis la page Actions de GitHub.
+# Chaque build publie un artefact ; le job « release » les rassemble,
+# nomme les binaires avec la version de server/Cargo.toml, génère les
+# sommes de contrôle et publie la GitHub Release « v<version> » (le tag
+# est créé sur le commit fusionné ; une release existante est mise à
+# jour — pensez à incrémenter la version avant chaque release).
 
 name: release
 
@@ -77,12 +80,73 @@ jobs:
         run: |
           dest="dist/piondes-${{ matrix.target }}"
           mkdir -p "$dest"
-          cp "server/target/${{ matrix.target }}/release/piondes" "$dest/"
+          cp "server/target/${{ matrix.target }}/release/piondes" \
+             "$dest/piondes-${{ matrix.target }}"
           cd "$dest"
-          sha256sum piondes > piondes.sha256
+          sha256sum "piondes-${{ matrix.target }}" > "piondes-${{ matrix.target }}.sha256"
 
       - uses: actions/upload-artifact@v4
         with:
           name: piondes-${{ matrix.target }}
           path: dist/piondes-${{ matrix.target }}
           if-no-files-found: error
+
+  release:
+    name: GitHub Release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Lire la version (server/Cargo.toml)
+        id: version
+        run: |
+          version="$(grep -m1 '^version' server/Cargo.toml | cut -d '"' -f2)"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${version}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Préparer les fichiers de la release
+        run: |
+          version="${{ steps.version.outputs.version }}"
+          mkdir -p release
+          mv "artifacts/piondes-aarch64-unknown-linux-gnu" \
+             "release/piondes-${version}-aarch64"
+          mv "artifacts/piondes-armv7-unknown-linux-gnueabihf" \
+             "release/piondes-${version}-armv7"
+          (
+            cd release
+            sha256sum "piondes-${version}-aarch64" "piondes-${version}-armv7" > SHA256SUMS
+          )
+          ls -l release
+
+      - name: Publier la GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: PiOndes ${{ steps.version.outputs.tag }}
+          body: |
+            Binaires cross-compilés du serveur PiOndes (le front web est
+            embarqué dans le binaire).
+
+            | Fichier | Cible | Pour |
+            |---|---|---|
+            | `piondes-${{ steps.version.outputs.version }}-aarch64` | aarch64-unknown-linux-gnu | Pi 3/4/5, Raspberry Pi OS Lite 64 bits (Trixie) |
+            | `piondes-${{ steps.version.outputs.version }}-armv7` | armv7-unknown-linux-gnueabihf | Pi 2, Raspberry Pi OS Lite 32 bits (Trixie) |
+
+            Installation : voir `INSTALL.md` — `install/install.sh --binary`
+            ou le playbook Ansible correspondant
+            (`install/ansible/piondes-aarch64.yml` / `piondes-armhf.yml`,
+            variable `piondes_binary`).
+
+            Vérifiez l'intégrité avec `SHA256SUMS` :
+            `sha256sum -c SHA256SUMS --ignore-missing`.
+          files: |
+            release/piondes-*
+            release/SHA256SUMS
