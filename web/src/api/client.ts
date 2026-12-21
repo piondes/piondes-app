@@ -135,6 +135,111 @@ export function updateConfig(patch: Partial<AppConfig>): Promise<AppConfig> {
   })
 }
 
+// --- Égaliseur DSP (module-filter-chain PipeWire, désactivé par défaut) ---
+
+export type DspBandKind = 'peaking' | 'lowshelf' | 'highshelf' | 'lowpass' | 'highpass'
+
+export interface DspBand {
+  kind: DspBandKind
+  /** Fréquence centrale en Hz (10 à 20000). */
+  frequency: number
+  /** Gain en dB (-24 à +24 ; les coupures l'ignorent). */
+  gain: number
+  /** Facteur de qualité (0.1 à 20). */
+  q: number
+  /** Bande active : seules les bandes actives sont appliquées. */
+  enabled: boolean
+}
+
+export interface DspPreset {
+  name: string
+  preamp: number
+  bands: DspBand[]
+  /** Preset intégré (livré par le serveur, non supprimable). */
+  builtin?: boolean
+}
+
+export interface DspIrStatus {
+  enabled: boolean
+  path: string | null
+  present: boolean
+}
+
+export interface DspStatus {
+  enabled: boolean
+  active: boolean
+  applying: boolean
+  preamp: number
+  bands: DspBand[]
+  presets: string[]
+  ir: DspIrStatus
+  target: string | null
+  detail: string | null
+}
+
+export function fetchDsp(): Promise<DspStatus> {
+  return requestJson<DspStatus>('/api/dsp')
+}
+
+/**
+ * Modification du DSP : activation, préampli, IR et/ou bandes.
+ * L'application redémarre la session PipeWire (quelques secondes de
+ * coupure) côté serveur, en tâche de fond — rafraîchir par GET /api/dsp
+ * ensuite.
+ */
+export function updateDsp(patch: {
+  enabled?: boolean
+  preamp?: number
+  ir_enabled?: boolean
+  bands?: DspBand[]
+}): Promise<DspStatus> {
+  return requestJson<DspStatus>('/api/dsp', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  })
+}
+
+export function fetchDspPresets(): Promise<DspPreset[]> {
+  return requestJson<DspPreset[]>('/api/dsp/presets')
+}
+
+/** Sauvegarde l'état courant (préampli + bandes) sous un nom. */
+export function saveDspPreset(name: string): Promise<DspPreset[]> {
+  return postJson('/api/dsp/presets', { name })
+}
+
+/** Applique un preset : redémarre PipeWire si le DSP est actif. */
+export function applyDspPreset(name: string): Promise<DspStatus> {
+  return postJson('/api/dsp/presets/apply', { name })
+}
+
+export function deleteDspPreset(name: string): Promise<DspPreset[]> {
+  return requestJson<DspPreset[]>(`/api/dsp/presets/${encodeURIComponent(name)}`, {
+    method: 'DELETE',
+  })
+}
+
+/** Analyse d'un texte APO/AutoEQ : retourne préampli + bandes, sans appliquer. */
+export function importDspApo(text: string): Promise<DspImportResult> {
+  return postJson('/api/dsp/import', { text })
+}
+
+export interface DspImportResult {
+  preamp: number
+  bands: DspBand[]
+  skipped: number
+}
+
+/** Dépose un WAV d'impulse pour le convolveur (16 Mo max). */
+export function uploadDspIr(file: File): Promise<DspStatus> {
+  return requestJson<DspStatus>('/api/dsp/ir', { method: 'POST', body: file })
+}
+
+export function removeDspIr(): Promise<DspStatus> {
+  return requestJson<DspStatus>('/api/dsp/ir', { method: 'DELETE' })
+}
+
 // --- Arrêt propre du Pi (helper root piondes-power) ---
 
 export interface PoweroffStatus {

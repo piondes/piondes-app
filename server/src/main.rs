@@ -2,6 +2,7 @@ mod api;
 mod audio;
 mod boot_config;
 mod config;
+mod dsp;
 mod fsapi;
 mod sources;
 mod stale;
@@ -76,6 +77,12 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         config_path.clone(),
         event_tx.clone(),
     );
+    let dsp = Arc::new(dsp::DspManager::new(
+        config.clone(),
+        event_tx.clone(),
+        spotify.clone(),
+        multiroom.clone(),
+    ));
     // Les stations trouvées par le dernier scan sont conservées entre deux
     // démarrages du serveur.
     dab.restore_last_scan().await;
@@ -84,7 +91,17 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     // peut ne pas être prête au démarrage, et WirePlumber peut restaurer
     // son propre volume de carte juste après — le serveur surveille et
     // réapplique au besoin).
-    audio::apply_configured_volume_at_startup(config.clone()).await;
+    audio::apply_configured_volume_at_startup(config.clone(), dsp.clone()).await;
+    // DSP : le fragment persiste dans pipewire.conf.d et PipeWire le
+    // charge au boot ; on attend le sink, on le prend par défaut et on
+    // réapplique le volume. Tâche détachée : la session PipeWire d'un
+    // Pi froid peut mettre plusieurs secondes à être prête.
+    {
+        let dsp = dsp.clone();
+        tokio::spawn(async move {
+            dsp.reconcile_at_startup().await;
+        });
+    }
     let state = AppState {
         config_path,
         config,
@@ -94,6 +111,7 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         radio,
         bluetooth,
         multiroom,
+        dsp,
     };
 
     // Exclusivité des sources, côté Bluetooth : quand un téléphone démarre

@@ -16,6 +16,7 @@ Dépôt : <https://github.com/piondes/piondes-app>
 - **Multiroom Snapcast** — trois modes indépendants : *client* (le Pi rejoint un snapserver et joue le multiroom sur son DAC), *partage* (les sources locales du Pi sont routées vers un sink virtuel et poussées en PCM au snapserver, pour diffusion dans toutes les pièces) et *serveur local* (piondes lance le snapserver du Pi, les autres pièces s'y raccordent). Adresse du snapserver et latence se règlent dans l'interface, ainsi qu'un démarrage automatique au boot (serveur configuré ou découverte mDNS d'un snapserver sur le réseau) ; quand un flux arrive du snapserver, les autres sources sont coupées.
 - **Contrôle UNDOK (FSAPI)** — le Pi apparaît comme une SmartRadio dans l'app Android UNDOK (protocole Frontier Silicon) : découverte automatique sur le réseau, volume, changement de mode, veille et bouton Parcourir (favoris et stations en DAB+ comme en radio internet). Identité unique par installation : plusieurs Pi cohabitent comme autant d'appareils distincts.
 - **Pilotage par agent IA (MCP)** — piondes embarque un serveur MCP (Model Context Protocol) sur `POST /mcp` : un assistant IA peut lire le morceau en cours, régler le volume, changer de source, jouer une radio (DAB+ ou internet), passer à la chanson suivante et piloter Snapcast. Désactivé par défaut, activé depuis Réglages (persisté) ; le lieu du Pi dans la maison (`device_location`, ex. « Cuisine ») permet à l'agent de cibler la bonne pièce, et le skill `/piondes` (`skills/`) gère la sélection parmi plusieurs Pi. Guide d'intégration pour Claude Code, pi, Vibe et Hermes : [MCP_INTEGRATION.md](MCP_INTEGRATION.md).
+- **Égaliseur paramétrique et impulse (DSP)** — un sink virtuel `piondes_dsp` bâti sur le `module-filter-chain` natif de PipeWire (biquads `bq_*` et `convolver` intégrés, aucun plugin externe) : préampli, bandes cloche/rampes/passe-bas/passe-haut avec courbe de réponse en direct, presets nommés (5 intégrés par type d'écoute : Neutre, Parole & débats, Musique classique, Variété & pop, Nuit), import APO/AutoEQ et convolution d'impulse optionnelle (WAV). Désactivé par défaut ; l'activation redémarre PipeWire (~3 s de coupure), puis le partage multiroom et Spotify (Soloist) sont relancés automatiquement. Notes de conception : [DSP_PLAN.md](DSP_PLAN.md).
 
 L'état est **persisté côté serveur** (et non dans le navigateur) : favoris, stations, réglages et volume survivent aux redémarrages du Pi.
 
@@ -35,7 +36,7 @@ PiOndes ne poursuit pas le même but que les lecteurs « audiophiles » : il vis
 | App mobile | PWA installable + **UNDOK** | API REST (clients tiers) | app Volumio dédiée | — |
 | **Pilotage par agent IA (MCP)** | **oui** | — (REST + MQTT domotique) | — (REST) | — |
 | Serveur audio | PipeWire (+ WirePlumber) | ALSA direct (CamillaDSP en option) | ALSA direct | PulseAudio |
-| Hi-res / DSD / DSP | — (flux compressés) | oui (DSD, CamillaDSP) | oui (bit-perfect, DSD) | — |
+| Hi-res / DSD / DSP | EQ paramétrique + IR (flux compressés) | oui (DSD, CamillaDSP) | oui (bit-perfect, DSD) | — |
 | Forme | binaire Rust autonome + front embarqué | image OS dédiée | image OS dédiée | conteneurs Docker (balenaOS) |
 | Statut | actif | actif | actif (fonctions Premium payantes) | **plus en développement actif** (légué à la communauté, recherche de mainteneurs) |
 

@@ -83,7 +83,14 @@ pub(crate) async fn multiroom_sharing(
     State(state): State<AppState>,
     Json(request): Json<MultiroomSharingRequest>,
 ) -> Result<Json<MultiroomStatus>, ApiError> {
-    Ok(Json(state.multiroom.set_sharing(request.enabled).await?))
+    let status = state.multiroom.set_sharing(request.enabled).await?;
+    // Le DSP cible le sink de sortie selon le mode : DAC seul, sink
+    // multiroom en partage. Le basculement du partage re-cible donc le
+    // fragment (restart PipeWire en tâche de fond, ~3 s de coupure).
+    if state.dsp.status().await.active {
+        state.dsp.request_apply();
+    }
+    Ok(Json(status))
 }
 
 /// Lance le snapserver local (redémarre s'il tournait : applique les

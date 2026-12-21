@@ -1,8 +1,9 @@
 [package]
 name = "piondes"
-version = "0.3.2"
+version = "0.4.0"
 edition = "2021"
 description = "Serveur web audio multi-sources pour Raspberry Pi (DAB+, Spotify Soloist, Bluetooth A2DP, Snapcast)"
+license = "MIT"
 
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }

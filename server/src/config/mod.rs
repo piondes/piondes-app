@@ -7,12 +7,13 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::dsp::{DspBand, DspPreset};
 use crate::sources::{
     dab::DabFavorite, dab::DabScanResult, radio::RadioStation, snapcast::MultiroomAutostart,
     SourceKind,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     /// Port HTTP d'écoute du serveur.
@@ -98,6 +99,26 @@ pub struct Config {
     /// l'instance pour un assistant IA (« augmente le volume dans la
     /// cuisine »). Vide = non renseigné.
     pub device_location: String,
+    /// Égaliseur DSP (module-filter-chain PipeWire, biquads natifs).
+    /// Désactivé par défaut : l'activation redémarre la session PipeWire
+    /// (~3 s de coupure audio) et route les sources par un sink virtuel.
+    pub dsp_enabled: bool,
+    /// Préampli du DSP en dB (-24 à +24) : gain constant avant les
+    /// bandes (les fichiers AutoEQ/APO l'utilisent pour éviter la
+    /// saturation quand l'égalisation ajoute du niveau).
+    pub dsp_preamp: f32,
+    /// Bandes de l'égaliseur (persistées ; le fragment PipeWire est
+    /// régénérable à partir de cette liste).
+    #[serde(default)]
+    pub dsp_bands: Vec<DspBand>,
+    /// Presets nommés (bandes + préampli), persistés dans la config.
+    #[serde(default)]
+    pub dsp_presets: Vec<DspPreset>,
+    /// Convolveur IR (builtin PipeWire) : le WAV d'impulse est stocké
+    /// côté serveur et appliqué après l'égaliseur. Désactivé par défaut.
+    pub dsp_ir_enabled: bool,
+    /// Chemin du WAV d'impulse (None = aucun IR déposé).
+    pub dsp_ir_path: Option<String>,
 }
 
 impl Default for Config {
@@ -139,6 +160,12 @@ impl Default for Config {
             fsapi_dmruuid: String::from(DEFAULT_DMR_UUID),
             mcp_enabled: false,
             device_location: String::new(),
+            dsp_enabled: false,
+            dsp_preamp: 0.0,
+            dsp_bands: Vec::new(),
+            dsp_presets: Vec::new(),
+            dsp_ir_enabled: false,
+            dsp_ir_path: None,
         }
     }
 }
@@ -284,6 +311,37 @@ impl Config {
         }
         if self.dab_channel.trim().is_empty() {
             return Err(String::from("dab_channel ne peut pas être vide"));
+        }
+        if self.dsp_enabled
+            && self.dsp_bands.iter().filter(|b| b.enabled).count() == 0
+            && self.dsp_preamp == 0.0
+            && !(self.dsp_ir_enabled && self.dsp_ir_path.is_some())
+        {
+            return Err(String::from(
+                "le DSP ne peut pas être activé sans au moins une bande active, un préampli non nul ou une impulse",
+            ));
+        }
+        if self.dsp_preamp < -24.0 || self.dsp_preamp > 24.0 {
+            return Err(String::from("dsp_preamp doit être entre -24 et +24 dB"));
+        }
+        if self.dsp_ir_enabled && self.dsp_ir_path.is_none() {
+            return Err(String::from(
+                "dsp_ir_enabled exige un fichier d'impulse (dsp_ir_path)",
+            ));
+        }
+        for (index, band) in self.dsp_bands.iter().enumerate() {
+            let prefix = format!("dsp_bands[{index}]");
+            if band.frequency < 10.0 || band.frequency > 20_000.0 {
+                return Err(format!(
+                    "{prefix} : la fréquence doit être entre 10 et 20000 Hz"
+                ));
+            }
+            if band.gain < -24.0 || band.gain > 24.0 {
+                return Err(format!("{prefix} : le gain doit être entre -24 et +24 dB"));
+            }
+            if band.q < 0.1 || band.q > 20.0 {
+                return Err(format!("{prefix} : Q doit être entre 0.1 et 20"));
+            }
         }
         Ok(())
     }

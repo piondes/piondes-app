@@ -2,6 +2,7 @@ pub mod bluetooth;
 pub mod boot;
 pub mod dab;
 pub mod docs;
+pub mod dsp;
 pub mod mcp;
 pub mod multiroom;
 pub mod radio;
@@ -25,6 +26,7 @@ use utoipa::OpenApi as _;
 
 use crate::{
     config::Config,
+    dsp::DspManager,
     sources::{
         self, bluetooth::BluetoothManager, dab::DabManager, radio::RadioManager,
         snapcast::MultiroomManager, spotify::SpotifyManager,
@@ -41,6 +43,7 @@ pub struct AppState {
     pub radio: Arc<RadioManager>,
     pub bluetooth: Arc<BluetoothManager>,
     pub multiroom: Arc<MultiroomManager>,
+    pub dsp: Arc<DspManager>,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -55,6 +58,7 @@ pub fn router(state: AppState) -> Router {
         .merge(system::routes())
         .merge(update::routes())
         .merge(dab::routes())
+        .merge(dsp::routes())
         .merge(mcp::routes())
         .merge(multiroom::routes())
         .merge(spotify::routes())
@@ -214,7 +218,11 @@ pub(crate) async fn put_config(
                 "soloist_api_key" if value.as_str() == Some(SOLOIST_API_KEY_MASK) => {}
                 "fsapi_pin" if value.as_str() == Some(FSAPI_PIN_MASK) => {}
                 // Champs pilotés par le serveur (routes dédiées) : ignorés.
+                // Le DSP passe par /api/dsp : son application redémarre
+                // PipeWire, ce ne doit pas survenir d'une fusion générique.
                 "dab_favorites" | "dab_last_scan" | "dab_channel" => {}
+                "dsp_enabled" | "dsp_preamp" | "dsp_bands" | "dsp_presets" | "dsp_ir_enabled"
+                | "dsp_ir_path" => {}
                 _ => {
                     merged.insert(key.clone(), value.clone());
                 }
@@ -234,10 +242,15 @@ pub(crate) async fn put_config(
 
     // Le volume global vise le DAC (en mode partage, le sink par défaut
     // est le virtuel — le volume ne doit jamais y aller, cf. audio).
+    // Quand le DSP est actif, le DAC mémorisé à l'activation est visé :
+    // le volume s'applique après filtrage, comme sans DSP.
     // En cas d'échec (pactl absent, session PipeWire indisponible), la
     // configuration reste sauvegardée et le volume sera appliqué au
     // démarrage : on ne fait pas échouer la sauvegarde pour autant.
-    let sink = state.multiroom.output_sink().await;
+    let sink = match state.dsp.volume_sink().await {
+        Some(sink) => Some(sink),
+        None => state.multiroom.output_sink().await,
+    };
     if let Err(err) = crate::audio::set_global_volume(applied.volume, sink.as_deref()).await {
         tracing::warn!(
             error = %err,
@@ -403,6 +416,12 @@ pub mod tests {
         ));
         let bluetooth = BluetoothManager::new(config.clone(), config_path.clone(), events.clone());
         let multiroom = MultiroomManager::new(config.clone(), config_path.clone(), events.clone());
+        let dsp = Arc::new(crate::dsp::DspManager::new(
+            config.clone(),
+            events.clone(),
+            spotify.clone(),
+            multiroom.clone(),
+        ));
         AppState {
             config_path,
             config,
@@ -412,6 +431,7 @@ pub mod tests {
             radio,
             bluetooth,
             multiroom,
+            dsp,
         }
     }
 

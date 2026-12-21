@@ -14,6 +14,7 @@ export type ServerEvent =
   | { type: 'config_changed' }
   | { type: 'source_changed' }
   | { type: 'volume_changed' }
+  | { type: 'dsp_changed' }
 
 interface InitMessage {
   type: 'init'

@@ -22,6 +22,7 @@ pub enum Event {
     ConfigChanged,
     SourceChanged,
     VolumeChanged,
+    DspChanged,
 }
 
 pub async fn handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {

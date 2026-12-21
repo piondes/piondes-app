@@ -61,7 +61,7 @@ pub enum MultiroomError {
 }
 
 /// Nom du sink virtuel qui reçoit les sources locales en mode partage.
-const SINK_NAME: &str = "piondes_multiroom";
+pub const SINK_NAME: &str = "piondes_multiroom";
 
 /// État du snapserver local lancé par piondes.
 #[derive(Debug, Clone, Serialize)]
