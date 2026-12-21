@@ -229,7 +229,7 @@ export default {
       'La disponibilité est vérifiée par le serveur avec les chemins sauvegardés : elle se met à jour après « Enregistrer ». Les autres réglages (Soloist, Bluetooth, multiroom) restent dans leurs pages dédiées.',
     bootTitle: 'DAC, carte et audio du Pi (config.txt)',
     bootHint:
-      'Règle l’overlay device-tree du DAC I2S, l’audio intégré et les composants de la carte dans {file} : PiOndes ne modifie que son propre bloc (le reste du fichier est préservé, une sauvegarde {backup} est créée). Les changements s’appliquent après un redémarrage du Pi.',
+      'Règle l’overlay du DAC I2S, l’audio intégré et les composants de la carte dans {file}. Les clés déjà présentes sont modifiées en place (votre organisation du fichier est respectée) ; seules les clés absentes sont ajoutées dans un bloc PiOndes en fin de fichier (sauvegarde {backup} créée). Les changements s’appliquent après un redémarrage du Pi.',
     writeImpossible: 'Écriture impossible ({detail}).',
     unreadable: 'config.txt est illisible sur ce système.',
     reinstallHelper:
@@ -254,7 +254,8 @@ export default {
     ledsToggle: 'LEDs de la carte (ACT et PWR)',
     ledsHint:
       'Éteintes, la carte est silencieuse visuellement — pratique pour une chambre ou un salon (dtparam act_led/pwr_led).',
-    previewLabel: 'Lignes que PiOndes écrira dans son bloc :',
+    previewLabel:
+      'Objectif dans config.txt (clés existantes éditées en place, clés absentes ajoutées au bloc PiOndes) :',
     externalLines:
       'Lignes présentes hors du bloc PiOndes (configurées manuellement, non gérées ici) :',
     apply: 'Appliquer',

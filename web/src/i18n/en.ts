@@ -228,7 +228,7 @@ export default {
       'Availability is checked by the server against the saved paths: it updates after “Save”. Other settings (Soloist, Bluetooth, multiroom) stay on their dedicated pages.',
     bootTitle: 'Pi DAC, board and audio (config.txt)',
     bootHint:
-      'Sets the I2S DAC device-tree overlay, the onboard audio and the board components in {file}: piondes only touches its own block (the rest of the file is preserved, a {backup} backup is created). Changes apply after a Pi reboot.',
+      'Sets the I2S DAC overlay, the onboard audio and the board components in {file}. Keys already present are edited in place (your file layout is respected); only missing keys are appended in a piondes block at the end of the file (a {backup} backup is created). Changes apply after a Pi reboot.',
     writeImpossible: 'Write not possible ({detail}).',
     unreadable: 'config.txt is unreadable on this system.',
     reinstallHelper: 'Re-run install/install.sh to install the sudo helper.',
@@ -251,7 +251,8 @@ export default {
     ledsToggle: 'Board LEDs (ACT and PWR)',
     ledsHint:
       'Turned off, the board goes visually silent — handy for a bedroom or living room (act_led/pwr_led dtparams).',
-    previewLabel: 'Lines piondes will write into its block:',
+    previewLabel:
+      'Target in config.txt (existing keys edited in place, missing keys appended to the piondes block):',
     externalLines:
       'Lines outside the piondes block (set manually, not managed here):',
     apply: 'Apply',

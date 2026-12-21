@@ -101,9 +101,11 @@ la disponibilité de chaque outil.
 Depuis la version courante, le réglage du DAC se fait **depuis
 l'interface web** (page Réglages, section « DAC, carte et audio du Pi ») :
 choisissez votre carte dans la liste (HiFiBerry, IQaudio, Allo, JustBoom,
-PiFi, Audiophonics…), l'overlay (`dtoverlay=…`) est écrit dans
-`/boot/firmware/config.txt` dans un bloc géré par PiOndes, puis
-redémarrez le Pi. Une sauvegarde `config.txt.piondes-bak` est créée à
+PiFi, Audiophonics…), puis redémarrez le Pi. Comme moOde, PiOndes **édite
+les clés déjà présentes en place** (`dtparam=audio`, paramètre `nohdmi`
+de la ligne `vc4-kms-v3d`, `disable-bt` posé à la main…) et n'ajoute un
+bloc en fin de fichier **que pour les clés absentes** — le reste du
+fichier est préservé, une sauvegarde `config.txt.piondes-bak` est créée à
 chaque modification.
 
 La même section pilote le reste de la carte :
