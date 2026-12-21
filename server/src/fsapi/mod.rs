@@ -746,10 +746,21 @@ async fn node_value(state: &FsapiState, node: &str) -> Option<NodeValue> {
         "netRemote.sys.info.netRemoteVendorId" => return Some(NodeValue::U32(1)),
         "netRemote.sys.info.dmruuid" => return Some(NodeValue::C8(config.fsapi_dmruuid.clone())),
         "netRemote.sys.info.serialNumber" => {
-            return Some(NodeValue::C8(String::from("PIONDES-000001")));
+            // Unique par installation (dérivé du dmruuid) : UNDOK
+            // déduplique ses appareils sur le numéro de série — codé en
+            // dur, plusieurs Pi sur le réseau n'apparaissaient qu'en
+            // un seul appareil dans l'app.
+            let digits: String = config
+                .fsapi_dmruuid
+                .chars()
+                .filter(|c| c.is_ascii_hexdigit())
+                .take(12)
+                .collect::<String>()
+                .to_ascii_uppercase();
+            return Some(NodeValue::C8(format!("PIONDES-{digits}")));
         }
         "netRemote.sys.info.radioId" => {
-            return Some(NodeValue::C8(String::from("PIONDES")));
+            return Some(NodeValue::C8(hostname()));
         }
         "netRemote.sys.info.version" => {
             // Format des firmwares Frontier Silicon : UNDOK peut parser ce
