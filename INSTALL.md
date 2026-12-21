@@ -1,6 +1,8 @@
 # Installation de PiOndes — Raspberry Pi OS Trixie (Debian 13)
 
-Guide complet d'installation sur un Raspberry Pi 4 ou 5 (aarch64).
+Guide complet d'installation sur un Raspberry Pi (Pi 3, 4 ou 5 en OS
+Trixie 64 bits ; Pi 1 et 2 en OS Trixie 32 bits — voir le playbook
+Ansible `piondes-armhf.yml`, §2ter).
 Pour l'architecture générale, voir le [README](README.md) ; ce document
 détaille la mise en service sur le Pi.
 
@@ -8,7 +10,7 @@ détaille la mise en service sur le Pi.
 
 | Élément | Rôle | Obligatoire |
 |---|---|---|
-| Raspberry Pi 4 ou 5, OS Trixie 64 bits | hôte | oui |
+| Raspberry Pi 1 à 5 — Pi 1/2 : OS Trixie 32 bits ; Pi 3/4/5 : OS Trixie 64 bits | hôte | oui |
 | Dongle RTL-SDR RTL2832U (ex. RTL2832U + R820T2) | radio DAB+ | pour le DAB+ |
 | DAC I2S type HAT (HiFiBerry, IQaudio, Allo…) | sortie audio de qualité | recommandé |
 | Compte Spotify Premium + binaire Soloist | Spotify Connect | pour Spotify |
@@ -19,9 +21,12 @@ est servie sur le port 8080.
 
 ## 2. Préparation de l'OS
 
-1. Flashez Raspberry Pi OS **Trixie (Debian 13) 64 bits** avec
+1. Flashez Raspberry Pi OS **Trixie (Debian 13) Lite 64 bits** avec
    [Raspberry Pi Imager](https://www.raspberrypi.com/software/) :
    configurez au passage le SSH, le nom d'hôte et l'utilisateur.
+   Cette section décrit le chemin 64 bits (Pi 3, 4, 5) ; pour un
+   Pi 1 ou 2, flashez l'image **Lite 32 bits** et suivez le playbook
+   Ansible `install/ansible/piondes-armhf.yml` (§2ter).
 2. Au premier démarrage, mettez à jour :
 
 ```sh
@@ -117,7 +122,7 @@ Exemples d'overlays courants : `hifiberry-dac`, `hifiberry-dacplus`,
 Les étapes des sections 2 à 4 sont automatisées par deux playbooks
 (-collection `ansible.builtin` uniquement) :
 
-- `install/ansible/piondes-aarch64.yml` — Trixie 64 bits (RPi 4/5) ;
+- `install/ansible/piondes-aarch64.yml` — Trixie 64 bits (RPi 3/4/5) ;
 - `install/ansible/piondes-armhf.yml` — Trixie 32 bits (RPi 1/2) :
   mêmes tâches, paquets Snapcast `.deb` **armhf** et tarball Soloist
   **arm32**.
