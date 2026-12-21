@@ -31,12 +31,21 @@
 
   vars:
     # Utilisateur du service piondes (session PipeWire, config, service
-    # utilisateur). Défaut : l'utilisateur de la connexion SSH.
-    piondes_user: "{{ ansible_user }}"
+    # utilisateur). Défaut : l'utilisateur de la connexion SSH. ansible_user
+    # n'existe que s'il est défini explicitement (inventaire, -e) ; l'option
+    # -u renseigne remote_user, invisible ici — d'où la détection en
+    # première tâche.
+    piondes_user: "{{ ansible_user | default(ssh_login_user.stdout) }}"
 
     # Binaire serveur cross-compilé, présent sur la machine Ansible.
-    # Vide : tout est compilé sur le Pi (rustup + Node.js installés ici).
+    # Absolu tel quel, sinon relatif à la racine du dépôt (résolu via
+    # playbook_dir/../..). Vide : tout est compilé sur le Pi
+    # (rustup + Node.js installés ici).
     piondes_binary: ""
+    piondes_binary_path: >-
+      {{ piondes_binary
+         if piondes_binary.startswith('/')
+         else playbook_dir ~ '/../../' ~ piondes_binary }}
 
     # Redémarrer le Pi à la fin (overlays DAC, mise à jour du noyau...).
     piondes_reboot: false
@@ -58,6 +67,14 @@
     welle_version: v2.7
 
   tasks:
+    # Sans become : identifie l'utilisateur de la connexion SSH, avant que
+    # piondes_user ne soit résolu (défaut du service).
+    - name: Détecter l'utilisateur de la connexion SSH
+      ansible.builtin.command: id -un
+      register: ssh_login_user
+      changed_when: false
+      become: false
+
     - name: Mise à jour du système (apt update && full-upgrade)
       ansible.builtin.apt:
         update_cache: true
@@ -136,13 +153,13 @@
     - name: Soloist — extraire le binaire
       ansible.builtin.unarchive:
         src: /tmp/soloist_release.tar.gz
-        dest: /tmp/piondes-soloist
+        dest: /tmp
         remote_src: true
-        creates: /tmp/piondes-soloist/soloist
+        creates: /tmp/soloist
 
     - name: Soloist — installer dans /usr/local/bin
       ansible.builtin.copy:
-        src: /tmp/piondes-soloist/soloist
+        src: /tmp/soloist
         dest: /usr/local/bin/soloist
         mode: "0755"
         remote_src: true
@@ -193,7 +210,7 @@
       block:
         - name: PiOndes — copier le binaire cross-compilé
           ansible.builtin.copy:
-            src: "{{ piondes_binary }}"
+            src: "{{ piondes_binary_path }}"
             dest: /tmp/piondes
             mode: "0755"
 

@@ -227,9 +227,9 @@ export default {
     mcpLabel: 'Activer le serveur MCP',
     otherNote:
       'La disponibilité est vérifiée par le serveur avec les chemins sauvegardés : elle se met à jour après « Enregistrer ». Les autres réglages (Soloist, Bluetooth, multiroom) restent dans leurs pages dédiées.',
-    bootTitle: 'DAC et audio du Pi (config.txt)',
+    bootTitle: 'DAC, carte et audio du Pi (config.txt)',
     bootHint:
-      'Règle l’overlay device-tree du DAC I2S et l’audio intégré dans {file} : PiOndes ne modifie que son propre bloc (le reste du fichier est préservé, une sauvegarde {backup} est créée). Les changements s’appliquent après un redémarrage du Pi.',
+      'Règle l’overlay du DAC I2S, l’audio intégré et les composants de la carte dans {file}. Les clés déjà présentes sont modifiées en place (votre organisation du fichier est respectée) ; seules les clés absentes sont ajoutées dans un bloc PiOndes en fin de fichier (sauvegarde {backup} créée). Les changements s’appliquent après un redémarrage du Pi.',
     writeImpossible: 'Écriture impossible ({detail}).',
     unreadable: 'config.txt est illisible sur ce système.',
     reinstallHelper:
@@ -241,6 +241,21 @@ export default {
     customPlaceholder: 'hifiberry-dacplus ou liste séparée par des virgules',
     onboardAudio:
       'Audio intégré (dtparam=audio=on) — à désactiver pour un DAC I2S',
+    boardTogglesTitle: 'Carte du Pi',
+    hdmiToggle: 'Sortie HDMI (audio et vidéo)',
+    hdmiHint:
+      'Désactivée : aucun écran ne s’allumera sur les ports HDMI du Pi (dtoverlay=vc4-kms-v3d,nohdmi).',
+    btToggle: 'Bluetooth intégré',
+    btHint:
+      'Utile avec un dongle Bluetooth USB : le Bluetooth de la carte est libéré (dtoverlay=disable-bt) et l’UART redevient disponible sur les Pi antérieurs au 5.',
+    wifiToggle: 'WiFi intégré',
+    wifiHint:
+      'Attention : si vous administrez le Pi en WiFi, couper le WiFi intégré vous coupera l’accès (dtoverlay=disable-wifi).',
+    ledsToggle: 'LEDs de la carte (ACT et PWR)',
+    ledsHint:
+      'Éteintes, la carte est silencieuse visuellement — pratique pour une chambre ou un salon (dtparam act_led/pwr_led).',
+    previewLabel:
+      'Objectif dans config.txt (clés existantes éditées en place, clés absentes ajoutées au bloc PiOndes) :',
     externalLines:
       'Lignes présentes hors du bloc PiOndes (configurées manuellement, non gérées ici) :',
     apply: 'Appliquer',

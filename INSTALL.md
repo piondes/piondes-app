@@ -96,15 +96,26 @@ la disponibilité de chaque outil.
 
 
 
-## 2.3 DAC I2S et audio
+## 2.3 DAC I2S, carte et audio
 
 Depuis la version courante, le réglage du DAC se fait **depuis
-l'interface web** (page Réglages, section « DAC et audio du Pi ») :
-choisissez votre carte dans la liste (HiFiBerry DAC+, IQaudio, Allo…),
-l'overlay (`dtoverlay=…`) est écrit dans
-`/boot/firmware/config.txt` dans un bloc géré par PiOndes, puis
-redémarrez le Pi. Une sauvegarde `config.txt.piondes-bak` est créée à
+l'interface web** (page Réglages, section « DAC, carte et audio du Pi ») :
+choisissez votre carte dans la liste (HiFiBerry, IQaudio, Allo, JustBoom,
+PiFi, Audiophonics…), puis redémarrez le Pi. Comme moOde, PiOndes **édite
+les clés déjà présentes en place** (`dtparam=audio`, paramètre `nohdmi`
+de la ligne `vc4-kms-v3d`, `disable-bt` posé à la main…) et n'ajoute un
+bloc en fin de fichier **que pour les clés absentes** — le reste du
+fichier est préservé, une sauvegarde `config.txt.piondes-bak` est créée à
 chaque modification.
+
+La même section pilote le reste de la carte :
+
+- **sortie HDMI** : coupée via `dtoverlay=vc4-kms-v3d,nohdmi` ;
+- **Bluetooth intégré** : coupé via `dtoverlay=disable-bt` — utile quand un
+  dongle USB le remplace ;
+- **WiFi intégré** : coupé via `dtoverlay=disable-wifi` — attention en SSH
+  over WiFi ;
+- **LEDs de la carte** (ACT et PWR) : éteintes via les `dtparam` dédiés.
 
 À la main, cela revient à ajouter dans `/boot/firmware/config.txt` :
 
@@ -166,8 +177,12 @@ cross-compilation ne demande que le linker.
 Sur le PC (une seule fois) :
 
 ```sh
+# 64 bits (Pi 3/4/5) :
 rustup target add aarch64-unknown-linux-gnu
 sudo apt install -y gcc-aarch64-linux-gnu
+# 32 bits (Pi 2, cf. playbook piondes-armhf.yml) :
+rustup target add armv7-unknown-linux-gnueabihf
+sudo apt install -y gcc-arm-linux-gnueabihf
 ```
 
 Le dépôt fournit `server/.cargo/config.toml` qui câble le bon
@@ -177,16 +192,32 @@ rust-embed), puis backend :
 ```sh
 cd web && npm install && npm run build && cd ..
 cd server && cargo build --release --target aarch64-unknown-linux-gnu
+# ou, pour le 32 bits :
+cargo build --release --target armv7-unknown-linux-gnueabihf
 ```
 
-Le binaire est dans
-`server/target/aarch64-unknown-linux-gnu/release/piondes`. Déploiement
+Les binaires sont dans
+`server/target/<cible>/release/piondes`. Déploiement
 sur le Pi — le plus simple est de déposer le binaire dans l'arbre du
 dépôt, le script d'installation le trouve automatiquement :
 
 ```sh
 scp server/target/aarch64-unknown-linux-gnu/release/piondes pi@<ip>:/tmp
 ```
+
+#### CI GitHub Actions
+
+Un push sur la branche `release` déclenche
+`.github/workflows/release.yml` : le front est construit puis le
+serveur cross-compilé pour aarch64 et armv7 ; les binaires sont publiés
+en **GitHub Release** (tag `v<version>` lu dans `server/Cargo.toml`,
+fichiers `piondes-<version>-aarch64`, `piondes-<version>-armv7` et
+`SHA256SUMS`) — et aussi en artefacts sur la page **Actions**.
+Déposez le binaire sur le Pi comme ci-dessus (option `--binary`
+d'`install.sh` ou variable `piondes_binary` du playbook Ansible).
+Avant chaque release, incrémentez la version dans
+`server/Cargo.toml` : une release existante serait mise à jour.
+
 
 ### B. Si Mise à jour seule du binaire (le reste est déjà installé) :
 

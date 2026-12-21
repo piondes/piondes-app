@@ -1,9 +1,15 @@
 //! Réglage de `/boot/firmware/config.txt` (overlay du DAC I2S, audio
-//! intégré) depuis l'interface.
+//! intégré, HDMI, Bluetooth/WiFi intégrés, LEDs) depuis l'interface.
 //!
-//! PiOndes ne réécrit jamais le fichier entier à la main de l'utilisateur :
-//! il gère un **bloc délimité** qu'il possède, ajouté en fin de fichier et
-//! remplacé à chaque application. Le reste du fichier est préservé tel quel.
+//! Modèle hybride, à la manière de moOde : les clés déjà présentes dans le
+//! fichier sont **éditées en place** (`dtparam=audio`, paramètre `nohdmi`
+//! de la ligne `vc4-kms-v3d`, `disable-bt` posé à la main…), et seules les
+//! clés absentes sont ajoutées dans un **bloc délimité** en fin de fichier,
+//! précédé d'un `[all]` pour sortir de toute section conditionnelle. Tout
+//! ce que PiOndes ne gère pas est préservé tel quel.
+//!
+//! Le firmware applique les lignes dans l'ordre (la dernière valeur gagne) :
+//! l'état exposé par l'API est donc calculé sur l'ensemble du fichier.
 //!
 //! Écriture : directe quand le processus peut écrire (root), sinon via le
 //! helper root `piondes-boot-config` appelé par `sudo` avec une entrée
@@ -61,20 +67,116 @@ fn validate_overlay(overlay: &str) -> Result<(), BootConfigError> {
     }
 }
 
+/// Extrait la valeur d'une ligne `dtoverlay=…` (sans préfixe).
+fn overlay_of_line(line: &str) -> Option<&str> {
+    line.trim().strip_prefix("dtoverlay=")
+}
+
+/// Ligne active (non vide, non commentaire) — seules les lignes actives
+/// comptent pour le firmware.
+fn is_active(line: &str) -> bool {
+    let trimmed = line.trim();
+    !trimmed.is_empty() && !trimmed.starts_with('#')
+}
+
+/// Nom d'overlay d'une ligne `dtoverlay=` active : premier fragment avant
+/// la première virgule (ex. `vc4-kms-v3d` dans `vc4-kms-v3d,nohdmi`).
+fn active_overlay_name(line: &str) -> Option<&str> {
+    if !is_active(line) {
+        return None;
+    }
+    overlay_of_line(line).map(|value| value.split(',').next().unwrap_or(value))
+}
+
+/// (clé, valeur) d'une ligne `dtparam=clé=valeur` active.
+fn active_dtparam(line: &str) -> Option<(&str, &str)> {
+    if !is_active(line) {
+        return None;
+    }
+    line.trim()
+        .strip_prefix("dtparam=")?
+        .split_once('=')
+        .map(|(key, value)| (key.trim(), value.trim()))
+}
+
+/// Extrait la valeur d'une ligne `dtparam=clé=valeur`.
+fn dtparam_of_line<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    line.trim()
+        .strip_prefix("dtparam=")?
+        .split_once('=')
+        .filter(|(k, _)| k.trim() == key)
+        .map(|(_, value)| value.trim())
+}
+
 /// Extrait la valeur d'une ligne `dtparam=audio=…` (on/off).
 fn audio_of_line(line: &str) -> Option<bool> {
-    let value = line.trim().strip_prefix("dtparam=audio=")?;
-    match value.trim() {
+    match dtparam_of_line(line, "audio")? {
         "on" => Some(true),
         "off" => Some(false),
         _ => None,
     }
 }
 
-/// Extrait la valeur d'une ligne `dtoverlay=…` (sans préfixe).
-fn overlay_of_line(line: &str) -> Option<&str> {
-    line.trim().strip_prefix("dtoverlay=")
-}
+/// Overlays de carte son du catalogue PiOndes (noms exacts des overlays
+/// Raspberry Pi). Une ligne active portant l'un de ces noms est **gérée** :
+/// elle reste en place, mais un changement de DAC la retire (moOde fait
+/// de même — deux overlays I2S sur le même bus cassent l'audio).
+pub const SOUND_CARD_OVERLAYS: &[&str] = &[
+    "hifiberry-dac",
+    "hifiberry-dacplus",
+    "hifiberry-dacplus-pro",
+    "hifiberry-dacplus-std",
+    "hifiberry-dac2pro",
+    "hifiberry-dacplusadc",
+    "hifiberry-dacplusadcpro",
+    "hifiberry-dacplushd",
+    "hifiberry-dacplusdsp",
+    "hifiberry-dac8x",
+    "hifiberry-digi",
+    "hifiberry-digi-pro",
+    "hifiberry-amp",
+    "hifiberry-amp100",
+    "hifiberry-amp3",
+    "hifiberry-amp4pro",
+    "iqaudio-dac",
+    "iqaudio-dacplus",
+    "iqaudio-codec",
+    "iqaudio-digi-wm8804-audio",
+    "rpi-dac",
+    "rpi-dacplus",
+    "rpi-dacpro",
+    "rpi-digiampplus",
+    "rpi-codeczero",
+    "allo-boss-dac-pcm512x-audio",
+    "allo-boss2-dac-audio",
+    "allo-katana-dac-audio",
+    "allo-piano-dac-pcm512x-audio",
+    "allo-piano-dac-plus-pcm512x-audio",
+    "allo-digione",
+    "justboom-dac",
+    "justboom-digi",
+    "justboom-both",
+    "pifi-dac-hd",
+    "pifi-dac-zero",
+    "i-sabre-q2m",
+    "superaudioboard",
+    "audioinjector-ultra",
+    "audioinjector-wm8731-audio",
+    "audioinjector-addons",
+    "audioinjector-isolated-soundcard",
+    "audioinjector-bare-i2s",
+    "audiosense-pi",
+    "akkordion-iqdacplus",
+    "dionaudio-loco",
+    "dionaudio-loco-v2",
+    "interludeaudio-analog",
+    "interludeaudio-digital",
+    "rra-digidac1-wm8741-audio",
+    "wm8960-soundcard",
+    "chipdip-dac",
+    "applepi-dac",
+    "adafruit-max98357a",
+];
 
 /// Contenu découpé : lignes hors bloc + lignes du bloc géré.
 fn split_block(content: &str) -> (Vec<String>, Vec<String>) {
@@ -99,15 +201,67 @@ fn split_block(content: &str) -> (Vec<String>, Vec<String>) {
     (outside, block)
 }
 
-/// Valeurs du bloc géré (None = pas encore de bloc).
-fn block_values(block: &[String]) -> (Option<bool>, Vec<String>) {
-    let audio = block.iter().find_map(|line| audio_of_line(line));
-    let overlays = block
-        .iter()
-        .filter_map(|line| overlay_of_line(line))
-        .map(str::to_string)
-        .collect();
-    (audio, overlays)
+/// État effectif des réglages, calculé sur l'ensemble du fichier : le
+/// firmware applique les lignes dans l'ordre (la dernière valeur gagne),
+/// qu'elles soient posées par l'utilisateur, par l'OS ou par le bloc
+/// PiOndes en fin de fichier. Chaque ligne est fournie avec un indicateur
+/// « dans le bloc PiOndes ».
+#[derive(Debug, Clone, PartialEq, Default)]
+struct BlockValues {
+    audio: Option<bool>,
+    overlays: Vec<String>,
+    hdmi: Option<bool>,
+    bluetooth: Option<bool>,
+    wifi: Option<bool>,
+    leds: Option<bool>,
+    external_lines: Vec<String>,
+}
+
+/// Valeurs effectives des lignes actives.
+fn effective_values<'a>(lines: impl IntoIterator<Item = (&'a str, bool)>) -> BlockValues {
+    let mut values = BlockValues::default();
+    for (line, in_block) in lines {
+        if !is_active(line) {
+            continue;
+        }
+        if let Some(audio) = audio_of_line(line) {
+            values.audio = Some(audio);
+            continue;
+        }
+        if let Some(name) = active_overlay_name(line) {
+            match name {
+                "disable-bt" => values.bluetooth = Some(false),
+                "disable-wifi" => values.wifi = Some(false),
+                "vc4-kms-v3d" => {
+                    let overlay = overlay_of_line(line).unwrap_or(name);
+                    if overlay.contains("nohdmi") || overlay.contains("noaudio") {
+                        values.hdmi = Some(false);
+                    }
+                }
+                _ => {
+                    // Overlay de DAC : une carte du catalogue, ou un overlay
+                    // que PiOndes a posé dans son bloc (entrée personnalisée).
+                    if in_block || SOUND_CARD_OVERLAYS.contains(&name) {
+                        if !values.overlays.iter().any(|o| o == name) {
+                            values.overlays.push(name.to_string());
+                        }
+                    } else {
+                        values.external_lines.push(line.trim().to_string());
+                    }
+                }
+            }
+            continue;
+        }
+        if let Some((key, value)) = active_dtparam(line) {
+            match key {
+                "act_led_trigger" if value == "none" => values.leds = Some(false),
+                "audio" | "act_led_activelow" | "pwr_led_trigger" | "pwr_led_activelow"
+                | "act_led_trigger" | "i2c_arm" | "i2s" => {}
+                _ => values.external_lines.push(line.trim().to_string()),
+            }
+        }
+    }
+    values
 }
 
 /// État du boot, exposé par l'API.
@@ -123,8 +277,16 @@ pub struct BootConfigStatus {
     pub detail: Option<String>,
     /// État de l'audio intégré (dtparam=audio, défaut activé).
     pub audio: bool,
-    /// Overlays gérés par PiOndes.
+    /// Overlays du DAC gérés par PiOndes.
     pub overlays: Vec<String>,
+    /// Sortie HDMI (audio et vidéo) active (défaut activé).
+    pub hdmi: bool,
+    /// Bluetooth intégré actif (défaut activé).
+    pub bluetooth: bool,
+    /// WiFi intégré actif (défaut activé).
+    pub wifi: bool,
+    /// LEDs de la carte allumées (défaut allumées).
+    pub leds: bool,
     /// Overlays/dtparam posés manuellement hors du bloc géré (informatif).
     pub external_lines: Vec<String>,
 }
@@ -141,19 +303,19 @@ pub async fn status() -> BootConfigStatus {
             detail: Some(format!("{} illisible (existe-t-il ?)", path.display())),
             audio: true,
             overlays: Vec::new(),
+            hdmi: true,
+            bluetooth: true,
+            wifi: true,
+            leds: true,
             external_lines: Vec::new(),
         };
     };
     let (outside, block) = split_block(&content);
-    let (block_audio, block_overlays) = block_values(&block);
-    // Hors bloc : l'état effectif vient aussi des lignes manuelles.
-    let external_audio = outside.iter().find_map(|line| audio_of_line(line));
-    let external_lines = outside
+    let lines = outside
         .iter()
-        .filter(|line| audio_of_line(line).is_some() || overlay_of_line(line).is_some())
-        .map(|line| line.trim().to_string())
-        .collect::<Vec<_>>();
-    let audio = block_audio.or(external_audio).unwrap_or(true);
+        .map(|line| (line.as_str(), false))
+        .chain(block.iter().map(|line| (line.as_str(), true)));
+    let values = effective_values(lines);
 
     let direct = writable_directly(&path).await;
     let (writable, mode, detail) = if direct {
@@ -176,9 +338,13 @@ pub async fn status() -> BootConfigStatus {
         writable,
         mode,
         detail,
-        audio,
-        overlays: block_overlays,
-        external_lines,
+        audio: values.audio.unwrap_or(true),
+        overlays: values.overlays,
+        hdmi: values.hdmi.unwrap_or(true),
+        bluetooth: values.bluetooth.unwrap_or(true),
+        wifi: values.wifi.unwrap_or(true),
+        leds: values.leds.unwrap_or(true),
+        external_lines: values.external_lines,
     }
 }
 
@@ -200,6 +366,10 @@ async fn sudo_helper_available() -> bool {
     matches!(output, Ok(out) if out.status.success())
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Nouvelle configuration à appliquer.
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct BootConfigPatch {
@@ -207,10 +377,22 @@ pub struct BootConfigPatch {
     pub audio: bool,
     /// Overlays du DAC (remplacent le bloc PiOndes, ex. « hifiberry-dacplus »).
     pub overlays: Vec<String>,
+    /// Sortie HDMI (audio et vidéo) : off écrit `vc4-kms-v3d,nohdmi`.
+    #[serde(default = "default_true")]
+    pub hdmi: bool,
+    /// Bluetooth intégré : off écrit `dtoverlay=disable-bt` (dongle USB…).
+    #[serde(default = "default_true")]
+    pub bluetooth: bool,
+    /// WiFi intégré : off écrit `dtoverlay=disable-wifi`.
+    #[serde(default = "default_true")]
+    pub wifi: bool,
+    /// LEDs de la carte (ACT et PWR) : off les éteint via dtparam.
+    #[serde(default = "default_true")]
+    pub leds: bool,
 }
 
-/// Construit le contenu du bloc géré.
-fn build_block(patch: &BootConfigPatch) -> Result<String, BootConfigError> {
+/// Normalize et valide les overlays du patch (sans doublon).
+fn selected_overlays(patch: &BootConfigPatch) -> Result<Vec<String>, BootConfigError> {
     let mut overlays = Vec::new();
     for overlay in &patch.overlays {
         let overlay = overlay.trim().trim_start_matches("dtoverlay=");
@@ -219,47 +401,210 @@ fn build_block(patch: &BootConfigPatch) -> Result<String, BootConfigError> {
             overlays.push(overlay.to_string());
         }
     }
-    let mut block = format!(
-        "{BLOCK_BEGIN}\ndtparam=audio={}\n",
-        if patch.audio { "on" } else { "off" }
-    );
-    for overlay in overlays {
-        block.push_str(&format!("dtoverlay={overlay}\n"));
-    }
-    block.push_str(BLOCK_END);
-    block.push('\n');
-    Ok(block)
+    Ok(overlays)
 }
 
-/// Fusionne : fichier original sans l'ancien bloc + nouveau bloc en fin.
-fn merge(original: &str, block: &str) -> String {
+/// Applique le patch au contenu de config.txt.
+///
+/// Modèle hybride, à la manière de moOde :
+/// - les clés **déjà présentes** sont éditées **en place** : valeur de
+///   `dtparam=audio` réécrite, paramètre `nohdmi` ajouté/retiré de la
+///   ligne `vc4-kms-v3d` existante, `dtoverlay=disable-bt` posé par
+///   l'utilisateur reconnu et conservé ;
+/// - les clés **absentes** sont ajoutées dans le bloc PiOndes en fin de
+///   fichier (précédé d'un `[all]` pour sortir de toute section
+///   conditionnelle) ;
+/// - un changement de DAC retire les lignes d'overlays du catalogue
+///   devenues inutiles (deux overlays I2S sur le même bus cassent
+///   l'audio) et ajoute les interfaces `dtparam=i2c_arm=on` et
+///   `dtparam=i2s=on` avant la ligne `dtparam=audio` si elles
+///   manquent ;
+/// - réactivé, un composant voit sa ligne de désactivation retirée
+///   (notamment les lignes que PiOndes avait posées dans son bloc).
+fn apply_to_content(original: &str, patch: &BootConfigPatch) -> Result<String, BootConfigError> {
+    let selected = selected_overlays(patch)?;
     let (outside, _) = split_block(original);
-    // Lignes vides de queue retirées, le bloc est séparé par une ligne vide.
-    let mut content = outside.join("\n").trim_end().to_string();
-    if !content.is_empty() {
-        content.push_str("\n\n");
+    let mut body: Vec<String> = outside;
+
+    // --- DAC : retirer les overlays du catalogue non sélectionnés. ---
+    let selected_names: Vec<&str> = selected
+        .iter()
+        .map(|o| o.split(',').next().unwrap_or(o))
+        .collect();
+    body.retain(|line| match active_overlay_name(line) {
+        Some(name) => !(SOUND_CARD_OVERLAYS.contains(&name) && !selected_names.contains(&name)),
+        None => true,
+    });
+
+    // --- Réactivé : retirer les lignes de désactivation. ---
+    if patch.bluetooth {
+        body.retain(|line| active_overlay_name(line) != Some("disable-bt"));
     }
-    content.push_str(block);
-    content
+    if patch.wifi {
+        body.retain(|line| active_overlay_name(line) != Some("disable-wifi"));
+    }
+    if patch.leds {
+        body.retain(|line| {
+            !matches!(
+                active_dtparam(line),
+                Some(("act_led_trigger", _))
+                    | Some(("act_led_activelow", _))
+                    | Some(("pwr_led_trigger", _))
+                    | Some(("pwr_led_activelow", _))
+            )
+        });
+    }
+
+    // --- HDMI : édition en place de(s) ligne(s) vc4-kms-v3d. ---
+    let vc4_indices: Vec<usize> = body
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| active_overlay_name(line) == Some("vc4-kms-v3d"))
+        .map(|(index, _)| index)
+        .collect();
+    for (position, &index) in vc4_indices.iter().enumerate() {
+        let params: Vec<&str> = overlay_of_line(&body[index])
+            .unwrap_or("vc4-kms-v3d")
+            .split(',')
+            .skip(1)
+            .filter(|param| *param != "nohdmi" && *param != "noaudio")
+            .collect();
+        // nohdmi sur la dernière occurrence : c'est la valeur effective.
+        let mut params = params;
+        if !patch.hdmi && position == vc4_indices.len() - 1 {
+            params.push("nohdmi");
+        }
+        let mut value = String::from("vc4-kms-v3d");
+        for param in params {
+            value.push(',');
+            value.push_str(param);
+        }
+        body[index] = format!("dtoverlay={value}");
+    }
+
+    // --- Audio intégré : édition en place de chaque dtparam=audio. ---
+    let audio_in_place = body
+        .iter()
+        .any(|line| matches!(active_dtparam(line), Some(("audio", "on" | "off"))));
+    if audio_in_place {
+        for line in body.iter_mut() {
+            if matches!(active_dtparam(line), Some(("audio", "on" | "off"))) {
+                *line = format!("dtparam=audio={}", if patch.audio { "on" } else { "off" });
+            }
+        }
+    }
+
+    // --- Interfaces I2C/I2S : requises par un DAC I2S. ---
+    // Ajoutées (dans cet ordre) juste avant la ligne dtparam=audio ; si
+    // elle n'existe pas, avant la ligne vc4-kms-v3d, sinon dans le bloc.
+    // Jamais retirées : l'utilisateur peut avoir d'autres périphériques
+    // I2C, et i2s/i2c actifs sans DAC sont inoffensifs.
+    let mut block_prefix: Vec<String> = Vec::new();
+    if !selected.is_empty() {
+        for key in ["i2c_arm", "i2s"] {
+            let present = body
+                .iter()
+                .any(|line| matches!(active_dtparam(line), Some((k, "on")) if k == key));
+            if present {
+                continue;
+            }
+            let line = format!("dtparam={key}=on");
+            let insert_at = body
+                .iter()
+                .position(|line| matches!(active_dtparam(line), Some(("audio", _))))
+                .or_else(|| {
+                    body.iter()
+                        .position(|line| active_overlay_name(line) == Some("vc4-kms-v3d"))
+                });
+            match insert_at {
+                Some(index) => body.insert(index, line),
+                // Aucun point d'ancrage dans le corps : devant le bloc.
+                None => block_prefix.push(line),
+            }
+        }
+    }
+
+    // --- Clés absentes : collectées pour le bloc de fin de fichier. ---
+    let has_active = |predicate: &dyn Fn(&str) -> bool| body.iter().any(|line| predicate(line));
+    let mut block_lines: Vec<String> = block_prefix;
+    // `on` est le défaut du firmware : une ligne audio n'est ajoutée au
+    // bloc que pour couper l'audio intégré.
+    if !audio_in_place && !patch.audio {
+        block_lines.push("dtparam=audio=off".to_string());
+    }
+    if !patch.hdmi && vc4_indices.is_empty() {
+        block_lines.push("dtoverlay=vc4-kms-v3d,nohdmi".to_string());
+    }
+    if !patch.bluetooth && !has_active(&|line| active_overlay_name(line) == Some("disable-bt")) {
+        block_lines.push("dtoverlay=disable-bt".to_string());
+    }
+    if !patch.wifi && !has_active(&|line| active_overlay_name(line) == Some("disable-wifi")) {
+        block_lines.push("dtoverlay=disable-wifi".to_string());
+    }
+    if !patch.leds
+        && !has_active(&|line| matches!(active_dtparam(line), Some(("act_led_trigger", "none"))))
+    {
+        block_lines.push("dtparam=act_led_trigger=none".to_string());
+        block_lines.push("dtparam=act_led_activelow=on".to_string());
+        block_lines.push("dtparam=pwr_led_trigger=none".to_string());
+        block_lines.push("dtparam=pwr_led_activelow=off".to_string());
+    }
+    for overlay in &selected {
+        let name = overlay.split(',').next().unwrap_or(overlay);
+        if !has_active(&|line| active_overlay_name(line) == Some(name)) {
+            block_lines.push(format!("dtoverlay={overlay}"));
+        }
+    }
+
+    // --- Assemblage : corps + bloc (seulement s'il y a du nouveau). ---
+    let mut content = body.join("\n").trim_end().to_string();
+    if !block_lines.is_empty() {
+        if !content.is_empty() {
+            content.push_str("\n\n");
+        }
+        content.push_str(BLOCK_BEGIN);
+        content.push('\n');
+        // [all] : le bloc s'applique à tous les modèles, même si le
+        // fichier se termine dans une section conditionnelle.
+        content.push_str("[all]\n");
+        for line in block_lines {
+            content.push_str(&line);
+            content.push('\n');
+        }
+        content.push_str(BLOCK_END);
+        content.push('\n');
+    }
+    // Convention du fichier d'origine : un retour à la ligne final est
+    // conservé (et un fichier qui n'en avait pas n'en reçoit pas).
+    if original.ends_with('\n') && !content.ends_with('\n') {
+        content.push('\n');
+    }
+    Ok(content)
 }
 
-/// Applique le patch : lit, fusionne, écrit (direct ou sudo), retourne le
-/// nouvel état. Préserve tout ce qui est hors du bloc géré.
+/// Applique le patch : lit, édite, écrit (direct ou sudo), retourne le
+/// nouvel état. Tout ce que PiOndes ne gère pas est préservé tel quel.
 pub async fn apply(patch: BootConfigPatch) -> Result<BootConfigStatus, BootConfigError> {
     let path = config_path();
-    let block = build_block(&patch)?;
+    selected_overlays(&patch)?;
     let original = std::fs::read_to_string(&path)
         .map_err(|err| BootConfigError::Io(format!("{} : {err}", path.display())))?;
-    let merged = merge(&original, &block);
+    let merged = apply_to_content(&original, &patch)?;
 
-    if writable_directly(&path).await {
-        write_direct(&path, &merged)?;
-    } else {
-        write_sudo(&merged).await?;
+    if merged != original {
+        if writable_directly(&path).await {
+            write_direct(&path, &merged)?;
+        } else {
+            write_sudo(&merged).await?;
+        }
     }
     tracing::info!(
         overlays = ?patch.overlays,
         audio = patch.audio,
+        hdmi = patch.hdmi,
+        bluetooth = patch.bluetooth,
+        wifi = patch.wifi,
+        leds = patch.leds,
         "config.txt mis à jour (effective après redémarrage)"
     );
     Ok(status().await)
@@ -319,100 +664,272 @@ mod tests {
         ))
     }
 
-    #[test]
-    fn block_split_and_values() {
-        let content = "dtparam=audio=off\n\
-                       dtoverlay=vc4-kms-v3d\n\
-                       # --- PiOndes (géré par l'application — ne pas éditer à la main) ---\n\
-                       dtparam=audio=on\n\
-                       dtoverlay=hifiberry-dacplus\n\
-                       # --- fin PiOndes ---\n\
-                       dtoverlay=manual-thing\n";
-        let (outside, block) = split_block(content);
-        assert!(outside.contains(&"dtoverlay=vc4-kms-v3d".to_string()));
-        assert!(outside.contains(&"dtoverlay=manual-thing".to_string()));
-        let (audio, overlays) = block_values(&block);
-        assert_eq!(audio, Some(true));
-        assert_eq!(overlays, vec!["hifiberry-dacplus".to_string()]);
+    fn patch(
+        audio: bool,
+        overlays: &[&str],
+        hdmi: bool,
+        bluetooth: bool,
+        wifi: bool,
+        leds: bool,
+    ) -> BootConfigPatch {
+        BootConfigPatch {
+            audio,
+            overlays: overlays.iter().map(|s| s.to_string()).collect(),
+            hdmi,
+            bluetooth,
+            wifi,
+            leds,
+        }
     }
 
     #[test]
-    fn merge_preserves_outside_and_replaces_block() {
-        let original = "# comment\n\
-                        dtoverlay=vc4-kms-v3d\n\
-                        # --- PiOndes (géré par l'application — ne pas éditer à la main) ---\n\
-                        dtparam=audio=on\n\
-                        dtoverlay=old-dac\n\
-                        # --- fin PiOndes ---\n";
-        let patch = BootConfigPatch {
-            audio: false,
-            overlays: vec![String::from("hifiberry-dacplus")],
-        };
-        let block = build_block(&patch).expect("bloc valide");
-        let merged = merge(original, &block);
+    fn stock_file_edited_in_place() {
+        // Fichier standard Raspberry Pi OS : audio et KMS déjà présents.
+        let original = "# comment\ndtparam=audio=on\ndtoverlay=vc4-kms-v3d\nmax_framebuffers=2\n";
+        // DAC + audio off + HDMI off + BT off : tout se passe en place.
+        let merged = apply_to_content(
+            original,
+            &patch(false, &["hifiberry-dacplus"], false, false, true, true),
+        )
+        .expect("application valide");
         assert!(merged.contains("# comment"));
-        assert!(merged.contains("dtoverlay=vc4-kms-v3d"));
-        assert!(!merged.contains("old-dac"));
+        assert!(merged.contains("max_framebuffers=2"));
         assert!(merged.contains("dtparam=audio=off"));
+        assert!(merged.contains("dtoverlay=vc4-kms-v3d,nohdmi"));
+        // Seuls les overlays absents vont dans le bloc.
         assert!(merged.contains("dtoverlay=hifiberry-dacplus"));
-        // Idempotent : re-fusionner le résultat ne duplique rien.
-        let again = merge(&merged, &block);
-        assert_eq!(
-            again.matches(BLOCK_BEGIN).count(),
-            1,
-            "un seul bloc géré après re-application"
+        assert!(merged.contains("dtoverlay=disable-bt"));
+        assert_eq!(merged.matches(BLOCK_BEGIN).count(), 1);
+    }
+
+    #[test]
+    fn existing_lines_are_reused_not_duplicated() {
+        // disable-bt déjà posé par l'utilisateur (dongle USB) : conservé
+        // tel quel, pas de doublon dans le bloc.
+        let original = "dtparam=audio=on\ndtoverlay=vc4-kms-v3d\ndtoverlay=disable-bt\n";
+        let merged = apply_to_content(
+            original,
+            &patch(false, &["iqaudio-dacplus"], true, false, true, true),
+        )
+        .expect("application valide");
+        assert_eq!(merged.matches("disable-bt").count(), 1);
+        assert!(!merged.contains(BLOCK_BEGIN) || merged.contains("dtoverlay=iqaudio-dacplus"));
+        // Le DAC existant (aucun) : iqaudio ajouté dans le bloc.
+        assert!(merged.contains("dtoverlay=iqaudio-dacplus"));
+    }
+
+    #[test]
+    fn hdmi_toggle_edits_and_restores_vc4_line() {
+        let original = "dtoverlay=vc4-kms-v3d,cma-512\n";
+        let off = apply_to_content(original, &patch(true, &[], false, true, true, true))
+            .expect("application valide");
+        assert!(off.contains("dtoverlay=vc4-kms-v3d,cma-512,nohdmi"));
+        // Retour à l'état initial : le paramètre est retiré, le reste
+        // (cma-512, posé par l'utilisateur) est conservé.
+        let back = apply_to_content(&off, &patch(true, &[], true, true, true, true))
+            .expect("application valide");
+        assert_eq!(back, original);
+    }
+
+    #[test]
+    fn dac_switch_removes_previous_catalog_overlay() {
+        // Changement de DAC : la ligne du précédent (catalogue) est
+        // retirée — deux overlays I2S sur le même bus cassent l'audio.
+        let original = "dtoverlay=hifiberry-dacplus\n";
+        let merged = apply_to_content(
+            original,
+            &patch(false, &["iqaudio-dacplus"], true, true, true, true),
+        )
+        .expect("application valide");
+        assert!(!merged.contains("hifiberry-dacplus"));
+        assert!(merged.contains("dtoverlay=iqaudio-dacplus"));
+    }
+
+    #[test]
+    fn reenabling_removes_disabling_lines() {
+        let original =
+            "dtoverlay=disable-bt\ndtoverlay=disable-wifi\ndtparam=act_led_trigger=none\n";
+        let merged = apply_to_content(original, &patch(true, &[], true, true, true, true))
+            .expect("application valide");
+        assert!(!merged.contains("disable-bt"));
+        assert!(!merged.contains("disable-wifi"));
+        assert!(!merged.contains("act_led_trigger"));
+        assert!(
+            !merged.contains(BLOCK_BEGIN),
+            "aucune clé absente : pas de bloc"
         );
     }
 
     #[test]
+    fn led_lines_only_when_absent() {
+        let original = "dtparam=audio=on\n";
+        let merged = apply_to_content(original, &patch(true, &[], true, true, true, false))
+            .expect("application valide");
+        assert!(merged.contains("dtparam=act_led_trigger=none"));
+        assert!(merged.contains("dtparam=pwr_led_activelow=off"));
+        // Déjà présent (posé par l'utilisateur) : pas de doublon.
+        let present = "dtparam=audio=on\ndtparam=act_led_trigger=none\n";
+        let again = apply_to_content(present, &patch(true, &[], true, true, true, false))
+            .expect("application valide");
+        assert_eq!(again.matches("act_led_trigger").count(), 1);
+    }
+
+    #[test]
+    fn old_block_is_replaced_and_keys_converge() {
+        // Fichier issu de l'ancien modèle (bloc complet) : re-application
+        // avec les mêmes réglages édite en place / ne duplique rien.
+        let original = "dtparam=audio=on\ndtoverlay=vc4-kms-v3d\n\
+                       # --- PiOndes (géré par l'application — ne pas éditer à la main) ---\n\
+                       dtparam=audio=off\n\
+                       dtoverlay=hifiberry-dacplus\n\
+                       dtoverlay=disable-bt\n\
+                       # --- fin PiOndes ---\n";
+        let merged = apply_to_content(
+            original,
+            &patch(false, &["hifiberry-dacplus"], true, false, true, true),
+        )
+        .expect("application valide");
+        // audio édité en place (la ligne d'origine), hifiberry ré-ajouté
+        // au bloc (absent du corps), disable-bt ré-ajouté au bloc.
+        assert!(merged.contains("dtparam=audio=off"));
+        assert!(!merged.contains("dtparam=audio=on"));
+        assert_eq!(merged.matches(BLOCK_BEGIN).count(), 1);
+        // Idempotent : re-application → fichier identique.
+        let twice = apply_to_content(
+            &merged,
+            &patch(false, &["hifiberry-dacplus"], true, false, true, true),
+        )
+        .expect("application valide");
+        assert_eq!(merged, twice);
+    }
+
+    #[test]
     fn overlay_validation() {
-        assert!(build_block(&BootConfigPatch {
-            audio: true,
-            overlays: vec![]
-        })
-        .is_ok());
-        assert!(build_block(&BootConfigPatch {
-            audio: true,
-            overlays: vec!["hifiberry-dacplus".into()]
-        })
-        .is_ok());
-        // Injection multi-ligne refusée.
-        assert!(build_block(&BootConfigPatch {
-            audio: true,
-            overlays: vec!["dac\nmalicieux".into()]
-        })
+        assert!(apply_to_content("# x\n", &patch(true, &[], true, true, true, true)).is_ok());
+        assert!(apply_to_content(
+            "# x\n",
+            &patch(true, &["dac\nmalicieux"], true, true, true, true)
+        )
         .is_err());
-        assert!(build_block(&BootConfigPatch {
-            audio: true,
-            overlays: vec!["dac; rm -rf".into()]
-        })
+        assert!(apply_to_content(
+            "# x\n",
+            &patch(true, &["dac; rm -rf"], true, true, true, true)
+        )
         .is_err());
         // Le préfixe dtoverlay= déjà présent est accepté et retiré.
-        let block = build_block(&BootConfigPatch {
-            audio: true,
-            overlays: vec!["dtoverlay=hifiberry-dac".into()],
-        })
+        let merged = apply_to_content(
+            "# x\n",
+            &patch(true, &["dtoverlay=hifiberry-dac"], true, true, true, true),
+        )
         .expect("préfixe accepté");
-        assert!(block.contains("dtoverlay=hifiberry-dac\n"));
+        assert!(merged.contains("dtoverlay=hifiberry-dac\n"));
+    }
+
+    #[test]
+    fn patch_defaults_to_everything_enabled() {
+        // Charge utile sans les nouveaux champs (ancien client) : tout actif.
+        let parsed: BootConfigPatch = serde_json::from_value(serde_json::json!({
+            "audio": true,
+            "overlays": []
+        }))
+        .expect("champs optionnels absents acceptés");
+        assert!(parsed.hdmi && parsed.bluetooth && parsed.wifi && parsed.leds);
+    }
+
+    #[test]
+    fn dac_selection_adds_i2c_i2s_interfaces() {
+        // DAC sélectionné sur un fichier standard : les interfaces
+        // I2C/I2S sont ajoutées juste avant la ligne dtparam=audio.
+        let original = "# comment\ndtparam=audio=on\ndtoverlay=vc4-kms-v3d\n";
+        let merged = apply_to_content(
+            original,
+            &patch(true, &["hifiberry-dacplus"], true, true, true, true),
+        )
+        .expect("application valide");
+        let audio = merged.find("dtparam=audio=on").expect("ligne audio");
+        let i2c = merged.find("dtparam=i2c_arm=on").expect("i2c_arm");
+        let i2s = merged.find("dtparam=i2s=on").expect("i2s");
+        assert!(
+            i2c < i2s && i2s < audio,
+            "i2c_arm, i2s puis audio :\n{merged}"
+        );
+        // Sans DAC : pas d'ajout.
+        let no_dac = apply_to_content(original, &patch(true, &[], true, true, true, true))
+            .expect("application valide");
+        assert!(!no_dac.contains("i2s"));
+        assert!(!no_dac.contains("i2c_arm"));
+        // Déjà présentes : pas de doublon.
+        let present = "dtparam=i2c_arm=on\ndtparam=audio=on\n";
+        let again = apply_to_content(
+            present,
+            &patch(true, &["hifiberry-dacplus"], true, true, true, true),
+        )
+        .expect("application valide");
+        assert_eq!(again.matches("i2c_arm").count(), 1);
+        assert!(again.contains("dtparam=i2s=on"));
+    }
+
+    #[test]
+    fn dac_without_anchor_puts_interfaces_in_block() {
+        // Pas de ligne audio ni vc4-kms dans le corps : les interfaces
+        // vont en tête du bloc, avant le reste.
+        let original = "# comment\n";
+        let merged = apply_to_content(
+            original,
+            &patch(false, &["hifiberry-dacplus"], true, true, true, true),
+        )
+        .expect("application valide");
+        let begin = merged.find(BLOCK_BEGIN).expect("bloc présent");
+        let i2c = merged[begin..].find("dtparam=i2c_arm=on").expect("i2c");
+        let audio = merged[begin..].find("dtparam=audio=off").expect("audio");
+        assert!(i2c < audio);
+    }
+
+    #[test]
+    fn effective_state_reads_whole_file() {
+        // L'état exposé vient du fichier entier, lignes utilisateur
+        // comprises — pas seulement du bloc PiOndes.
+        let content = "dtparam=audio=off\n\
+                       dtoverlay=vc4-kms-v3d,nohdmi\n\
+                       dtoverlay=disable-bt\n\
+                       dtoverlay=disable-wifi\n\
+                       dtparam=act_led_trigger=none\n\
+                       dtoverlay=hifiberry-dacplus\n\
+                       dtoverlay=i2c-rtc,ds1307\n\
+                       dtparam=i2c_arm=on\n";
+        let values = effective_values(content.lines().map(|line| (line, false)));
+        assert_eq!(values.audio, Some(false));
+        assert_eq!(values.hdmi, Some(false));
+        assert_eq!(values.bluetooth, Some(false));
+        assert_eq!(values.wifi, Some(false));
+        assert_eq!(values.leds, Some(false));
+        assert_eq!(values.overlays, vec!["hifiberry-dacplus".to_string()]);
+        // Lignes non gérées : informatives. Les interfaces i2c/i2s
+        // (associées à un DAC) ne sont pas signalées.
+        assert!(values
+            .external_lines
+            .contains(&"dtoverlay=i2c-rtc,ds1307".to_string()));
+        assert!(!values
+            .external_lines
+            .iter()
+            .any(|line| line.contains("i2c_arm") || line.contains("i2s")));
     }
 
     #[tokio::test]
     async fn apply_direct_writes_and_replaces() {
         let path = temp_path("apply");
         std::fs::write(&path, "# header\ndtoverlay=vc4-kms-v3d\n").expect("écriture initiale");
-        let patch = BootConfigPatch {
-            audio: false,
-            overlays: vec![String::from("iqaudio-dacplus")],
-        };
-        // Fichier temporaire : l'écriture directe passe (pas de sudo).
-        let saved = std::fs::read_to_string(&path).expect("lecture");
-        let block = build_block(&patch).expect("bloc valide");
-        let merged = merge(&saved, &block);
+        let merged = apply_to_content(
+            &std::fs::read_to_string(&path).expect("lecture"),
+            &patch(false, &["iqaudio-dacplus"], false, true, true, true),
+        )
+        .expect("application valide");
         write_direct(&path, &merged).expect("écriture directe");
         let content = std::fs::read_to_string(&path).expect("relecture");
         assert!(content.contains("# header"));
         assert!(content.contains("dtoverlay=iqaudio-dacplus"));
         assert!(content.contains("dtparam=audio=off"));
+        assert!(content.contains("dtoverlay=vc4-kms-v3d,nohdmi"));
         let _ = std::fs::remove_file(&path);
     }
 }
