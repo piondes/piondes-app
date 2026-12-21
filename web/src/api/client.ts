@@ -68,6 +68,10 @@ export interface BootConfigStatus {
   detail: string | null
   audio: boolean
   overlays: string[]
+  hdmi: boolean
+  bluetooth: boolean
+  wifi: boolean
+  leds: boolean
   external_lines: string[]
 }
 
@@ -79,6 +83,10 @@ export function fetchBootConfig(): Promise<BootConfigStatus> {
 export function updateBootConfig(patch: {
   audio: boolean
   overlays: string[]
+  hdmi: boolean
+  bluetooth: boolean
+  wifi: boolean
+  leds: boolean
 }): Promise<BootConfigStatus> {
   return requestJson<BootConfigStatus>('/api/boot-config', {
     method: 'PUT',

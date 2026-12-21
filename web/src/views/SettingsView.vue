@@ -81,25 +81,60 @@ async function toggleMcp() {
   }
 }
 
-/** Overlays DAC I2S courants (Raspberry Pi OS Trixie). */
+/** Overlays DAC I2S courants (noms exacts des overlays Raspberry Pi OS Trixie). */
 const DAC_OVERLAYS = [
   { value: 'hifiberry-dac', label: 'HiFiBerry DAC' },
   { value: 'hifiberry-dacplus', label: 'HiFiBerry DAC+' },
+  { value: 'hifiberry-dacplus-pro', label: 'HiFiBerry DAC+ Pro' },
+  { value: 'hifiberry-dac2pro', label: 'HiFiBerry DAC2 Pro' },
   { value: 'hifiberry-dacplusadc', label: 'HiFiBerry DAC+ ADC' },
+  { value: 'hifiberry-dacplusadcpro', label: 'HiFiBerry DAC+ ADC Pro' },
+  { value: 'hifiberry-dacplushd', label: 'HiFiBerry DAC+ HD' },
   { value: 'hifiberry-dacplusdsp', label: 'HiFiBerry DAC+ DSP' },
+  { value: 'hifiberry-dac8x', label: 'HiFiBerry DAC8x' },
   { value: 'hifiberry-digi', label: 'HiFiBerry Digi (S/PDIF)' },
   { value: 'hifiberry-digi-pro', label: 'HiFiBerry Digi+ Pro' },
+  { value: 'hifiberry-amp', label: 'HiFiBerry Amp (amplifié)' },
+  { value: 'hifiberry-amp100', label: 'HiFiBerry Amp100' },
+  { value: 'hifiberry-amp3', label: 'HiFiBerry Amp3' },
+  { value: 'hifiberry-amp4pro', label: 'HiFiBerry Amp4 Pro' },
   { value: 'iqaudio-dac', label: 'IQaudio DAC' },
   { value: 'iqaudio-dacplus', label: 'IQaudio DAC+' },
-  { value: 'iqaudio-digi', label: 'IQaudio Digi' },
-  { value: 'allo-boss-dac', label: 'Allo BOSS DAC' },
-  { value: 'allo-piano-dac', label: 'Allo Piano DAC' },
-  { value: 'adafruit-max98357a', label: 'MAX98357A (Adafruit)' },
+  { value: 'iqaudio-codec', label: 'IQaudio Codec Zero' },
+  { value: 'iqaudio-digi-wm8804-audio', label: 'IQaudio Digi+' },
+  { value: 'rpi-dac', label: 'Raspberry Pi DAC' },
+  { value: 'rpi-dacpro', label: 'Raspberry Pi DAC Pro' },
+  { value: 'rpi-digiampplus', label: 'IQaudio DigiAMP+' },
+  { value: 'rpi-codeczero', label: 'Raspberry Pi Codec Zero' },
+  { value: 'allo-boss-dac-pcm512x-audio', label: 'Allo BOSS DAC' },
+  { value: 'allo-boss2-dac-audio', label: 'Allo BOSS2 DAC' },
+  { value: 'allo-katana-dac-audio', label: 'Allo Katana DAC' },
+  { value: 'allo-piano-dac-pcm512x-audio', label: 'Allo Piano DAC' },
+  { value: 'allo-piano-dac-plus-pcm512x-audio', label: 'Allo Piano DAC 2.1' },
+  { value: 'allo-digione', label: 'Allo Digione (S/PDIF)' },
+  { value: 'justboom-dac', label: 'JustBoom DAC' },
+  { value: 'justboom-digi', label: 'JustBoom Digi (S/PDIF)' },
+  { value: 'justboom-both', label: 'JustBoom DAC + Digi' },
+  { value: 'pifi-dac-hd', label: 'PiFi DAC HD' },
+  { value: 'pifi-dac-zero', label: 'PiFi DAC Zero' },
+  { value: 'i-sabre-q2m', label: 'Audiophonics I-Sabre Q2M' },
+  { value: 'superaudioboard', label: 'Super Audio Board' },
+  { value: 'audioinjector-ultra', label: 'Audio Injector Ultra' },
+  { value: 'audioinjector-wm8731-audio', label: 'Audio Injector WM8731' },
+  { value: 'audiosense-pi', label: 'AudioSense Pi' },
+  { value: 'akkordion-iqdacplus', label: 'Akkordion IQaudIO DAC+' },
+  { value: 'dionaudio-loco-v2', label: 'Dion Audio Loco v2' },
+  { value: 'applepi-dac', label: 'ApplePi DAC' },
+  { value: 'adafruit-max98357a', label: 'MAX98357A (Adafruit, amplifié)' },
 ] as const
 
 const boot = ref<BootConfigStatus | null>(null)
 const bootError = ref<string | null>(null)
 const bootAudio = ref(true)
+const bootHdmi = ref(true)
+const bootBt = ref(true)
+const bootWifi = ref(true)
+const bootLeds = ref(true)
 const dacOverlay = ref('none')
 const dacCustom = ref('')
 const bootSaved = ref(false)
@@ -108,6 +143,10 @@ const bootSaved = ref(false)
 function applyBootToForm(status: BootConfigStatus) {
   boot.value = status
   bootAudio.value = status.audio
+  bootHdmi.value = status.hdmi
+  bootBt.value = status.bluetooth
+  bootWifi.value = status.wifi
+  bootLeds.value = status.leds
   const overlays = status.overlays
   if (overlays.length === 0) {
     dacOverlay.value = 'none'
@@ -132,6 +171,22 @@ const dacOverlayValue = computed(() => {
   return [dacOverlay.value]
 })
 
+/** Aperçu des lignes que PiOndes écrira dans son bloc de config.txt. */
+const blockPreview = computed(() => {
+  const lines: string[] = [`dtparam=audio=${bootAudio.value ? 'on' : 'off'}`]
+  for (const overlay of dacOverlayValue.value) {
+    lines.push(`dtoverlay=${overlay}`)
+  }
+  if (!bootHdmi.value) lines.push('dtoverlay=vc4-kms-v3d,nohdmi')
+  if (!bootBt.value) lines.push('dtoverlay=disable-bt')
+  if (!bootWifi.value) lines.push('dtoverlay=disable-wifi')
+  if (!bootLeds.value) {
+    lines.push('dtparam=act_led_trigger=none', 'dtparam=act_led_activelow=on')
+    lines.push('dtparam=pwr_led_trigger=none', 'dtparam=pwr_led_activelow=off')
+  }
+  return lines
+})
+
 async function saveBoot() {
   loading.value = true
   bootError.value = null
@@ -141,6 +196,10 @@ async function saveBoot() {
       await updateBootConfig({
         audio: bootAudio.value,
         overlays: dacOverlayValue.value,
+        hdmi: bootHdmi.value,
+        bluetooth: bootBt.value,
+        wifi: bootWifi.value,
+        leds: bootLeds.value,
       }),
     )
     bootSaved.value = true
@@ -309,6 +368,37 @@ async function save() {
         />
         {{ t('settings.onboardAudio') }}
       </label>
+
+      <fieldset class="flex flex-col gap-2">
+        <legend class="text-sm font-medium text-slate-300">
+          {{ t('settings.boardTogglesTitle') }}
+        </legend>
+        <label class="flex items-center gap-2 text-sm text-slate-300">
+          <input v-model="bootHdmi" type="checkbox" class="h-4 w-4 accent-emerald-600" />
+          {{ t('settings.hdmiToggle') }}
+        </label>
+        <p v-if="!bootHdmi" class="text-xs text-amber-400">{{ t('settings.hdmiHint') }}</p>
+        <label class="flex items-center gap-2 text-sm text-slate-300">
+          <input v-model="bootBt" type="checkbox" class="h-4 w-4 accent-emerald-600" />
+          {{ t('settings.btToggle') }}
+        </label>
+        <p v-if="!bootBt" class="text-xs text-slate-400">{{ t('settings.btHint') }}</p>
+        <label class="flex items-center gap-2 text-sm text-slate-300">
+          <input v-model="bootWifi" type="checkbox" class="h-4 w-4 accent-emerald-600" />
+          {{ t('settings.wifiToggle') }}
+        </label>
+        <p v-if="!bootWifi" class="text-xs text-amber-400">{{ t('settings.wifiHint') }}</p>
+        <label class="flex items-center gap-2 text-sm text-slate-300">
+          <input v-model="bootLeds" type="checkbox" class="h-4 w-4 accent-emerald-600" />
+          {{ t('settings.ledsToggle') }}
+        </label>
+        <p v-if="!bootLeds" class="text-xs text-slate-400">{{ t('settings.ledsHint') }}</p>
+      </fieldset>
+
+      <div class="flex flex-col gap-1">
+        <span class="text-xs text-slate-400">{{ t('settings.previewLabel') }}</span>
+        <pre class="overflow-x-auto rounded border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs leading-5 text-emerald-300">{{ blockPreview.join('\n') }}</pre>
+      </div>
 
       <p v-if="boot?.external_lines?.length" class="text-xs text-amber-400">
         {{ t('settings.externalLines') }}

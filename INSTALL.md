@@ -96,15 +96,24 @@ la disponibilité de chaque outil.
 
 
 
-## 2.3 DAC I2S et audio
+## 2.3 DAC I2S, carte et audio
 
 Depuis la version courante, le réglage du DAC se fait **depuis
-l'interface web** (page Réglages, section « DAC et audio du Pi ») :
-choisissez votre carte dans la liste (HiFiBerry DAC+, IQaudio, Allo…),
-l'overlay (`dtoverlay=…`) est écrit dans
+l'interface web** (page Réglages, section « DAC, carte et audio du Pi ») :
+choisissez votre carte dans la liste (HiFiBerry, IQaudio, Allo, JustBoom,
+PiFi, Audiophonics…), l'overlay (`dtoverlay=…`) est écrit dans
 `/boot/firmware/config.txt` dans un bloc géré par PiOndes, puis
 redémarrez le Pi. Une sauvegarde `config.txt.piondes-bak` est créée à
 chaque modification.
+
+La même section pilote le reste de la carte :
+
+- **sortie HDMI** : coupée via `dtoverlay=vc4-kms-v3d,nohdmi` ;
+- **Bluetooth intégré** : coupé via `dtoverlay=disable-bt` — utile quand un
+  dongle USB le remplace ;
+- **WiFi intégré** : coupé via `dtoverlay=disable-wifi` — attention en SSH
+  over WiFi ;
+- **LEDs de la carte** (ACT et PWR) : éteintes via les `dtparam` dédiés.
 
 À la main, cela revient à ajouter dans `/boot/firmware/config.txt` :
 

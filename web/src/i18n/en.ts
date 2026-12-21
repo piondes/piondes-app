@@ -226,9 +226,9 @@ export default {
     mcpLabel: 'Enable the MCP server',
     otherNote:
       'Availability is checked by the server against the saved paths: it updates after “Save”. Other settings (Soloist, Bluetooth, multiroom) stay on their dedicated pages.',
-    bootTitle: 'Pi DAC and audio (config.txt)',
+    bootTitle: 'Pi DAC, board and audio (config.txt)',
     bootHint:
-      'Sets the I2S DAC device-tree overlay and the onboard audio in {file}: piondes only touches its own block (the rest of the file is preserved, a {backup} backup is created). Changes apply after a Pi reboot.',
+      'Sets the I2S DAC device-tree overlay, the onboard audio and the board components in {file}: piondes only touches its own block (the rest of the file is preserved, a {backup} backup is created). Changes apply after a Pi reboot.',
     writeImpossible: 'Write not possible ({detail}).',
     unreadable: 'config.txt is unreadable on this system.',
     reinstallHelper: 'Re-run install/install.sh to install the sudo helper.',
@@ -238,6 +238,20 @@ export default {
     customLabel: 'Custom overlay(s)',
     customPlaceholder: 'hifiberry-dacplus or a comma-separated list',
     onboardAudio: 'Onboard audio (dtparam=audio=on) — turn off for an I2S DAC',
+    boardTogglesTitle: 'Pi board',
+    hdmiToggle: 'HDMI output (audio and video)',
+    hdmiHint:
+      'When off, no screen will light up on the Pi HDMI ports (dtoverlay=vc4-kms-v3d,nohdmi).',
+    btToggle: 'Onboard Bluetooth',
+    btHint:
+      'Useful with a USB Bluetooth dongle: the onboard Bluetooth is freed (dtoverlay=disable-bt) and the UART becomes available again on Pis older than the 5.',
+    wifiToggle: 'Onboard WiFi',
+    wifiHint:
+      'Careful: if you manage the Pi over WiFi, disabling the onboard WiFi will cut your access (dtoverlay=disable-wifi).',
+    ledsToggle: 'Board LEDs (ACT and PWR)',
+    ledsHint:
+      'Turned off, the board goes visually silent — handy for a bedroom or living room (act_led/pwr_led dtparams).',
+    previewLabel: 'Lines piondes will write into its block:',
     externalLines:
       'Lines outside the piondes block (set manually, not managed here):',
     apply: 'Apply',
