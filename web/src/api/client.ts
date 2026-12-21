@@ -135,6 +135,27 @@ export function updateConfig(patch: Partial<AppConfig>): Promise<AppConfig> {
   })
 }
 
+// --- Arrêt propre du Pi (helper root piondes-power) ---
+
+export interface PoweroffStatus {
+  available: boolean
+  detail: string | null
+}
+
+/** L'arrêt propre est-il possible (helper sudo installé) ? */
+export function fetchPoweroff(): Promise<PoweroffStatus> {
+  return requestJson<PoweroffStatus>('/api/system/poweroff')
+}
+
+/** Déclenche l'arrêt propre — le serveur s'éteint juste après. */
+export function requestPoweroff(): Promise<PoweroffStatus> {
+  return requestJson<PoweroffStatus>('/api/system/poweroff', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  })
+}
+
 // --- Source DAB+ (welle-cli) ---
 
 export interface DabCurrent {

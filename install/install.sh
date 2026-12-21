@@ -212,13 +212,17 @@ else
     /usr/local/bin/piondes
 fi
 
-# 6. Helper root d'écriture de /boot/firmware/config.txt : l'UI règle
-#    l'overlay du DAC I2S (ex. dtoverlay=hifiberry-dacplus) sans être root,
-#    via une entrée sudoers NOPASSWD limitée à ce seul binaire.
+# 6. Helpers root : écriture de /boot/firmware/config.txt (l'UI règle
+#    l'overlay du DAC I2S, ex. dtoverlay=hifiberry-dacplus) et arrêt
+#    propre du Pi — sans être root, via une entrée sudoers NOPASSWD
+#    limitée à ces seuls binaires.
 sudo install -m 0755 \
   "${REPO_DIR}/install/piondes-boot-config.sh" \
   /usr/local/bin/piondes-boot-config
-echo "${INSTALL_USER} ALL=(root) NOPASSWD: /usr/local/bin/piondes-boot-config" \
+sudo install -m 0755 \
+  "${REPO_DIR}/install/piondes-power.sh" \
+  /usr/local/bin/piondes-power
+echo "${INSTALL_USER} ALL=(root) NOPASSWD: /usr/local/bin/piondes-boot-config, /usr/local/bin/piondes-power" \
   | sudo tee /etc/sudoers.d/piondes >/dev/null
 sudo chmod 0440 /etc/sudoers.d/piondes
 sudo visudo -cf /etc/sudoers.d/piondes

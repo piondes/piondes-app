@@ -5,6 +5,7 @@ import { useI18n } from 'vue-i18n'
 
 import { connectRealtime } from '@/composables/useEvents'
 import { LOCALES, LOCALE_FLAGS, persistLocale, type Locale } from '@/i18n'
+import { fetchPoweroff, requestPoweroff, type PoweroffStatus } from '@/api/client'
 import { useSourcesStore } from '@/stores/sources'
 
 const store = useSourcesStore()
@@ -53,8 +54,31 @@ function scheduleResync() {
 
 let realtime: { close: () => void } | null = null
 
+// Arrêt propre du Pi : bouton dans l'en-tête (masqué si le helper root
+// n'est pas installé), confirmation obligatoire avant le déclenchement.
+const poweroff = ref<PoweroffStatus | null>(null)
+const poweroffConfirming = ref(false)
+const poweroffPending = ref(false)
+const poweroffError = ref<string | null>(null)
+
+async function doPoweroff() {
+  poweroffPending.value = true
+  poweroffError.value = null
+  try {
+    await requestPoweroff()
+    // Le Pi s'éteint : l'interface reste sur l'écran d'extinction,
+    // la connexion temps réel se coupera d'elle-même.
+  } catch (err) {
+    poweroffPending.value = false
+    poweroffError.value = err instanceof Error ? err.message : String(err)
+  }
+}
+
 onMounted(async () => {
   await store.load()
+  fetchPoweroff()
+    .then((status) => (poweroff.value = status))
+    .catch(() => (poweroff.value = null))
   realtime = connectRealtime({
     onInit: (config, sources) => store.applySnapshot(config, sources),
     onEvent: scheduleResync,
@@ -102,6 +126,19 @@ onUnmounted(() => {
           >
             {{ t('app.settings') }}
           </RouterLink>
+          <button
+            v-if="poweroff?.available && !poweroffPending"
+            type="button"
+            class="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-slate-700 bg-slate-900 text-slate-300 transition hover:border-red-400/60 hover:text-red-400 active:scale-95"
+            :aria-label="t('app.powerLabel')"
+            :title="t('app.powerLabel')"
+            @click="poweroffConfirming = true"
+          >
+            <svg viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <path d="M12 2v9" />
+              <path d="M18.4 6.6a9 9 0 1 1-12.8 0" />
+            </svg>
+          </button>
           <div
             v-if="store.config"
             class="flex w-44 items-center gap-1"
@@ -153,5 +190,50 @@ onUnmounted(() => {
     <main class="mx-auto max-w-3xl p-4">
       <RouterView />
     </main>
+
+    <!-- Confirmation d'arrêt : rien sans un clic explicite. -->
+    <div
+      v-if="poweroffConfirming || poweroffPending"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4"
+      role="dialog"
+      :aria-label="t('app.powerConfirmTitle')"
+    >
+      <div class="w-full max-w-sm rounded-lg border border-slate-700 bg-slate-900 p-5 shadow-xl">
+        <template v-if="poweroffPending">
+          <h2 class="text-base font-medium text-slate-100">
+            {{ t('app.powerConfirmTitle') }}
+          </h2>
+          <p class="mt-2 text-sm text-amber-300">
+            {{ t('app.powerInProgress') }}
+          </p>
+          <p v-if="poweroffError" class="mt-2 text-sm text-red-400">{{ poweroffError }}</p>
+        </template>
+        <template v-else>
+          <h2 class="text-base font-medium text-slate-100">
+            {{ t('app.powerConfirmTitle') }}
+          </h2>
+          <p class="mt-2 text-sm text-slate-400">
+            {{ t('app.powerConfirmText') }}
+          </p>
+          <p v-if="poweroffError" class="mt-2 text-sm text-red-400">{{ poweroffError }}</p>
+          <div class="mt-4 flex justify-end gap-2">
+            <button
+              type="button"
+              class="rounded border border-slate-700 px-3 py-1.5 text-sm text-slate-300 hover:border-slate-500"
+              @click="poweroffConfirming = false"
+            >
+              {{ t('app.powerCancel') }}
+            </button>
+            <button
+              type="button"
+              class="rounded bg-red-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-red-500"
+              @click="doPoweroff"
+            >
+              {{ t('app.powerConfirm') }}
+            </button>
+          </div>
+        </template>
+      </div>
+    </div>
   </div>
 </template>

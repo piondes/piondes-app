@@ -49,6 +49,14 @@ export default {
     volumeDown: 'Diminuer le volume',
     volumeUp: 'Augmenter le volume',
     language: 'Langue',
+    powerLabel: 'Éteindre le Pi proprement',
+    powerConfirmTitle: 'Éteindre le Pi ?',
+    powerConfirmText:
+      'Le serveur va s’arrêter proprement. Attendez que les voyants du Pi s’éteignent avant de couper l’alimentation. L’interface ne répondra plus.',
+    powerCancel: 'Annuler',
+    powerConfirm: 'Éteindre',
+    powerInProgress:
+      'Extinction en cours… coupez l’alimentation quand les voyants du Pi sont éteints.',
   },
   home: {
     sources: 'Sources audio',

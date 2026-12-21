@@ -51,6 +51,13 @@ export default {
     volumeDown: 'Volume down',
     volumeUp: 'Volume up',
     language: 'Language',
+    powerLabel: 'Shut the Pi down cleanly',
+    powerConfirmTitle: 'Shut down the Pi?',
+    powerConfirmText:
+      'The server will stop cleanly. Wait for the Pi LEDs to go off before cutting the power. The interface will stop responding.',
+    powerCancel: 'Cancel',
+    powerConfirm: 'Shut down',
+    powerInProgress: 'Shutting down… cut the power once the Pi LEDs are off.',
   },
   home: {
     sources: 'Audio sources',
