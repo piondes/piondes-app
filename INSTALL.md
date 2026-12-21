@@ -1,5 +1,7 @@
 # Installation de PiOndes — Raspberry Pi OS Trixie (Debian 13)
 
+Version anglaise : [INSTALL_EN.md](INSTALL_EN.md).
+
 Mise en service d'un Raspberry Pi : on flashe **Raspberry Pi OS Lite**
 (64 bits pour un Pi 3/4/5, 32 bits pour un Pi 1/2), puis un playbook
 **Ansible** installe et configure tout le reste — PipeWire, Snapcast,
