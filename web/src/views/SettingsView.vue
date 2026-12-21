@@ -40,6 +40,47 @@ const loading = ref(false)
 const error = ref<string | null>(null)
 const saved = ref(false)
 
+/** Serveur MCP (assistant IA) : activable ici, persisté côté serveur. */
+const mcpEnabled = ref(false)
+const mcpSaving = ref(false)
+const mcpSaved = ref(false)
+
+/** Emplacement du Pi dans la maison (identification pour les assistants IA). */
+const location = ref('')
+const locationSaved = ref(false)
+
+async function saveLocation() {
+  loading.value = true
+  error.value = null
+  locationSaved.value = false
+  try {
+    const config = await updateConfig({ device_location: location.value.trim() })
+    location.value = config.device_location
+    locationSaved.value = true
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    loading.value = false
+  }
+}
+
+async function toggleMcp() {
+  mcpSaving.value = true
+  mcpSaved.value = false
+  error.value = null
+  try {
+    const config = await updateConfig({ mcp_enabled: mcpEnabled.value })
+    mcpEnabled.value = config.mcp_enabled
+    mcpSaved.value = true
+  } catch (err) {
+    // Retour à l'état serveur en cas d'échec.
+    mcpEnabled.value = !mcpEnabled.value
+    error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    mcpSaving.value = false
+  }
+}
+
 /** Overlays DAC I2S courants (Raspberry Pi OS Trixie). */
 const DAC_OVERLAYS = [
   { value: 'hifiberry-dac', label: 'HiFiBerry DAC' },
@@ -127,6 +168,8 @@ async function load() {
     for (const field of FIELDS) {
       paths[field.key] = config[field.key]
     }
+    mcpEnabled.value = config.mcp_enabled
+    location.value = config.device_location
     tools.value = toolList
     applyBootToForm(bootStatus)
   } catch (err) {
@@ -285,6 +328,59 @@ async function save() {
         </span>
       </div>
     </form>
+  </section>
+
+  <section :aria-label="t('settings.locationTitle')" class="mt-4 rounded-lg border border-slate-800 p-4">
+    <h2 class="text-base font-medium text-slate-200">{{ t('settings.locationTitle') }}</h2>
+    <p class="mt-1 text-xs text-slate-400">
+      {{ t('settings.locationHint') }}
+    </p>
+    <form class="mt-4 flex flex-col gap-3" @submit.prevent="saveLocation">
+      <label class="flex flex-col gap-1 text-sm text-slate-300">
+        {{ t('settings.locationLabel') }}
+        <input
+          v-model="location"
+          type="text"
+          :placeholder="t('settings.locationPlaceholder')"
+          class="rounded border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+        />
+      </label>
+      <div class="flex items-center gap-3">
+        <button
+          type="submit"
+          class="rounded bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+          :disabled="loading"
+        >
+          {{ t('settings.apply') }}
+        </button>
+        <span v-if="locationSaved" class="text-xs text-emerald-400">
+          {{ t('settings.savedNote') }}
+        </span>
+      </div>
+    </form>
+  </section>
+
+  <section :aria-label="t('settings.mcpTitle')" class="mt-4 rounded-lg border border-slate-800 p-4">
+    <h2 class="text-base font-medium text-slate-200">{{ t('settings.mcpTitle') }}</h2>
+    <p class="mt-1 text-xs text-slate-400">
+      {{ t('settings.mcpHint') }}
+    </p>
+    <label class="mt-4 flex items-center gap-2 text-sm text-slate-300">
+      <input
+        v-model="mcpEnabled"
+        type="checkbox"
+        class="h-4 w-4 accent-emerald-600"
+        :disabled="mcpSaving"
+        @change="toggleMcp"
+      />
+      {{ t('settings.mcpLabel') }}
+    </label>
+    <p v-if="mcpEnabled" class="mt-2 font-mono text-xs text-slate-500">
+      POST /mcp (MCP, streamable HTTP)
+    </p>
+    <span v-if="mcpSaved" class="ml-2 text-xs text-emerald-400">
+      {{ t('settings.savedNote') }}
+    </span>
   </section>
 
   <p class="mt-4 text-xs text-slate-500">

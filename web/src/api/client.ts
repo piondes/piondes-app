@@ -42,6 +42,10 @@ export interface AppConfig {
   bluetooth_name: string
   welle_cli_path: string
   media_player_path: string
+  /** Serveur MCP (assistant IA) sur POST /mcp : désactivé par défaut. */
+  mcp_enabled: boolean
+  /** Emplacement du Pi dans la maison (ex. « Cuisine »), vide = non renseigné. */
+  device_location: string
 }
 
 /** Outil externe piloté par piondes (disponibilité affichée dans l'UI). */

@@ -91,6 +91,13 @@ pub struct Config {
     /// UUID du MediaRenderer UPnP annoncé à UNDOK (identification du
     /// device, cf. netRemote.sys.info.dmruuid) : stable par installation.
     pub fsapi_dmruuid: String,
+    /// Serveur MCP (Model Context Protocol) : pilotage par un assistant
+    /// IA sur POST /mcp. Désactivé par défaut, activé dans Réglages.
+    pub mcp_enabled: bool,
+    /// Emplacement du Pi dans la maison (ex. « Cuisine ») : identifie
+    /// l'instance pour un assistant IA (« augmente le volume dans la
+    /// cuisine »). Vide = non renseigné.
+    pub device_location: String,
 }
 
 impl Default for Config {
@@ -130,6 +137,8 @@ impl Default for Config {
             fsapi_port: 80,
             fsapi_pin: String::from("1234"),
             fsapi_dmruuid: String::from(DEFAULT_DMR_UUID),
+            mcp_enabled: false,
+            device_location: String::new(),
         }
     }
 }
