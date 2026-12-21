@@ -187,7 +187,7 @@ const blockPreview = computed(() => {
   const dac = dacOverlayValue.value
   const lines: string[] = []
   if (dac.length > 0) {
-    lines.push('dtparam=i2c_arm=on', 'dtparam=i2s=on')
+    lines.push('dtparam=i2c_arm=on', 'dtparam=i2s=on', 'force_eeprom_read=0')
   }
   lines.push(`dtparam=audio=${bootAudio.value ? 'on' : 'off'}`)
   for (const overlay of dac) {
