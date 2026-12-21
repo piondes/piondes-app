@@ -10,6 +10,9 @@
 #   ansible-playbook -i <ip-du-pi>, install/ansible/piondes-armhf.yml \
 #       -u <user-ssh> -K
 #
+# Pi neuf : accepter d'abord la clé d'hôte (ssh <user>@<ip> true), sinon
+# ANSIBLE_HOST_KEY_CHECKING=False devant la commande (LAN de confiance).
+#
 # Variables utiles (surcharge par -e) :
 #   piondes_user    utilisateur du service piondes (défaut : user SSH)
 #   piondes_binary  binaire serveur cross-compilé sur le PC — prioritaire

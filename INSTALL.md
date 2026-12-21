@@ -138,6 +138,21 @@ Les étapes des sections 2 à 4 sont automatisées par deux playbooks
   mêmes tâches, paquets Snapcast `.deb` **armhf** et tarball Soloist
   **arm32**.
 
+**Pi flambant neuf — clé d'hôte SSH** : Ansible échoue avec
+`Host key verification failed` tant que la clé du Pi n'est pas dans
+`~/.ssh/known_hosts` (pas de prompt interactif, et `ssh-askpass` n'est
+pas installé). Deux options :
+
+```sh
+# soit : accepter la clé une fois à la main…
+ssh <user-ssh>@<ip-du-pi> true        # répondre « yes », la connexion se ferme
+# … ou, si l'IP a déjà servi (autre Pi, autre image) :
+ssh-keygen -R <ip-du-pi>
+
+# soit : désactiver la vérification pour ce run (réseau local de confiance)
+ANSIBLE_HOST_KEY_CHECKING=False ansible-playbook -i <ip-du-pi>, …
+```
+
 ```sh
 # 64 bits, binaire de la release GitHub (défaut) :
 ansible-playbook -i <ip-du-pi>, install/ansible/piondes-aarch64.yml \
