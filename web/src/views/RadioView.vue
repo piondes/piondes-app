@@ -106,6 +106,15 @@ function isCurrent(url: string): boolean {
       </label>
       <span class="text-xs text-slate-500">{{ t('radio.localPlaylistHint') }}</span>
     </div>
+    <p class="mt-2 text-xs text-slate-500">
+      {{ t('radio.catalogHint') }}
+      <a
+        href="https://www.fluxradios.com/VLC-Playlists"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="text-emerald-400 underline decoration-emerald-400/40 hover:decoration-emerald-400"
+      >fluxradios.com/VLC-Playlists</a>
+    </p>
   </section>
 
   <!-- Stations -->

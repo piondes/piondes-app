@@ -135,6 +135,70 @@ export function updateConfig(patch: Partial<AppConfig>): Promise<AppConfig> {
   })
 }
 
+// --- Arrêt propre du Pi (helper root piondes-power) ---
+
+export interface PoweroffStatus {
+  available: boolean
+  detail: string | null
+}
+
+/** Identité de la machine hôte (modèle de la carte, nom d'hôte). */
+export interface SystemInfo {
+  model: string | null
+  hostname: string
+}
+
+/** Modèle du Pi (device tree) et nom d'hôte — affichés dans Réglages. */
+export function fetchSystemInfo(): Promise<SystemInfo> {
+  return requestJson<SystemInfo>('/api/system/info')
+}
+
+/** L'arrêt propre est-il possible (helper sudo installé) ? */
+export function fetchPoweroff(): Promise<PoweroffStatus> {
+  return requestJson<PoweroffStatus>('/api/system/poweroff')
+}
+
+/** Déclenche l'arrêt propre — le serveur s'éteint juste après. */
+export function requestPoweroff(): Promise<PoweroffStatus> {
+  return requestJson<PoweroffStatus>('/api/system/poweroff', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  })
+}
+
+// --- Mise à jour depuis les releases GitHub ---
+
+export interface UpdateStatus {
+  current: string
+  latest: string | null
+  available: boolean
+  asset: string | null
+  /** Le helper sudo piondes-update est accessible. */
+  can_install: boolean
+  detail: string | null
+}
+
+/** Compare la version courante à la dernière release GitHub. */
+export function fetchUpdateCheck(): Promise<UpdateStatus> {
+  return requestJson<UpdateStatus>('/api/system/update')
+}
+
+export interface UpdateDownload {
+  path: string
+  size: number
+}
+
+/** Télécharge le binaire de la release vers /tmp/updatepiondes. */
+export function downloadUpdate(): Promise<UpdateDownload> {
+  return postJson<UpdateDownload>('/api/system/update/download', {})
+}
+
+/** Installe le binaire téléchargé (helper sudo NOPASSWD) puis redémarre. */
+export function applyUpdate(): Promise<void> {
+  return postJson<void>('/api/system/update/apply', {})
+}
+
 // --- Source DAB+ (welle-cli) ---
 
 export interface DabCurrent {

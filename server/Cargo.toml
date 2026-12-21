@@ -1,6 +1,6 @@
 [package]
 name = "piondes"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Serveur web audio multi-sources pour Raspberry Pi (DAB+, Spotify Soloist, Bluetooth A2DP, Snapcast)"
 
@@ -15,14 +15,17 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 rust-embed = { version = "8", features = ["debug-embed"] }
 mime_guess = "2"
-# TLS requis pour l'import de playlists https (ex. fluxradios.com)
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+# TLS requis pour l'import de playlists https (ex. fluxradios.com) ;
+# stream pour télécharger les binaires des releases GitHub par morceaux
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
 roxmltree = "0.20"
 tokio-tungstenite = "0.26"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 zbus = "5"
 libc = "0.2.191"
 mdns-sd = "0.23.1"
+utoipa = "6.0.0"
+utoipa-swagger-ui = { version = "10.0.2", features = ["axum"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

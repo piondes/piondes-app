@@ -26,28 +26,60 @@ pub fn routes() -> Router<AppState> {
         )
 }
 
-async fn multiroom_status(State(state): State<AppState>) -> Json<MultiroomStatus> {
+#[utoipa::path(
+    get,
+    path = "/api/multiroom",
+    tag = "multiroom",
+    responses((status = 200, description = "État du snapclient (mode, connecté, latence…)", body = Object))
+)]
+pub(crate) async fn multiroom_status(State(state): State<AppState>) -> Json<MultiroomStatus> {
     Json(state.multiroom.status().await)
 }
 
 /// Rejoint le snapserver configuré (redémarre le client s'il tournait :
 /// applique les réglages courants).
-async fn multiroom_start(State(state): State<AppState>) -> Result<Json<MultiroomStatus>, ApiError> {
+#[utoipa::path(
+    post,
+    path = "/api/multiroom",
+    tag = "multiroom",
+    description = "Rejoint le snapserver configuré ; un flux reçu coupe les autres sources.",
+    responses(
+        (status = 200, description = "Client démarré", body = Object),
+        (status = 503, description = "Aucun snapserver configuré ou snapclient introuvable")
+    )
+)]
+pub(crate) async fn multiroom_start(
+    State(state): State<AppState>,
+) -> Result<Json<MultiroomStatus>, ApiError> {
     Ok(Json(state.multiroom.start().await?))
 }
 
 /// Quitte le multiroom.
-async fn multiroom_stop(State(state): State<AppState>) -> Json<MultiroomStatus> {
+#[utoipa::path(
+    delete,
+    path = "/api/multiroom",
+    tag = "multiroom",
+    responses((status = 200, description = "Client arrêté", body = Object))
+)]
+pub(crate) async fn multiroom_stop(State(state): State<AppState>) -> Json<MultiroomStatus> {
     Json(state.multiroom.stop().await)
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct MultiroomSharingRequest {
     pub enabled: bool,
 }
 
 /// Active ou désactive le mode « partage » (sources locales -> snapserver).
-async fn multiroom_sharing(
+#[utoipa::path(
+    post,
+    path = "/api/multiroom/sharing",
+    tag = "multiroom",
+    request_body = MultiroomSharingRequest,
+    description = "Mode partage : pousse l'audio du Pi (sink virtuel + monitor) vers la source TCP du snapserver.",
+    responses((status = 200, description = "Partage activé/coupé", body = Object))
+)]
+pub(crate) async fn multiroom_sharing(
     State(state): State<AppState>,
     Json(request): Json<MultiroomSharingRequest>,
 ) -> Result<Json<MultiroomStatus>, ApiError> {
@@ -56,14 +88,30 @@ async fn multiroom_sharing(
 
 /// Lance le snapserver local (redémarre s'il tournait : applique les
 /// réglages courants).
-async fn multiroom_server_start(
+#[utoipa::path(
+    post,
+    path = "/api/multiroom/server",
+    tag = "multiroom",
+    description = "Lance le snapserver local : les autres pièces s'y raccordent.",
+    responses(
+        (status = 200, description = "Serveur démarré", body = Object),
+        (status = 503, description = "snapserver introuvable")
+    )
+)]
+pub(crate) async fn multiroom_server_start(
     State(state): State<AppState>,
 ) -> Result<Json<MultiroomStatus>, ApiError> {
     Ok(Json(state.multiroom.start_server().await?))
 }
 
 /// Arrête le snapserver local.
-async fn multiroom_server_stop(State(state): State<AppState>) -> Json<MultiroomStatus> {
+#[utoipa::path(
+    delete,
+    path = "/api/multiroom/server",
+    tag = "multiroom",
+    responses((status = 200, description = "Serveur arrêté", body = Object))
+)]
+pub(crate) async fn multiroom_server_stop(State(state): State<AppState>) -> Json<MultiroomStatus> {
     Json(state.multiroom.stop_server().await)
 }
 

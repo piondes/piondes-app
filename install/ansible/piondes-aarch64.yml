@@ -1,7 +1,7 @@
 ---
 # PiOndes — provisionnement Ansible, Raspberry Pi OS Trixie (Debian 13) 64 bits.
 #
-# Automatise la doc INSTALL.md (sections 2 à 4) : paquets système, Snapcast
+# Automatise la doc INSTALL_FR.md (sections 2 à 4) : paquets système, Snapcast
 # (paquets .deb arm64 avec PipeWire), Soloist, welle-cli, puis exécution de
 # install/install.sh (règle udev RTL-SDR, BlueZ, WirePlumber headless,
 # service utilisateur, sudoers config.txt).
@@ -10,12 +10,19 @@
 #   ansible-playbook -i <ip-du-pi>, install/ansible/piondes-aarch64.yml \
 #       -u <user-ssh> -K
 #
+# Pi neuf : accepter d'abord la clé d'hôte (ssh <user>@<ip> true), sinon
+# ANSIBLE_HOST_KEY_CHECKING=False devant la commande (LAN de confiance).
+#
 # Variables utiles (surcharge par -e) :
 #   piondes_user    utilisateur du service piondes (défaut : user SSH)
-#   piondes_binary  binaire serveur cross-compilé sur le PC (défaut : vide =
-#                   compilation sur le Pi, rustup + npm requis)
+#   piondes_binary  binaire serveur cross-compilé sur le PC — prioritaire
+#                   sur la release GitHub s'il est fourni
+#   piondes_release release GitHub à télécharger (défaut : v0.3.0 ; mettre à
+#                   jour à chaque release, ou vider pour compiler sur le Pi)
+#   piondes_release_sha256  somme de contrôle du binaire (SHA256SUMS de la
+#                   release) — optionnelle
 #
-# Cross-compilation depuis un PC x86_64 (optionnelle, cf. INSTALL.md §3.A) :
+# Cross-compilation depuis un PC x86_64 (optionnelle, cf. INSTALL_FR.md §4.4) :
 #   rustup target add aarch64-unknown-linux-gnu
 #   sudo apt install -y gcc-aarch64-linux-gnu
 #   cd web && npm install && npm run build && cd ..
@@ -37,6 +44,19 @@
     # première tâche.
     piondes_user: "{{ ansible_user | default(ssh_login_user.stdout) }}"
 
+    # Release GitHub du serveur à télécharger (cf. page Releases du dépôt).
+    # Priorité : piondes_binary (fichier local) > piondes_release > compilation
+    # sur le Pi (piondes_release vide). Mettre à jour à chaque nouvelle
+    # release, ou surcharger par -e piondes_release=v0.4.0.
+    piondes_release: "v0.3.0"
+    # Somme de contrôle optionnelle (SHA256SUMS de la release) ; vide = pas
+    # de vérification.
+    piondes_release_sha256: ""
+    # URL de l'artefact pour cette architecture (aarch64 : Pi 3/4/5).
+    piondes_release_url: >-
+      {{ "https://github.com/piondes/piondes-app/releases/download/" ~ piondes_release
+         ~ "/piondes-" ~ (piondes_release | regex_replace("^v", "")) ~ "-" ~ 'aarch64' }}
+
     # Binaire serveur cross-compilé, présent sur la machine Ansible.
     # Absolu tel quel, sinon relatif à la racine du dépôt (résolu via
     # playbook_dir/../..). Vide : tout est compilé sur le Pi
@@ -53,7 +73,7 @@
     # Redémarrer le Pi à la fin (overlays DAC, mise à jour du noyau...).
     piondes_reboot: false
 
-    # --- Spécifique 64 bits (aarch64) — cf. INSTALL.md §2 -------------------
+    # --- Spécifique 64 bits (aarch64) — cf. INSTALL_FR.md §4.1 -------------------
     # Snapcast : pas de paquet Trixie avec PipeWire dans Raspberry Pi OS,
     # paquets .deb de la release GitHub.
     snapcast_base: https://github.com/snapcast/snapcast/releases/download/v0.35.0
@@ -88,7 +108,7 @@
       ansible.builtin.apt:
         state: present
         name:
-          # Pile audio (INSTALL.md §2)
+          # Pile audio (INSTALL_FR.md §4.1)
           - pipewire
           - pipewire-alsa
           - pipewire-pulse
@@ -235,8 +255,27 @@
             # install.sh détermine l'utilisateur du service via SUDO_USER.
             SUDO_USER: "{{ piondes_user }}"
 
-    - name: PiOndes — compilation sur le Pi (aucun binaire fourni)
-      when: piondes_binary | length == 0
+    - name: PiOndes — binaire de la release GitHub (pas de compilation locale)
+      when: piondes_binary | length == 0 and piondes_release | length > 0
+      block:
+        - name: PiOndes — télécharger le binaire de la release
+          ansible.builtin.get_url:
+            url: "{{ piondes_release_url }}"
+            dest: /tmp/piondes
+            mode: "0755"
+            checksum: >-
+              {{ ('sha256:' + piondes_release_sha256) if piondes_release_sha256 else omit }}
+
+        - name: PiOndes — install.sh avec le binaire téléchargé
+          ansible.builtin.command: bash install/install.sh --no-build --binary /tmp/piondes
+          args:
+            chdir: "{{ piondes_dest }}"
+          environment:
+            # install.sh détermine l'utilisateur du service via SUDO_USER.
+            SUDO_USER: "{{ piondes_user }}"
+
+    - name: PiOndes — compilation sur le Pi (aucun binaire ni release)
+      when: piondes_binary | length == 0 and piondes_release | length == 0
       block:
         # Node.js ne sert qu'à compiler le front sur le Pi ; avec un
         # binaire cross-compilé, le front est déjà embarqué (rust-embed).

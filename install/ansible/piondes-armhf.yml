@@ -3,19 +3,26 @@
 #
 # Identique au playbook 64 bits (piondes-aarch64.yml) : seules les variables
 # d'architecture changent — Snapcast en .deb armhf et Soloist en tarball
-# arm32 (cf. les commentaires « for 32bit » de INSTALL.md §2). Convient aux
+# arm32 (cf. les commentaires « for 32bit » de INSTALL_FR.md §4.1). Convient aux
 # Raspberry Pi 1 et 2 (armhf).
 #
 # Usage :
 #   ansible-playbook -i <ip-du-pi>, install/ansible/piondes-armhf.yml \
 #       -u <user-ssh> -K
 #
+# Pi neuf : accepter d'abord la clé d'hôte (ssh <user>@<ip> true), sinon
+# ANSIBLE_HOST_KEY_CHECKING=False devant la commande (LAN de confiance).
+#
 # Variables utiles (surcharge par -e) :
 #   piondes_user    utilisateur du service piondes (défaut : user SSH)
-#   piondes_binary  binaire serveur cross-compilé sur le PC (défaut : vide =
-#                   compilation sur le Pi, rustup + npm requis)
+#   piondes_binary  binaire serveur cross-compilé sur le PC — prioritaire
+#                   sur la release GitHub s'il est fourni
+#   piondes_release release GitHub à télécharger (défaut : v0.3.0 ; mettre à
+#                   jour à chaque release, ou vider pour compiler sur le Pi)
+#   piondes_release_sha256  somme de contrôle du binaire (SHA256SUMS de la
+#                   release) — optionnelle
 #
-# Cross-compilation depuis un PC x86_64 (optionnelle, cf. INSTALL.md §3.A) :
+# Cross-compilation depuis un PC x86_64 (optionnelle, cf. INSTALL_FR.md §4.4) :
 #   rustup target add armv7-unknown-linux-gnueabihf
 #   sudo apt install -y gcc-arm-linux-gnueabihf
 #   cd web && npm install && npm run build && cd ..
@@ -41,6 +48,19 @@
     # première tâche.
     piondes_user: "{{ ansible_user | default(ssh_login_user.stdout) }}"
 
+    # Release GitHub du serveur à télécharger (cf. page Releases du dépôt).
+    # Priorité : piondes_binary (fichier local) > piondes_release > compilation
+    # sur le Pi (piondes_release vide). Mettre à jour à chaque nouvelle
+    # release, ou surcharger par -e piondes_release=v0.4.0.
+    piondes_release: "v0.3.0"
+    # Somme de contrôle optionnelle (SHA256SUMS de la release) ; vide = pas
+    # de vérification.
+    piondes_release_sha256: ""
+    # URL de l'artefact pour cette architecture (armv7 : Pi 1/2).
+    piondes_release_url: >-
+      {{ "https://github.com/piondes/piondes-app/releases/download/" ~ piondes_release
+         ~ "/piondes-" ~ (piondes_release | regex_replace("^v", "")) ~ "-" ~ 'armv7' }}
+
     # Binaire serveur cross-compilé, présent sur la machine Ansible.
     # Absolu tel quel, sinon relatif à la racine du dépôt (résolu via
     # playbook_dir/../..). Vide : tout est compilé sur le Pi
@@ -57,7 +77,7 @@
     # Redémarrer le Pi à la fin (overlays DAC, mise à jour du noyau...).
     piondes_reboot: false
 
-    # --- Spécifique 32 bits (armhf) — cf. INSTALL.md §2 ----------------------
+    # --- Spécifique 32 bits (armhf) — cf. INSTALL_FR.md §4.1 ----------------------
     # Snapcast : paquets .deb armhf de la release GitHub (avec PipeWire).
     snapcast_base: https://github.com/snapcast/snapcast/releases/download/v0.35.0
     snapserver_deb: "{{ snapcast_base }}/snapserver_0.35.0-1_armhf_trixie_with-pipewire.deb"
@@ -91,7 +111,7 @@
       ansible.builtin.apt:
         state: present
         name:
-          # Pile audio (INSTALL.md §2)
+          # Pile audio (INSTALL_FR.md §4.1)
           - pipewire
           - pipewire-alsa
           - pipewire-pulse
@@ -187,8 +207,27 @@
         dest: "{{ welle_dir }}"
         version: "{{ welle_version }}"
 
+    - name: welle.io — retirer MPG123_NO_LARGENAME (armhf)
+      # Sur 32 bits, libmpg123 (Trixie) n'exporte plus les symboles à
+      # paramètre off_t en nom plein, seulement les variantes _64
+      # (mpg123_framebyframe_decode_64). welle.io force les noms pleins
+      # via MPG123_NO_LARGENAME : l'édition de liens de dab_decoder.cpp
+      # échoue. On retire la macro ; le renommage en _64 se fait alors
+      # par -D_FILE_OFFSET_BITS=64 (cf. tâche de configuration CMake).
+      ansible.builtin.replace:
+        path: "{{ welle_dir }}/src/backend/dab_decoder.h"
+        regexp: '^#define MPG123_NO_LARGENAME.*$'
+        replace: '// patch PiOndes : symboles _64 de libmpg123 sur armhf'
+
     - name: welle.io — configurer CMake (welle-cli uniquement)
-      ansible.builtin.command: cmake -B build -DBUILD_WELLE_IO=OFF
+      # _FILE_OFFSET_BITS=64 : sur armhf, libmpg123 n'exporte que les
+      # variantes _64 des fonctions à paramètre off_t (mpg123_framebyframe_decode
+      # → mpg123_framebyframe_decode_64) ; sans ce flag, l'édition de
+      # liens de dab_decoder.cpp échoue.
+      ansible.builtin.command: >-
+        cmake -B build -DBUILD_WELLE_IO=OFF
+        -DCMAKE_C_FLAGS="-D_FILE_OFFSET_BITS=64"
+        -DCMAKE_CXX_FLAGS="-D_FILE_OFFSET_BITS=64"
       args:
         chdir: "{{ welle_dir }}"
         creates: "{{ welle_dir }}/build/CMakeCache.txt"
@@ -238,8 +277,27 @@
             # install.sh détermine l'utilisateur du service via SUDO_USER.
             SUDO_USER: "{{ piondes_user }}"
 
-    - name: PiOndes — compilation sur le Pi (aucun binaire fourni)
-      when: piondes_binary | length == 0
+    - name: PiOndes — binaire de la release GitHub (pas de compilation locale)
+      when: piondes_binary | length == 0 and piondes_release | length > 0
+      block:
+        - name: PiOndes — télécharger le binaire de la release
+          ansible.builtin.get_url:
+            url: "{{ piondes_release_url }}"
+            dest: /tmp/piondes
+            mode: "0755"
+            checksum: >-
+              {{ ('sha256:' + piondes_release_sha256) if piondes_release_sha256 else omit }}
+
+        - name: PiOndes — install.sh avec le binaire téléchargé
+          ansible.builtin.command: bash install/install.sh --no-build --binary /tmp/piondes
+          args:
+            chdir: "{{ piondes_dest }}"
+          environment:
+            # install.sh détermine l'utilisateur du service via SUDO_USER.
+            SUDO_USER: "{{ piondes_user }}"
+
+    - name: PiOndes — compilation sur le Pi (aucun binaire ni release)
+      when: piondes_binary | length == 0 and piondes_release | length == 0
       block:
         # Node.js ne sert qu'à compiler le front sur le Pi ; avec un
         # binaire cross-compilé, le front est déjà embarqué (rust-embed).

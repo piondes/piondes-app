@@ -49,6 +49,14 @@ export default {
     volumeDown: 'Diminuer le volume',
     volumeUp: 'Augmenter le volume',
     language: 'Langue',
+    powerLabel: 'Éteindre le Pi proprement',
+    powerConfirmTitle: 'Éteindre le Pi ?',
+    powerConfirmText:
+      'Le serveur va s’arrêter proprement. Attendez que les voyants du Pi s’éteignent avant de couper l’alimentation. L’interface ne répondra plus.',
+    powerCancel: 'Annuler',
+    powerConfirm: 'Éteindre',
+    powerInProgress:
+      'Extinction en cours… coupez l’alimentation quand les voyants du Pi sont éteints.',
   },
   home: {
     sources: 'Sources audio',
@@ -84,6 +92,7 @@ export default {
     importButton: 'Importer',
     importFile: 'Importer depuis un fichier…',
     localPlaylistHint: 'Playlist VLC (XSPF) ou M3U locale',
+    catalogHint: 'Des playlists de radios par pays à importer :',
     stations: 'Stations ({count})',
     noStationsTitle: 'Aucune station importée pour l’instant.',
     noStationsHint:
@@ -225,9 +234,33 @@ export default {
     mcpHint:
       'Permet à un assistant IA (Claude, etc.) de piloter piondes : morceau en cours, volume, source active, radios, Snapcast. Le point d’accès MCP est activé par cette option et conservé entre deux redémarrages.',
     mcpLabel: 'Activer le serveur MCP',
+    updateTitle: 'Mise à jour',
+    updateHint:
+      'Vérifie les releases GitHub de piondes. La mise à jour télécharge le binaire de la release, l’installe via le helper piondes-update (entrée sudoers dédiée, sans mot de passe) puis redémarre le serveur.',
+    updateCurrent: 'Version installée :',
+    updateLatest: 'Dernière release :',
+    updateAvailable: 'Nouvelle version disponible',
+    updateUpToDate: 'À jour',
+    updateCheckFailed: 'Vérification impossible',
+    updateRefresh: 'Revérifier',
+    updateButton: 'Mettre à jour',
+    updateNoAsset: 'Aucun binaire publié pour cette architecture — mettez à jour manuellement.',
+    updateUnavailable:
+      'Installation impossible depuis l’interface : le helper sudo piondes-update n’est pas installé — relancez install/install.sh.',
+    updateConfirmTitle: 'Mettre à jour piondes',
+    updateConfirmText:
+      'La version {version} sera téléchargée et installée, puis le serveur redémarrera.',
+    updateCancel: 'Annuler',
+    updateConfirm: 'Installer et redémarrer',
+    updateDownloading: 'Téléchargement de la mise à jour…',
+    updateApplying: 'Installation, le serveur va redémarrer…',
+    updateWaiting: 'Attente du retour du serveur…',
+    updateReloadNote: 'Cette page se rechargera automatiquement.',
+    updateTimeout: 'Le serveur n’est pas revenu après le redémarrage — rechargez la page.',
     otherNote:
       'La disponibilité est vérifiée par le serveur avec les chemins sauvegardés : elle se met à jour après « Enregistrer ». Les autres réglages (Soloist, Bluetooth, multiroom) restent dans leurs pages dédiées.',
     bootTitle: 'DAC, carte et audio du Pi (config.txt)',
+    hostModel: 'Hôte :',
     bootHint:
       'Règle l’overlay du DAC I2S, l’audio intégré et les composants de la carte dans {file}. Les clés déjà présentes sont modifiées en place (votre organisation du fichier est respectée) ; seules les clés absentes sont ajoutées dans un bloc PiOndes en fin de fichier (sauvegarde {backup} créée). Les changements s’appliquent après un redémarrage du Pi.',
     writeImpossible: 'Écriture impossible ({detail}).',

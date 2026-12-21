@@ -99,6 +99,18 @@ fn active_dtparam(line: &str) -> Option<(&str, &str)> {
         .map(|(key, value)| (key.trim(), value.trim()))
 }
 
+/// Valeur d'un réglage firmware direct `clé=valeur` actif (hors
+/// `dtparam`/`dtoverlay`, ex. `force_eeprom_read=0`).
+fn active_setting<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    if !is_active(line) {
+        return None;
+    }
+    line.trim()
+        .split_once('=')
+        .filter(|(k, _)| k.trim() == key)
+        .map(|(_, value)| value.trim())
+}
+
 /// Extrait la valeur d'une ligne `dtparam=clé=valeur`.
 fn dtparam_of_line<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     line.trim()
@@ -265,7 +277,7 @@ fn effective_values<'a>(lines: impl IntoIterator<Item = (&'a str, bool)>) -> Blo
 }
 
 /// État du boot, exposé par l'API.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct BootConfigStatus {
     /// config.txt existe et est lisible.
     pub readable: bool,
@@ -371,7 +383,7 @@ fn default_true() -> bool {
 }
 
 /// Nouvelle configuration à appliquer.
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize, utoipa::ToSchema)]
 pub struct BootConfigPatch {
     /// Audio intégré du Pi (dtparam=audio=on/off).
     pub audio: bool,
@@ -521,6 +533,21 @@ fn apply_to_content(original: &str, patch: &BootConfigPatch) -> Result<String, B
                 // Aucun point d'ancrage dans le corps : devant le bloc.
                 None => block_prefix.push(line),
             }
+        }
+
+        // --- EEPROM du HAT : pas de lecture au boot (force_eeprom_read=0).
+        // Certaines cartes DAC ont une EEPROM vide ou défectueuse qui tient
+        // l'I2C au boot — précisément le bus du DAC — et empêche la carte
+        // de se configurer. Ligne existante éditée en place, sinon le
+        // réglage part en fin de fichier (bloc PiOndes) : la dernière
+        // valeur gagne.
+        if let Some(index) = body
+            .iter()
+            .position(|line| active_setting(line, "force_eeprom_read").is_some())
+        {
+            body[index] = String::from("force_eeprom_read=0");
+        } else {
+            block_prefix.push(String::from("force_eeprom_read=0"));
         }
     }
 
@@ -867,6 +894,33 @@ mod tests {
         .expect("application valide");
         assert_eq!(again.matches("i2c_arm").count(), 1);
         assert!(again.contains("dtparam=i2s=on"));
+    }
+
+    #[test]
+    fn dac_selection_forces_eeprom_read_off() {
+        // Absente : force_eeprom_read=0 part dans le bloc, en fin de
+        // fichier (la dernière valeur gagne).
+        let original = "dtparam=audio=on\n";
+        let merged = apply_to_content(
+            original,
+            &patch(true, &["hifiberry-dacplus"], true, true, true, true),
+        )
+        .expect("application valide");
+        let begin = merged.find(BLOCK_BEGIN).expect("bloc présent");
+        assert!(merged[begin..].contains("force_eeprom_read=0"));
+        // Présente avec une autre valeur : éditée en place.
+        let present = "force_eeprom_read=1\ndtparam=audio=on\n";
+        let edited = apply_to_content(
+            present,
+            &patch(true, &["hifiberry-dacplus"], true, true, true, true),
+        )
+        .expect("application valide");
+        assert!(edited.contains("force_eeprom_read=0"));
+        assert!(!edited.contains("force_eeprom_read=1"));
+        // Sans DAC : le réglage ajouté par PiOndes disparaît.
+        let back = apply_to_content(&merged, &patch(true, &[], true, true, true, true))
+            .expect("application valide");
+        assert!(!back.contains("force_eeprom_read"));
     }
 
     #[test]

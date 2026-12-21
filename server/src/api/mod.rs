@@ -1,10 +1,13 @@
 pub mod bluetooth;
 pub mod boot;
 pub mod dab;
+pub mod docs;
 pub mod mcp;
 pub mod multiroom;
 pub mod radio;
 pub mod spotify;
+pub mod system;
+pub mod update;
 pub mod ws;
 
 use std::{path::PathBuf, sync::Arc};
@@ -18,6 +21,7 @@ use axum::{
 };
 use serde_json::json;
 use tokio::sync::{broadcast, RwLock};
+use utoipa::OpenApi as _;
 
 use crate::{
     config::Config,
@@ -48,21 +52,33 @@ pub fn router(state: AppState) -> Router {
         .route("/api/ws", get(ws::handler))
         .merge(bluetooth::routes())
         .merge(boot::routes())
+        .merge(system::routes())
+        .merge(update::routes())
         .merge(dab::routes())
         .merge(mcp::routes())
         .merge(multiroom::routes())
         .merge(spotify::routes())
         .merge(radio::routes())
+        .merge(
+            utoipa_swagger_ui::SwaggerUi::new("/swagger-ui")
+                .url("/api-docs/openapi.json", docs::ApiDoc::openapi()),
+        )
         .fallback(static_handler)
         .with_state(state)
 }
 
-async fn health() -> Json<serde_json::Value> {
+#[utoipa::path(
+    get,
+    path = "/api/health",
+    tag = "système",
+    responses((status = 200, description = "Serveur en vie", body = Object))
+)]
+pub(crate) async fn health() -> Json<serde_json::Value> {
     Json(json!({ "status": "ok" }))
 }
 
 /// Outil externe piloté par piondes, tel qu'affiché par les réglages.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct ToolStatus {
     /// Identifiant stable (clé de configuration associée).
     pub id: &'static str,
@@ -76,7 +92,13 @@ pub struct ToolStatus {
 
 /// Disponibilité des outils externes : guide le réglage des chemins et
 /// l'installation (un outil introuvable grise sa source dans l'UI).
-async fn get_tools(State(state): State<AppState>) -> Json<Vec<ToolStatus>> {
+#[utoipa::path(
+    get,
+    path = "/api/tools",
+    tag = "système",
+    responses((status = 200, description = "Un ToolStatus par outil externe", body = [ToolStatus]))
+)]
+pub(crate) async fn get_tools(State(state): State<AppState>) -> Json<Vec<ToolStatus>> {
     let config = state.config.read().await;
     let tools = [
         (
@@ -121,7 +143,13 @@ async fn get_tools(State(state): State<AppState>) -> Json<Vec<ToolStatus>> {
 pub const SOLOIST_API_KEY_MASK: &str = "***masqué***";
 pub const FSAPI_PIN_MASK: &str = "***masqué***";
 
-async fn get_config(State(state): State<AppState>) -> Json<Config> {
+#[utoipa::path(
+    get,
+    path = "/api/config",
+    tag = "configuration",
+    responses((status = 200, description = "Configuration persistée (secrets masqués)", body = Object))
+)]
+pub(crate) async fn get_config(State(state): State<AppState>) -> Json<Config> {
     Json(masked_config(state.config.read().await.clone()))
 }
 
@@ -145,7 +173,20 @@ fn masked_config(mut config: Config) -> Config {
 /// objet JSON dont seuls les champs à changer sont présents. Le serveur
 /// fusionne avec l'état courant — le front n'envoie jamais une copie
 /// complète qui risquerait d'écraser des valeurs modifiées entre-temps.
-async fn put_config(
+#[utoipa::path(
+    put,
+    path = "/api/config",
+    tag = "configuration",
+    request_body = Object,
+    description = "Objet JSON ne contenant que les champs à changer (fusion avec l'état courant). \
+        Les champs `soloist_api_key`/`fsapi_pin` valant `***masqué***` sont ignorés (secret inchangé) ; \
+        `dab_favorites`, `dab_last_scan` et `dab_channel` se règlent par les routes DAB+.",
+    responses(
+        (status = 200, description = "Configuration appliquée et persistée", body = Object),
+        (status = 400, description = "Champs invalides")
+    )
+)]
+pub(crate) async fn put_config(
     State(state): State<AppState>,
     Json(patch): Json<serde_json::Value>,
 ) -> Result<Json<Config>, ApiError> {
@@ -208,7 +249,15 @@ async fn put_config(
     Ok(Json(masked_config(applied)))
 }
 
-async fn list_sources(State(state): State<AppState>) -> Json<Vec<sources::SourceStatus>> {
+#[utoipa::path(
+    get,
+    path = "/api/sources",
+    tag = "sources",
+    responses((status = 200, description = "Un SourceStatus par source (dab, spotify, radio, bluetooth, multiroom)", body = [Object]))
+)]
+pub(crate) async fn list_sources(
+    State(state): State<AppState>,
+) -> Json<Vec<sources::SourceStatus>> {
     Json(
         sources::all_statuses(
             &state.dab,
@@ -366,9 +415,46 @@ pub mod tests {
 
     #[tokio::test]
     async fn health_returns_ok() {
-        let app = router(test_state());
-        let response = app.oneshot_get("/api/health").await;
+        let state = crate::api::tests::test_state();
+        let app = crate::api::router(state).oneshot_get("/api/health").await;
+        assert_eq!(app.status(), axum::http::StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn swagger_ui_serves_spec() {
+        // Spec OpenAPI : tous les chemins documentés sont présents.
+        let state = crate::api::tests::test_state();
+        let app = crate::api::router(state);
+        let response = app.clone().oneshot_get("/api-docs/openapi.json").await;
         assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("corps de réponse");
+        let spec: serde_json::Value = serde_json::from_slice(&body).expect("JSON valide");
+        assert_eq!(spec["openapi"], "3.1.0");
+        let paths = spec["paths"].as_object().expect("chemins");
+        for expected in [
+            "/api/health",
+            "/api/sources",
+            "/api/dab",
+            "/api/dab/play",
+            "/api/radio/stations",
+            "/api/spotify",
+            "/api/bluetooth",
+            "/api/multiroom",
+            "/api/multiroom/sharing",
+            "/api/boot-config",
+            "/api/system/poweroff",
+        ] {
+            assert!(paths.contains_key(expected), "chemin manquant : {expected}");
+        }
+        // Swagger UI : la page (ou sa redirection) est servie.
+        let response = app.oneshot_get("/swagger-ui").await;
+        let swagger_status = response.status().as_u16();
+        assert!(
+            swagger_status == 200 || [301, 302, 303, 307, 308].contains(&swagger_status),
+            "statut inattendu : {swagger_status}"
+        );
     }
 
     #[tokio::test]

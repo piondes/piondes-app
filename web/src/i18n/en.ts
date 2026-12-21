@@ -51,6 +51,13 @@ export default {
     volumeDown: 'Volume down',
     volumeUp: 'Volume up',
     language: 'Language',
+    powerLabel: 'Shut the Pi down cleanly',
+    powerConfirmTitle: 'Shut down the Pi?',
+    powerConfirmText:
+      'The server will stop cleanly. Wait for the Pi LEDs to go off before cutting the power. The interface will stop responding.',
+    powerCancel: 'Cancel',
+    powerConfirm: 'Shut down',
+    powerInProgress: 'Shutting down… cut the power once the Pi LEDs are off.',
   },
   home: {
     sources: 'Audio sources',
@@ -86,6 +93,7 @@ export default {
     importButton: 'Import',
     importFile: 'Import from a file…',
     localPlaylistHint: 'Local VLC playlist (XSPF) or M3U',
+    catalogHint: 'Radio playlists by country to import:',
     stations: 'Stations ({count})',
     noStationsTitle: 'No station imported yet.',
     noStationsHint:
@@ -224,9 +232,33 @@ export default {
     mcpHint:
       'Lets an AI assistant (Claude, etc.) drive piondes: now playing, volume, active source, radios, Snapcast. The MCP endpoint is enabled by this option and persists across reboots.',
     mcpLabel: 'Enable the MCP server',
+    updateTitle: 'Update',
+    updateHint:
+      'Checks piondes GitHub releases. The update downloads the release binary, installs it through the piondes-update helper (dedicated sudoers entry, no password), then restarts the server.',
+    updateCurrent: 'Installed version:',
+    updateLatest: 'Latest release:',
+    updateAvailable: 'New version available',
+    updateUpToDate: 'Up to date',
+    updateCheckFailed: 'Check failed',
+    updateRefresh: 'Check again',
+    updateButton: 'Update',
+    updateNoAsset: 'No binary published for this architecture — update manually.',
+    updateUnavailable:
+      'Self-update unavailable: the piondes-update sudo helper is not installed — run install/install.sh again.',
+    updateConfirmTitle: 'Update piondes',
+    updateConfirmText:
+      'Version {version} will be downloaded and installed, then the server will restart.',
+    updateCancel: 'Cancel',
+    updateConfirm: 'Install and restart',
+    updateDownloading: 'Downloading the update…',
+    updateApplying: 'Installing, the server is about to restart…',
+    updateWaiting: 'Waiting for the server to come back…',
+    updateReloadNote: 'This page will reload automatically.',
+    updateTimeout: 'The server did not come back after the restart — reload the page.',
     otherNote:
       'Availability is checked by the server against the saved paths: it updates after “Save”. Other settings (Soloist, Bluetooth, multiroom) stay on their dedicated pages.',
     bootTitle: 'Pi DAC, board and audio (config.txt)',
+    hostModel: 'Host:',
     bootHint:
       'Sets the I2S DAC overlay, the onboard audio and the board components in {file}. Keys already present are edited in place (your file layout is respected); only missing keys are appended in a piondes block at the end of the file (a {backup} backup is created). Changes apply after a Pi reboot.',
     writeImpossible: 'Write not possible ({detail}).',
