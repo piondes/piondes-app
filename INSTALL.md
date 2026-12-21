@@ -177,8 +177,12 @@ cross-compilation ne demande que le linker.
 Sur le PC (une seule fois) :
 
 ```sh
+# 64 bits (Pi 3/4/5) :
 rustup target add aarch64-unknown-linux-gnu
 sudo apt install -y gcc-aarch64-linux-gnu
+# 32 bits (Pi 2, cf. playbook piondes-armhf.yml) :
+rustup target add armv7-unknown-linux-gnueabihf
+sudo apt install -y gcc-arm-linux-gnueabihf
 ```
 
 Le dépôt fournit `server/.cargo/config.toml` qui câble le bon
@@ -188,16 +192,30 @@ rust-embed), puis backend :
 ```sh
 cd web && npm install && npm run build && cd ..
 cd server && cargo build --release --target aarch64-unknown-linux-gnu
+# ou, pour le 32 bits :
+cargo build --release --target armv7-unknown-linux-gnueabihf
 ```
 
-Le binaire est dans
-`server/target/aarch64-unknown-linux-gnu/release/piondes`. Déploiement
+Les binaires sont dans
+`server/target/<cible>/release/piondes`. Déploiement
 sur le Pi — le plus simple est de déposer le binaire dans l'arbre du
 dépôt, le script d'installation le trouve automatiquement :
 
 ```sh
 scp server/target/aarch64-unknown-linux-gnu/release/piondes pi@<ip>:/tmp
 ```
+
+#### CI GitHub Actions
+
+Un push sur la branche `release` déclenche
+`.github/workflows/release.yml` : le front est construit puis le
+serveur cross-compilé pour aarch64 et armv7 ; les binaires (avec
+sommes de contrôle) sont publiés en artefacts sur la page **Actions**
+du dépôt — téléchargez `piondes-aarch64-unknown-linux-gnu` ou
+`piondes-armv7-unknown-linux-gnueabihf`, puis déposez le binaire sur
+le Pi comme ci-dessus (option `--binary` d'`install.sh` ou variable
+`piondes_binary` du playbook Ansible).
+
 
 ### B. Si Mise à jour seule du binaire (le reste est déjà installé) :
 
