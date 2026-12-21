@@ -155,6 +155,8 @@ export interface DspPreset {
   name: string
   preamp: number
   bands: DspBand[]
+  /** Preset intégré (livré par le serveur, non supprimable). */
+  builtin?: boolean
 }
 
 export interface DspIrStatus {

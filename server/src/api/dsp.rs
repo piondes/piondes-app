@@ -157,7 +157,8 @@ pub struct DspPresetSaveRequest {
     path = "/api/dsp/presets",
     tag = "dsp",
     request_body = DspPresetSaveRequest,
-    description = "Sauvegarde la configuration DSP courante (préampli + bandes) sous un nom. Aucun restart.",
+    description = "Sauvegarde la configuration DSP courante (préampli + bandes) sous un nom. Aucun restart. \
+        Le nom d'un preset intégré est réservé.",
     responses(
         (status = 200, description = "Preset enregistré", body = [DspPreset]),
         (status = 400, description = "Nom vide"),
@@ -211,8 +212,9 @@ pub struct DspPresetApplyRequest {
     path = "/api/dsp/presets/apply",
     tag = "dsp",
     request_body = DspPresetApplyRequest,
-    description = "Applique un preset : préampli et bandes deviennent la configuration courante. \
-        Redémarre PipeWire (tâche de fond) si le DSP est actif.",
+    description = "Applique un preset (utilisateur ou intégré) : préampli et bandes deviennent la \
+        configuration courante. Redémarre PipeWire (tâche de fond) si le DSP est actif ; un preset \
+        sans traitement (ex. Neutre) coupe le DSP.",
     responses(
         (status = 200, description = "Preset appliqué", body = DspStatus),
         (status = 404, description = "Preset introuvable"),
@@ -236,7 +238,8 @@ pub(crate) async fn dsp_preset_apply(
     path = "/api/dsp/presets/{name}",
     tag = "dsp",
     params(("name" = String, Path, description = "Nom du preset")),
-    description = "Supprime un preset (la configuration courante ne bouge pas).",
+    description = "Supprime un preset utilisateur (la configuration courante ne bouge pas). \
+        Les presets intégrés ne sont pas supprimables.",
     responses(
         (status = 200, description = "Preset supprimé", body = [DspPreset]),
         (status = 404, description = "Preset introuvable"),

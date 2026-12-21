@@ -266,6 +266,7 @@ export default {
     dspPresetDelete: 'Supprimer',
     dspPresetSave: 'Sauvegarder l’état actuel',
     dspPresetNamePlaceholder: 'Nom du preset',
+    dspPresetBuiltin: '[intégré]',
     dspApoTitle: 'Import AutoEQ / Equalizer APO',
     dspApoHint:
       'Collez le contenu d’un fichier AutoEQ (ParametricEQ.txt) ou d’une configuration APO : l’analyse extrait préampli et bandes, rien n’est appliqué sans confirmation.',

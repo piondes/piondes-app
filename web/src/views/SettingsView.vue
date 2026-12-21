@@ -80,6 +80,9 @@ const dspPresets = ref<DspPreset[]>([])
 const dspPresetName = ref('')
 const dspPresetSelected = ref('')
 const dspPresetSaved = ref(false)
+const dspPresetSelectedIsBuiltin = computed(
+  () => dspPresets.value.find((preset) => preset.name === dspPresetSelected.value)?.builtin ?? false,
+)
 
 /** Import APO/AutoEQ : texte collé, résultat de l'analyse en attente. */
 const dspApoText = ref('')
@@ -1134,7 +1137,7 @@ async function save() {
         >
           <option value="" disabled>{{ t('settings.dspPresetSelect') }}</option>
           <option v-for="preset in dspPresets" :key="preset.name" :value="preset.name">
-            {{ preset.name }} ({{ preset.bands.length }})
+            {{ preset.name }} ({{ preset.bands.length }}){{ preset.builtin ? ` ${t('settings.dspPresetBuiltin')}` : '' }}
           </option>
         </select>
         <button
@@ -1148,7 +1151,7 @@ async function save() {
         <button
           type="button"
           class="rounded border border-slate-700 px-2 py-1 text-xs text-slate-400 hover:border-red-500 hover:text-red-400 disabled:opacity-50"
-          :disabled="dspBusy || !dspPresetSelected"
+          :disabled="dspBusy || !dspPresetSelected || dspPresetSelectedIsBuiltin"
           @click="deleteSelectedPreset"
         >
           {{ t('settings.dspPresetDelete') }}

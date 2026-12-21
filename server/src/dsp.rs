@@ -97,6 +97,10 @@ pub struct DspPreset {
     pub preamp: f32,
     /// Bandes du preset.
     pub bands: Vec<DspBand>,
+    /// Preset intégré (livré par le serveur, non supprimable, non
+    /// remplaçable par une sauvegarde utilisateur homonyme).
+    #[serde(default)]
+    pub builtin: bool,
 }
 
 impl Default for DspPreset {
@@ -105,8 +109,94 @@ impl Default for DspPreset {
             name: String::new(),
             preamp: 0.0,
             bands: Vec::new(),
+            builtin: false,
         }
     }
+}
+
+fn band(kind: DspBandKind, frequency: f32, gain: f32, q: f32) -> DspBand {
+    DspBand {
+        kind,
+        frequency,
+        gain,
+        q,
+        enabled: true,
+    }
+}
+
+fn preset(name: &str, preamp: f32, bands: Vec<DspBand>) -> DspPreset {
+    DspPreset {
+        name: name.to_string(),
+        preamp,
+        bands,
+        builtin: true,
+    }
+}
+
+/// Presets intégrés : points de départ par type d'écoute, ajustables
+/// après application (l'application copie préampli + bandes dans la
+/// configuration courante). La courbe dépend de l'enceinte et de la
+/// pièce — ces presets sont des départs raisonnables, pas des vérités.
+pub fn builtin_presets() -> &'static [DspPreset] {
+    static BUILTIN: std::sync::LazyLock<Vec<DspPreset>> = std::sync::LazyLock::new(|| {
+        vec![
+            // Référence : aucun traitement, le DSP se coupe à l'application.
+            preset("Neutre", 0.0, Vec::new()),
+            // Intelligibilité de la parole : coupure de la rumeur, moins
+            // de boueux, plus de présence.
+            preset(
+                "Parole & débats",
+                -1.0,
+                vec![
+                    band(DspBandKind::HighPass, 100.0, 0.0, 0.7),
+                    band(DspBandKind::Peaking, 300.0, -2.0, 1.0),
+                    band(DspBandKind::Peaking, 2500.0, 2.5, 0.8),
+                ],
+            ),
+            // Fidélité d'abord : quasi neutre, un soupçon d'assise grave
+            // et moins de dureté dans les aigus de diffusion.
+            preset(
+                "Musique classique",
+                0.0,
+                vec![
+                    band(DspBandKind::Peaking, 60.0, 1.5, 0.8),
+                    band(DspBandKind::Peaking, 3000.0, -1.0, 1.0),
+                ],
+            ),
+            // Petite courbe « smiley » pour petites enceintes.
+            preset(
+                "Variété & pop",
+                0.0,
+                vec![
+                    band(DspBandKind::LowShelf, 80.0, 3.0, 1.0),
+                    band(DspBandKind::Peaking, 400.0, -1.5, 1.0),
+                    band(DspBandKind::HighShelf, 10000.0, 2.0, 1.0),
+                ],
+            ),
+            // Écoute nocturne : aigus en retrait, un peu de corps.
+            preset(
+                "Nuit",
+                0.0,
+                vec![
+                    band(DspBandKind::LowShelf, 120.0, 2.0, 1.0),
+                    band(DspBandKind::HighShelf, 6000.0, -4.0, 1.0),
+                ],
+            ),
+        ]
+    });
+    &BUILTIN
+}
+
+/// La chaîne résultante ne traite rien (aucune bande active, préampli
+/// nul, pas d'impulse) : garder le DSP actif ne servirait qu'à couper
+/// le son à chaque restart.
+pub fn chain_is_noop(
+    bands: &[DspBand],
+    preamp: f32,
+    ir_enabled: bool,
+    ir_path: Option<&str>,
+) -> bool {
+    preamp == 0.0 && !bands.iter().any(|b| b.enabled) && !(ir_enabled && ir_path.is_some())
 }
 
 /// Chemin du fragment : `~/.config/pipewire/pipewire.conf.d`.
@@ -607,18 +697,27 @@ impl DspManager {
 
     // --- Presets : sauvegarde, application, suppression ---
 
-    /// Liste des presets persistés (préampli + bandes complets).
+    /// Liste des presets disponibles : presets utilisateur persistés,
+    /// puis presets intégrés (marqués `builtin`).
     pub async fn presets(&self) -> Vec<DspPreset> {
-        self.config.read().await.dsp_presets.clone()
+        let mut presets = self.config.read().await.dsp_presets.clone();
+        presets.extend(builtin_presets().iter().cloned());
+        presets
     }
 
     /// Sauvegarde l'état courant (préampli + bandes) sous un nom ;
-    /// un preset homonyme est remplacé.
+    /// un preset homonyme est remplacé — sauf un preset intégré,
+    /// dont le nom est réservé.
     pub async fn save_preset(&self, name: &str, config_path: &Path) -> Result<(), DspError> {
         let name = name.trim();
         if name.is_empty() {
             return Err(DspError::Io(String::from(
                 "le nom du preset ne peut pas être vide",
+            )));
+        }
+        if builtin_presets().iter().any(|preset| preset.name == name) {
+            return Err(DspError::Io(format!(
+                "« {name} » est un preset intégré : choisissez un autre nom"
             )));
         }
         let preset = {
@@ -627,6 +726,7 @@ impl DspManager {
                 name: name.to_string(),
                 preamp: config.dsp_preamp,
                 bands: config.dsp_bands.clone(),
+                builtin: false,
             };
             config
                 .dsp_presets
@@ -642,8 +742,11 @@ impl DspManager {
         Ok(())
     }
 
-    /// Applique un preset : préampli et bandes deviennent la
-    /// configuration courante (le DSP est ré-appliqué s'il est actif).
+    /// Applique un preset (utilisateur ou intégré) : préampli et bandes
+    /// deviennent la configuration courante. Le DSP est ré-appliqué
+    /// s'il est actif — et se coupe si le preset ne traite rien
+    /// (ex. « Neutre ») : garder le sink n'apporterait que la coupure
+    /// de chaque restart.
     pub async fn apply_preset(
         self: &Arc<Self>,
         name: &str,
@@ -656,11 +759,29 @@ impl DspManager {
                 .iter()
                 .find(|preset| preset.name == name)
                 .cloned()
+                .or_else(|| {
+                    builtin_presets()
+                        .iter()
+                        .find(|preset| preset.name == name)
+                        .cloned()
+                })
                 .ok_or_else(|| DspError::UnknownPreset(name.to_string()))?;
             config.dsp_preamp = preset.preamp;
             config.dsp_bands = preset.bands.clone();
+            let was_enabled = config.dsp_enabled;
+            if was_enabled
+                && chain_is_noop(
+                    &config.dsp_bands,
+                    config.dsp_preamp,
+                    config.dsp_ir_enabled,
+                    config.dsp_ir_path.as_deref(),
+                )
+            {
+                tracing::info!(preset = %preset.name, "preset sans traitement : DSP coupé");
+                config.dsp_enabled = false;
+            }
             config.validate().map_err(DspError::Io)?;
-            let needs_apply = config.dsp_enabled;
+            let needs_apply = config.dsp_enabled || was_enabled;
             config
                 .save(config_path)
                 .map_err(|err| DspError::Io(err.to_string()))?;
@@ -674,8 +795,14 @@ impl DspManager {
         Ok(self.status().await)
     }
 
-    /// Supprime un preset (la configuration courante ne bouge pas).
+    /// Supprime un preset utilisateur (la configuration courante ne
+    /// bouge pas). Les presets intégrés ne sont pas supprimables.
     pub async fn delete_preset(&self, name: &str, config_path: &Path) -> Result<(), DspError> {
+        if builtin_presets().iter().any(|preset| preset.name == name) {
+            return Err(DspError::Io(format!(
+                "« {name} » est un preset intégré : il ne peut pas être supprimé"
+            )));
+        }
         let removed = {
             let mut config = self.config.write().await;
             let before = config.dsp_presets.len();
@@ -1107,6 +1234,99 @@ mod tests {
     fn apo_rejects_unrecognized_text() {
         assert!(parse_apo("bonjour tout le monde").is_err());
         assert!(parse_apo("Filter 1: ON ZZ Fc 100 Hz").is_err());
+    }
+
+    #[test]
+    fn builtin_presets_cover_listening_contexts() {
+        let builtins = builtin_presets();
+        let names: Vec<&str> = builtins.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Neutre",
+                "Parole & débats",
+                "Musique classique",
+                "Variété & pop",
+                "Nuit"
+            ]
+        );
+        // Tous marqués intégrés, aucun persisté.
+        assert!(builtins.iter().all(|p| p.builtin));
+        // Neutre : référence sans traitement.
+        assert!(builtins[0].bands.is_empty());
+        assert_eq!(builtins[0].preamp, 0.0);
+        // Parole & débats : coupure de rumeur + présence.
+        let speech = &builtins[1];
+        assert_eq!(speech.bands.len(), 3);
+        assert_eq!(speech.bands[0].kind, DspBandKind::HighPass);
+        assert_eq!(speech.bands[0].frequency, 100.0);
+        assert_eq!(speech.bands[2].frequency, 2500.0);
+        assert_eq!(speech.bands[2].gain, 2.5);
+        // Toutes les bandes intégrées respectent les bornes de validation.
+        for preset in builtins {
+            for band in &preset.bands {
+                assert!(
+                    (10.0..=20_000.0).contains(&band.frequency),
+                    "{}",
+                    preset.name
+                );
+                assert!((-24.0..=24.0).contains(&band.gain), "{}", preset.name);
+                assert!((0.1..=20.0).contains(&band.q), "{}", preset.name);
+            }
+        }
+    }
+
+    #[test]
+    fn chain_noop_detects_empty_processing() {
+        let active = [band(DspBandKind::Peaking, 1000.0, 1.0, 1.0)];
+        let disabled = [DspBand {
+            enabled: false,
+            ..band(DspBandKind::Peaking, 1000.0, 1.0, 1.0)
+        }];
+        assert!(chain_is_noop(&[], 0.0, false, None));
+        assert!(chain_is_noop(&disabled, 0.0, true, None));
+        assert!(!chain_is_noop(&active, 0.0, false, None));
+        assert!(!chain_is_noop(&[], -3.0, false, None));
+        assert!(!chain_is_noop(&[], 0.0, true, Some("/ir.wav")));
+    }
+
+    #[tokio::test]
+    async fn builtin_preset_applies_without_touching_persistence() {
+        // DSP désactivé : l'application du preset ne doit déclencher
+        // aucun restart (pas de spawn côté système dans un test).
+        let (events, _rx) = tokio::sync::broadcast::channel(16);
+        let config = Arc::new(RwLock::new(crate::api::tests::test_config()));
+        let spotify = Arc::new(crate::sources::spotify::SpotifyManager::new(
+            config.clone(),
+            events.clone(),
+        ));
+        let multiroom = MultiroomManager::new(
+            config.clone(),
+            std::env::temp_dir().join("piondes-dsp-test.toml"),
+            events.clone(),
+        );
+        let manager = Arc::new(DspManager::new(config, events, spotify, multiroom));
+        let path =
+            std::env::temp_dir().join(format!("piondes-dsp-preset-{}.toml", std::process::id()));
+
+        let status = manager
+            .apply_preset("Parole & débats", &path)
+            .await
+            .expect("preset intégré applicable");
+        assert!(!status.enabled);
+        assert_eq!(status.bands.len(), 3);
+        assert_eq!(status.preamp, -1.0);
+
+        // Le preset intégré n'atterrit pas dans la liste persistée.
+        let user_only = manager.config.read().await.dsp_presets.clone();
+        assert!(user_only.is_empty());
+        assert_eq!(manager.presets().await.len(), builtin_presets().len());
+
+        // Suppression et homonymie refusées pour les intégrés.
+        assert!(manager.delete_preset("Nuit", &path).await.is_err());
+        assert!(manager.save_preset("Nuit", &path).await.is_err());
+
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
