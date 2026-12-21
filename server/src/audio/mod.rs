@@ -98,14 +98,20 @@ fn parse_sink_volume(text: &str) -> Option<u8> {
 /// pendant ~2 min et on réapplique la valeur **configurée** si le volume a
 /// dérivé. La valeur est relue à chaque tour : un volume changé par
 /// l'utilisateur dans l'intervalle n'est jamais écrasé.
+///
+/// Quand le DSP est actif, le volume vise le DAC cible mémorisé à
+/// l'activation (cf. `DspManager::volume_sink`) : le sink par défaut est
+/// alors le sink DSP, et le surveilleur ne doit pas s'acharner dessus.
 pub async fn apply_configured_volume_at_startup(
     config: std::sync::Arc<tokio::sync::RwLock<crate::config::Config>>,
+    dsp: std::sync::Arc<crate::dsp::DspManager>,
 ) {
     tokio::spawn(async move {
         let mut applied = false;
         for attempt in 1..=5 {
             let percent = config.read().await.volume;
-            match set_global_volume(percent, None).await {
+            let sink = dsp.volume_sink().await;
+            match set_global_volume(percent, sink.as_deref()).await {
                 Ok(()) => {
                     tracing::info!(percent, "volume global appliqué");
                     applied = true;
@@ -128,9 +134,10 @@ pub async fn apply_configured_volume_at_startup(
         for _ in 0..24 {
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             let percent = config.read().await.volume;
-            match sink_volume(None).await {
+            let sink = dsp.volume_sink().await;
+            match sink_volume(sink.as_deref()).await {
                 Ok(current) if current != percent => {
-                    match set_global_volume(percent, None).await {
+                    match set_global_volume(percent, sink.as_deref()).await {
                         Ok(()) => tracing::info!(
                             current,
                             percent,
