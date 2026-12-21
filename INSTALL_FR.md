@@ -84,7 +84,7 @@ la saisie, tout peut vivre dans un inventaire — voir
 Sans clé SSH, ajoutez `-k` (mot de passe SSH) ou `ansible_ssh_pass`.
 
 **Variables** : `piondes_release` (release GitHub du serveur, défaut
-`v0.3.1` — mettez-la à jour à chaque nouvelle release, ou
+`v0.3.2` — mettez-la à jour à chaque nouvelle release, ou
 `-e piondes_release=v0.4.0`), `piondes_binary` (binaire serveur déjà
 compilé sur la machine Ansible, prioritaire sur la release — utile
 pour tester un binaire cross-compilé), `piondes_user` (défaut :
