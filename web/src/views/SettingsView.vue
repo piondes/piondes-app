@@ -351,7 +351,7 @@ async function save() {
         >
           <option value="none">{{ t('settings.noDac') }}</option>
           <option v-for="overlay in DAC_OVERLAYS" :key="overlay.value" :value="overlay.value">
-            {{ overlay.label }}
+            {{ overlay.label }} ({{ overlay.value }})
           </option>
           <option value="custom">{{ t('settings.customOverlay') }}</option>
         </select>
