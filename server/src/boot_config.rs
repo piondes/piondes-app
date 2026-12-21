@@ -245,7 +245,7 @@ fn effective_values<'a>(lines: impl IntoIterator<Item = (&'a str, bool)>) -> Blo
             match key {
                 "act_led_trigger" if value == "none" => values.leds = Some(false),
                 "audio" | "act_led_activelow" | "pwr_led_trigger" | "pwr_led_activelow"
-                | "act_led_trigger" => {}
+                | "act_led_trigger" | "i2c_arm" | "i2s" => {}
                 _ => values.external_lines.push(line.trim().to_string()),
             }
         }
@@ -405,7 +405,9 @@ fn selected_overlays(patch: &BootConfigPatch) -> Result<Vec<String>, BootConfigE
 ///   conditionnelle) ;
 /// - un changement de DAC retire les lignes d'overlays du catalogue
 ///   devenues inutiles (deux overlays I2S sur le même bus cassent
-///   l'audio) ;
+///   l'audio) et ajoute les interfaces `dtparam=i2c_arm=on` et
+///   `dtparam=i2s=on` avant la ligne `dtparam=audio` si elles
+///   manquent ;
 /// - réactivé, un composant voit sa ligne de désactivation retirée
 ///   (notamment les lignes que PiOndes avait posées dans son bloc).
 fn apply_to_content(original: &str, patch: &BootConfigPatch) -> Result<String, BootConfigError> {
@@ -481,9 +483,39 @@ fn apply_to_content(original: &str, patch: &BootConfigPatch) -> Result<String, B
         }
     }
 
+    // --- Interfaces I2C/I2S : requises par un DAC I2S. ---
+    // Ajoutées (dans cet ordre) juste avant la ligne dtparam=audio ; si
+    // elle n'existe pas, avant la ligne vc4-kms-v3d, sinon dans le bloc.
+    // Jamais retirées : l'utilisateur peut avoir d'autres périphériques
+    // I2C, et i2s/i2c actifs sans DAC sont inoffensifs.
+    let mut block_prefix: Vec<String> = Vec::new();
+    if !selected.is_empty() {
+        for key in ["i2c_arm", "i2s"] {
+            let present = body
+                .iter()
+                .any(|line| matches!(active_dtparam(line), Some((k, "on")) if k == key));
+            if present {
+                continue;
+            }
+            let line = format!("dtparam={key}=on");
+            let insert_at = body
+                .iter()
+                .position(|line| matches!(active_dtparam(line), Some(("audio", _))))
+                .or_else(|| {
+                    body.iter()
+                        .position(|line| active_overlay_name(line) == Some("vc4-kms-v3d"))
+                });
+            match insert_at {
+                Some(index) => body.insert(index, line),
+                // Aucun point d'ancrage dans le corps : devant le bloc.
+                None => block_prefix.push(line),
+            }
+        }
+    }
+
     // --- Clés absentes : collectées pour le bloc de fin de fichier. ---
     let has_active = |predicate: &dyn Fn(&str) -> bool| body.iter().any(|line| predicate(line));
-    let mut block_lines: Vec<String> = Vec::new();
+    let mut block_lines: Vec<String> = block_prefix;
     // `on` est le défaut du firmware : une ligne audio n'est ajoutée au
     // bloc que pour couper l'audio intégré.
     if !audio_in_place && !patch.audio {
@@ -794,6 +826,55 @@ mod tests {
     }
 
     #[test]
+    fn dac_selection_adds_i2c_i2s_interfaces() {
+        // DAC sélectionné sur un fichier standard : les interfaces
+        // I2C/I2S sont ajoutées juste avant la ligne dtparam=audio.
+        let original = "# comment\ndtparam=audio=on\ndtoverlay=vc4-kms-v3d\n";
+        let merged = apply_to_content(
+            original,
+            &patch(true, &["hifiberry-dacplus"], true, true, true, true),
+        )
+        .expect("application valide");
+        let audio = merged.find("dtparam=audio=on").expect("ligne audio");
+        let i2c = merged.find("dtparam=i2c_arm=on").expect("i2c_arm");
+        let i2s = merged.find("dtparam=i2s=on").expect("i2s");
+        assert!(
+            i2c < i2s && i2s < audio,
+            "i2c_arm, i2s puis audio :\n{merged}"
+        );
+        // Sans DAC : pas d'ajout.
+        let no_dac = apply_to_content(original, &patch(true, &[], true, true, true, true))
+            .expect("application valide");
+        assert!(!no_dac.contains("i2s"));
+        assert!(!no_dac.contains("i2c_arm"));
+        // Déjà présentes : pas de doublon.
+        let present = "dtparam=i2c_arm=on\ndtparam=audio=on\n";
+        let again = apply_to_content(
+            present,
+            &patch(true, &["hifiberry-dacplus"], true, true, true, true),
+        )
+        .expect("application valide");
+        assert_eq!(again.matches("i2c_arm").count(), 1);
+        assert!(again.contains("dtparam=i2s=on"));
+    }
+
+    #[test]
+    fn dac_without_anchor_puts_interfaces_in_block() {
+        // Pas de ligne audio ni vc4-kms dans le corps : les interfaces
+        // vont en tête du bloc, avant le reste.
+        let original = "# comment\n";
+        let merged = apply_to_content(
+            original,
+            &patch(false, &["hifiberry-dacplus"], true, true, true, true),
+        )
+        .expect("application valide");
+        let begin = merged.find(BLOCK_BEGIN).expect("bloc présent");
+        let i2c = merged[begin..].find("dtparam=i2c_arm=on").expect("i2c");
+        let audio = merged[begin..].find("dtparam=audio=off").expect("audio");
+        assert!(i2c < audio);
+    }
+
+    #[test]
     fn effective_state_reads_whole_file() {
         // L'état exposé vient du fichier entier, lignes utilisateur
         // comprises — pas seulement du bloc PiOndes.
@@ -812,13 +893,15 @@ mod tests {
         assert_eq!(values.wifi, Some(false));
         assert_eq!(values.leds, Some(false));
         assert_eq!(values.overlays, vec!["hifiberry-dacplus".to_string()]);
-        // Lignes non gérées : informatives.
+        // Lignes non gérées : informatives. Les interfaces i2c/i2s
+        // (associées à un DAC) ne sont pas signalées.
         assert!(values
             .external_lines
             .contains(&"dtoverlay=i2c-rtc,ds1307".to_string()));
-        assert!(values
+        assert!(!values
             .external_lines
-            .contains(&"dtparam=i2c_arm=on".to_string()));
+            .iter()
+            .any(|line| line.contains("i2c_arm") || line.contains("i2s")));
     }
 
     #[tokio::test]

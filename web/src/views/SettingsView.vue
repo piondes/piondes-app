@@ -171,10 +171,15 @@ const dacOverlayValue = computed(() => {
   return [dacOverlay.value]
 })
 
-/** Aperçu des lignes que PiOndes écrira dans son bloc de config.txt. */
+/** Aperçu des lignes que PiOndes appliquera dans config.txt. */
 const blockPreview = computed(() => {
-  const lines: string[] = [`dtparam=audio=${bootAudio.value ? 'on' : 'off'}`]
-  for (const overlay of dacOverlayValue.value) {
+  const dac = dacOverlayValue.value
+  const lines: string[] = []
+  if (dac.length > 0) {
+    lines.push('dtparam=i2c_arm=on', 'dtparam=i2s=on')
+  }
+  lines.push(`dtparam=audio=${bootAudio.value ? 'on' : 'off'}`)
+  for (const overlay of dac) {
     lines.push(`dtoverlay=${overlay}`)
   }
   if (!bootHdmi.value) lines.push('dtoverlay=vc4-kms-v3d,nohdmi')
