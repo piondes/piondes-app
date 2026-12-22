@@ -30,6 +30,12 @@ const router = createRouter({
       component: () => import('../views/BluetoothView.vue'),
     },
     {
+      path: '/airplay',
+      name: 'airplay',
+      // chargé paresseux comme les autres vues sources
+      component: () => import('@/views/AirPlayView.vue'),
+    },
+    {
       path: '/multiroom',
       name: 'multiroom',
       component: () => import('../views/MultiroomView.vue'),

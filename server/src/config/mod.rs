@@ -99,6 +99,13 @@ pub struct Config {
     /// l'instance pour un assistant IA (« augmente le volume dans la
     /// cuisine »). Vide = non renseigné.
     pub device_location: String,
+    /// Source AirPlay (shairport-sync, backend PipeWire). Désactivée
+    /// par défaut, activée dans l'UI ; l'annonce mDNS passe par avahi.
+    pub airplay_enabled: bool,
+    /// Nom annoncé sur le réseau AirPlay (vide = hostname du Pi).
+    pub airplay_device_name: String,
+    /// Chemin du binaire shairport-sync (nu = cherché dans le PATH).
+    pub airplay_binary: String,
     /// Égaliseur DSP (module-filter-chain PipeWire, biquads natifs).
     /// Désactivé par défaut : l'activation redémarre la session PipeWire
     /// (~3 s de coupure audio) et route les sources par un sink virtuel.
@@ -160,6 +167,9 @@ impl Default for Config {
             fsapi_dmruuid: String::from(DEFAULT_DMR_UUID),
             mcp_enabled: false,
             device_location: String::new(),
+            airplay_enabled: false,
+            airplay_device_name: String::new(),
+            airplay_binary: String::from("shairport-sync"),
             dsp_enabled: false,
             dsp_preamp: 0.0,
             dsp_bands: Vec::new(),

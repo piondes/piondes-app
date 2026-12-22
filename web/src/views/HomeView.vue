@@ -37,6 +37,7 @@ function selectSource(kind: SourceKind) {
   if (kind === 'radio') void router.push('/radio')
   if (kind === 'bluetooth') void router.push('/bluetooth')
   if (kind === 'multiroom') void router.push('/multiroom')
+  if (kind === 'airplay') void router.push('/airplay')
 }
 </script>
 

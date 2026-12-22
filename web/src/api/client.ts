@@ -3,7 +3,7 @@
  * Les types reflètent la sérialisation serde du serveur (champs snake_case).
  */
 
-export type SourceKind = 'dab' | 'spotify' | 'radio' | 'bluetooth' | 'multiroom'
+export type SourceKind = 'dab' | 'spotify' | 'radio' | 'bluetooth' | 'multiroom' | 'airplay'
 
 export interface SourceStatus {
   kind: SourceKind
@@ -95,7 +95,7 @@ export function updateBootConfig(patch: {
   })
 }
 
-export const SOURCE_ORDER: SourceKind[] = ['dab', 'spotify', 'radio', 'bluetooth', 'multiroom']
+export const SOURCE_ORDER: SourceKind[] = ['dab', 'spotify', 'radio', 'bluetooth', 'multiroom', 'airplay']
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init)
@@ -120,6 +120,28 @@ export function fetchSources(): Promise<SourceStatus[]> {
 
 export function fetchConfig(): Promise<AppConfig> {
   return requestJson<AppConfig>('/api/config')
+}
+
+/** État de la source AirPlay (shairport-sync). */
+export interface AirplayStatus {
+  available: boolean
+  enabled: boolean
+  running: boolean
+  streaming: boolean
+  device_name: string
+  detail: string | null
+}
+
+export function fetchAirplay(): Promise<AirplayStatus> {
+  return requestJson<AirplayStatus>('/api/airplay')
+}
+
+export function updateAirplay(patch: { enabled?: boolean; device_name?: string }): Promise<AirplayStatus> {
+  return requestJson<AirplayStatus>('/api/airplay', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  })
 }
 
 /** Autre piondes découvert sur le réseau local (ce Pi exclu). */
