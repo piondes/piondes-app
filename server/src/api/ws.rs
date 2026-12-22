@@ -32,9 +32,8 @@ pub enum Event {
     PodcastQueueChanged,
     /// Podcasts : lecture en cours modifiée (épisode, pause, position).
     PodcastPlaybackChanged,
-    /// Podcasts : téléchargements (progression, fin, erreur) — émis à
-    /// partir du sprint téléchargements, sur cette même pile.
-    #[allow(dead_code)]
+    /// Podcasts : téléchargements (progression, fin, annulation,
+    /// erreur) — le front rafraîchit l'état des téléchargements.
     PodcastDownloadChanged,
 }
 

@@ -264,15 +264,19 @@ impl super::PodcastManager {
             }
             _ => None,
         };
-        let (mpv_path, speed) = {
+        let (mpv_path, speed, preference) = {
             let config = self.config.read().await;
             (
                 config.media_player_path.clone(),
                 config.podcast_speed as f64,
+                config.podcast_playback_mode,
             )
         };
+        // Fichier local téléchargé ou flux distant, selon la
+        // préférence (POD-05 : streaming / local).
+        let source = self.resolve_source(&view.episode, preference).await?;
         self.player
-            .play(&mpv_path, &view.episode.audio_url, resume_at, speed)
+            .play(&mpv_path, &source, resume_at, speed)
             .await
             .map_err(|err| super::PodcastError::Playback(err.to_string()))?;
         *self.current.lock().await = Some(episode_id.to_string());

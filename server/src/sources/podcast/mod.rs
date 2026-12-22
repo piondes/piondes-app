@@ -1,7 +1,8 @@
 //! Source podcasts : abonnements RSS/Atom, bibliothèque, actualisation
-//! (POD-01 à POD-03). La lecture, la file et les téléchargements vivent
-//! dans les modules `playback`/`queue`/`download` (sprints suivants).
+//! (POD-01 à POD-03). La lecture, la file et les téléchargements
+//! vivent dans `playback`/`queue`/`download`.
 
+pub mod download;
 pub mod feed;
 pub mod models;
 pub mod playback;
@@ -55,6 +56,9 @@ pub struct PodcastManager {
     /// Actualisation à la fois : jamais deux fetches du même flux ni
     /// deux réconciliations d'épisodes concurrentes.
     refresh_lock: Mutex<()>,
+    /// Téléchargements (POD-06) : transferts en cours, registre des
+    /// fichiers complets, persistance.
+    downloads: std::sync::Arc<download::DownloadState>,
 }
 
 impl PodcastManager {
@@ -88,11 +92,17 @@ impl PodcastManager {
                 queue::QueueBook::default()
             }
         };
+        let http = feed::http_client();
+        let downloads = std::sync::Arc::new(download::DownloadState::new(
+            files.clone(),
+            http.clone(),
+            events.clone(),
+        ));
         Self {
             config,
             config_path,
             files,
-            http: feed::http_client(),
+            http,
             events,
             library: RwLock::new(library),
             progress: RwLock::new(progress),
@@ -103,6 +113,7 @@ impl PodcastManager {
             speed: Mutex::new(1.0),
             last_known: Mutex::new((0.0, None)),
             refresh_lock: Mutex::new(()),
+            downloads,
         }
     }
 
@@ -170,6 +181,7 @@ impl PodcastManager {
             return None;
         }
         let progress = self.progress.read().await;
+        let downloaded = self.downloaded_ids().await;
         let mut episodes: Vec<Episode> = library
             .episodes
             .iter()
@@ -198,12 +210,25 @@ impl PodcastManager {
                         playback_state: state.state,
                         position: state.position,
                         duration: state.duration.or(episode.duration.map(|d| d as f64)),
-                        downloaded: false,
+                        downloaded: downloaded.contains(&episode.id),
                         episode,
                     }
                 })
                 .collect(),
         )
+    }
+
+    /// Identifiants des épisodes dont le fichier local existe (une
+    /// seule résolution du répertoire, pas une par épisode).
+    pub(crate) async fn downloaded_ids(&self) -> std::collections::HashSet<String> {
+        let dir = self.storage_dir().await;
+        let completed = self.downloads.completed.read().await;
+        completed
+            .downloads
+            .iter()
+            .filter(|(_, record)| dir.join(&record.filename).exists())
+            .map(|(episode_id, _)| episode_id.clone())
+            .collect()
     }
 
     /// Ajoute un abonnement (POD-01) : télécharge, analyse, importe
@@ -297,6 +322,9 @@ impl PodcastManager {
             }
         }
         self.queue_retain_podcast(id, &episode_ids).await;
+        // Les fichiers audio téléchargés de cet abonnement partent
+        // avec lui (action explicite de l'utilisateur).
+        self.delete_podcast_downloads(&episode_ids).await;
         if !episode_ids.is_empty() {
             let mut progress = self.progress.write().await;
             let before = progress.episodes.len();
@@ -467,6 +495,12 @@ impl PodcastManager {
             .find(|podcast| podcast.id == podcast_id)
             .map(|podcast| podcast.auto_queue)
             .unwrap_or(false);
+        let auto_download = library
+            .podcasts
+            .iter()
+            .find(|podcast| podcast.id == podcast_id)
+            .map(|podcast| podcast.auto_download)
+            .unwrap_or(false);
         storage::save_library(&self.files, &library)?;
         drop(library);
         // Mode automatique (POD-04) : les nouveaux épisodes d'un flux
@@ -481,6 +515,21 @@ impl PodcastManager {
                 let _ = storage::save_queue(&self.files, &queue);
                 drop(queue);
                 let _ = self.events.send(Event::PodcastQueueChanged);
+            }
+        }
+        // Téléchargement automatique (POD-06) : les nouveaux épisodes
+        // d'un flux « auto_download » sont récupérés en local. Le
+        // transfert lui-même vit dans sa tâche, l'actualisation
+        // continue.
+        if auto_download && !new_ids.is_empty() {
+            for episode_id in &new_ids {
+                match self.download_episode(episode_id).await {
+                    Ok(true) => tracing::info!(episode = %episode_id, "téléchargement automatique"),
+                    Ok(false) => {}
+                    Err(err) => {
+                        tracing::warn!(episode = %episode_id, error = %err, "téléchargement automatique impossible")
+                    }
+                }
             }
         }
         if new_count > 0 {
@@ -544,8 +593,7 @@ impl PodcastManager {
         )
     }
 
-    /// Progression d'un épisode (lecture, sprint suivant).
-    #[allow(dead_code)]
+    /// Progression d'un épisode (POD-07).
     pub async fn episode_progress(&self, episode_id: &str) -> EpisodeProgress {
         self.progress
             .read()
@@ -557,7 +605,6 @@ impl PodcastManager {
     }
 
     /// Épisode par identifiant, avec le titre de son podcast.
-    #[allow(dead_code)]
     pub async fn episode_view(&self, episode_id: &str) -> Option<EpisodeView> {
         let library = self.library.read().await;
         let episode = library
@@ -568,17 +615,17 @@ impl PodcastManager {
             .podcasts
             .iter()
             .find(|podcast| podcast.id == episode.podcast_id)?;
-        let view = EpisodeView {
+        let mut view = EpisodeView {
             podcast_title: podcast.display_title().to_string(),
             episode: episode.clone(),
             ..self.progress_view(episode).await
         };
         drop(library);
+        view.downloaded = self.local_file(episode_id).await.is_some();
         Some(view)
     }
 
     /// Champs de progression d'une vue épisode.
-    #[allow(dead_code)]
     async fn progress_view(&self, episode: &Episode) -> EpisodeView {
         let progress = self.progress.read().await;
         let state = progress
@@ -608,7 +655,6 @@ pub struct PodcastPatch {
 
 /// Répertoire de stockage des fichiers audio téléchargés (POD-06) :
 /// configuration utilisateur, sinon l'emplacement par défaut.
-#[allow(dead_code)]
 pub fn storage_dir(configured: Option<&str>) -> PathBuf {
     configured.map(PathBuf::from).unwrap_or_else(|| {
         let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());

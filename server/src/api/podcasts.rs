@@ -52,6 +52,16 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/api/podcasts/playback/skip-back", post(playback_skip_back))
         .route("/api/podcasts/episodes/{id}/mark", post(episode_mark))
+        // Téléchargements (POD-06)
+        .route("/api/podcasts/downloads", get(downloads_status))
+        .route(
+            "/api/podcasts/episodes/{id}/download",
+            post(download_start).delete(download_delete),
+        )
+        .route(
+            "/api/podcasts/episodes/{id}/download/cancel",
+            post(download_cancel),
+        )
 }
 
 impl From<PodcastError> for ApiError {
@@ -67,6 +77,24 @@ impl From<PodcastError> for ApiError {
                 ApiError::Invalid("le flux ne contient aucun épisode jouable".to_string())
             }
             other => ApiError::Unavailable(other.to_string()),
+        }
+    }
+}
+
+impl From<crate::sources::podcast::download::DownloadError> for ApiError {
+    fn from(err: crate::sources::podcast::download::DownloadError) -> Self {
+        use crate::sources::podcast::download::DownloadError;
+        match err {
+            DownloadError::NotFound(id) => {
+                ApiError::Invalid(format!("épisode podcast inconnu : {id}"))
+            }
+            DownloadError::TooManyActive => ApiError::Conflict(format!(
+                "{err} — attendez la fin d'un téléchargement en cours"
+            )),
+            DownloadError::StorageFull | DownloadError::TooManyEpisodes => ApiError::Conflict(
+                format!("{err} — supprimez des épisodes téléchargés ou ajustez les limites"),
+            ),
+            other => ApiError::Invalid(other.to_string()),
         }
     }
 }
@@ -602,4 +630,76 @@ pub(crate) async fn episode_mark(
     Ok(Json(
         serde_json::json!({ "marked": id, "mark": request.mark }),
     ))
+}
+
+// --- Téléchargements (POD-06) ---
+
+#[utoipa::path(
+    get,
+    path = "/api/podcasts/downloads",
+    tag = "podcasts",
+    description = "État des téléchargements : transferts en cours (progression), épisodes complets (fichier local valide) et stockage (répertoire, limites, place occupée).",
+    responses((status = 200, description = "État des téléchargements", body = Object))
+)]
+pub(crate) async fn downloads_status(
+    State(state): State<AppState>,
+) -> Json<crate::sources::podcast::download::DownloadsStatus> {
+    Json(state.podcasts.downloads_status().await)
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/podcasts/episodes/{id}/download",
+    tag = "podcasts",
+    params(("id" = String, Path, description = "Identifiant de l'épisode")),
+    description = "Télécharge un épisode (fichier temporaire validé puis renommé : un téléchargement interrompu n'est jamais un épisode disponible). Idempotent : déjà téléchargé ou en cours → started=false.",
+    responses(
+        (status = 200, description = "Téléchargement lancé (ou déjà fait)"),
+        (status = 409, description = "Trop de téléchargements simultanés ou stockage plein")
+    )
+)]
+pub(crate) async fn download_start(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let started = state.podcasts.download_episode(&id).await?;
+    Ok(Json(serde_json::json!({
+        "started": started,
+        "downloads": state.podcasts.downloads_status().await,
+    })))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/podcasts/episodes/{id}/download/cancel",
+    tag = "podcasts",
+    params(("id" = String, Path)),
+    description = "Annule un téléchargement en cours (le fichier partiel est supprimé).",
+    responses((status = 200, description = "Annulé (cancelled=false s'il n'y en avait pas)"))
+)]
+pub(crate) async fn download_cancel(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Json<serde_json::Value> {
+    let cancelled = state.podcasts.cancel_download(&id).await;
+    Json(serde_json::json!({ "cancelled": cancelled }))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/podcasts/episodes/{id}/download",
+    tag = "podcasts",
+    params(("id" = String, Path)),
+    description = "Supprime le fichier téléchargé d'un épisode (annule le transfert s'il est en cours).",
+    responses((status = 200, description = "Fichier supprimé (deleted=false s'il n'y en avait pas)"))
+)]
+pub(crate) async fn download_delete(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let deleted = state.podcasts.delete_download(&id).await?;
+    Ok(Json(serde_json::json!({
+        "deleted": deleted,
+        "downloads": state.podcasts.downloads_status().await,
+    })))
 }
