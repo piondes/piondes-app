@@ -92,30 +92,11 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         spotify.clone(),
         multiroom.clone(),
     ));
-    // Réveils et sleep timer : l'ordonnanceur vit dans le manager.
-    // Orchestrateur des sources : sérialise tous les changements de
-    // source (REST, MCP, réveils, hooks push Bluetooth/AirPlay/Spotify/
-    // multiroom) et applique l'exclusivité en un seul endroit.
-    let coordinator = sources::coordinator::SourceCoordinator::new(
-        dab.clone(),
-        spotify.clone(),
-        radio.clone(),
-        bluetooth.clone(),
-        airplay.clone(),
-        multiroom.clone(),
-        event_tx.clone(),
-    );
-    let alarm = Arc::new(alarm::AlarmManager::new(
-        config_path.clone(),
-        config.clone(),
-        event_tx.clone(),
-        coordinator.clone(),
-        multiroom.clone(),
-    ));
     // Bibliothèque de podcasts : abonnements RSS/Atom persistés dans le
     // répertoire de configuration (podcasts.json + progression + file).
     let podcasts = Arc::new(sources::podcast::PodcastManager::new(
-        config_path.parent().unwrap_or(std::path::Path::new("")),
+        config.clone(),
+        config_path.clone(),
         event_tx.clone(),
     ));
     // Actualisation périodique des flux actifs (0 = désactivée). Un
@@ -141,6 +122,27 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    // Réveils et sleep timer : l'ordonnanceur vit dans le manager.
+    // Orchestrateur des sources : sérialise tous les changements de
+    // source (REST, MCP, réveils, hooks push Bluetooth/AirPlay/Spotify/
+    // multiroom) et applique l'exclusivité en un seul endroit.
+    let coordinator = sources::coordinator::SourceCoordinator::new(
+        dab.clone(),
+        spotify.clone(),
+        radio.clone(),
+        bluetooth.clone(),
+        airplay.clone(),
+        multiroom.clone(),
+        podcasts.clone(),
+        event_tx.clone(),
+    );
+    let alarm = Arc::new(alarm::AlarmManager::new(
+        config_path.clone(),
+        config.clone(),
+        event_tx.clone(),
+        coordinator.clone(),
+        multiroom.clone(),
+    ));
     // Les stations trouvées par le dernier scan sont conservées entre deux
     // démarrages du serveur.
     dab.restore_last_scan().await;

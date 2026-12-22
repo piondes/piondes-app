@@ -28,16 +28,13 @@ pub enum Event {
     AlarmChanged,
     /// Podcasts : bibliothèque modifiée (abonnements, épisodes).
     PodcastLibraryChanged,
-    // Les trois suivants sont émis à partir du sprint « file et
-    // lecture » (POD-04/05/06) construit sur cette même branche.
-    #[allow(dead_code)]
     /// Podcasts : file de lecture modifiée.
     PodcastQueueChanged,
-    #[allow(dead_code)]
     /// Podcasts : lecture en cours modifiée (épisode, pause, position).
     PodcastPlaybackChanged,
+    /// Podcasts : téléchargements (progression, fin, erreur) — émis à
+    /// partir du sprint téléchargements, sur cette même pile.
     #[allow(dead_code)]
-    /// Podcasts : téléchargements (progression, fin, erreur).
     PodcastDownloadChanged,
 }
 
@@ -59,6 +56,7 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
                 &state.multiroom,
                 &state.radio,
                 &state.airplay,
+                &state.podcasts,
             )
             .await,
         })

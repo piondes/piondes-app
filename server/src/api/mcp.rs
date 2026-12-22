@@ -432,6 +432,7 @@ async fn playback_status(state: &AppState) -> Result<Value, (i64, String)> {
         SourceKind::Bluetooth => serde_json::to_value(state.bluetooth.status().await),
         SourceKind::Multiroom => serde_json::to_value(state.multiroom.status().await),
         SourceKind::Airplay => serde_json::to_value(state.airplay.status().await),
+        SourceKind::Podcast => serde_json::to_value(state.podcasts.playback_status().await),
     }
     .map_err(|err| tool_error(err.to_string()))?;
     Ok(json!({

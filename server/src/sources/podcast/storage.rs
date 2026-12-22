@@ -94,6 +94,21 @@ pub fn save_library(files: &PodcastFiles, library: &Library) -> Result<(), Stora
     write_json(&files.library, library)
 }
 
+/// Charge la file de lecture (POD-04).
+pub fn load_queue(
+    files: &PodcastFiles,
+) -> Result<crate::sources::podcast::queue::QueueBook, StorageError> {
+    read_json(&files.queue)
+}
+
+/// Sauvegarde la file (ordre compris).
+pub fn save_queue(
+    files: &PodcastFiles,
+    book: &crate::sources::podcast::queue::QueueBook,
+) -> Result<(), StorageError> {
+    write_json(&files.queue, book)
+}
+
 /// Charge la progression de lecture.
 pub fn load_progress(files: &PodcastFiles) -> Result<ProgressBook, StorageError> {
     read_json(&files.progress)

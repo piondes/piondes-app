@@ -4,7 +4,7 @@
 
 use axum::{
     extract::{Path, State},
-    routing::{get, post},
+    routing::{delete, get, post},
     Json, Router,
 };
 use serde::Deserialize;
@@ -24,6 +24,34 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/api/podcasts/{id}/refresh", post(podcasts_refresh))
         .route("/api/podcasts/{id}/episodes", get(podcast_episodes))
+        // File de lecture (POD-04)
+        .route(
+            "/api/podcasts/queue",
+            get(queue_list).delete(queue_clear).patch(queue_reorder),
+        )
+        .route("/api/podcasts/queue/enqueue", post(queue_enqueue))
+        .route("/api/podcasts/queue/enqueue-next", post(queue_enqueue_next))
+        .route(
+            "/api/podcasts/queue/enqueue-podcast",
+            post(queue_enqueue_podcast),
+        )
+        .route("/api/podcasts/queue/{episode_id}", delete(queue_remove))
+        // Lecture (POD-05/07/08)
+        .route(
+            "/api/podcasts/play",
+            post(podcast_play).delete(podcast_stop),
+        )
+        .route("/api/podcasts/playback", get(playback_status))
+        .route("/api/podcasts/playback/pause", post(playback_pause))
+        .route("/api/podcasts/playback/resume", post(playback_resume))
+        .route("/api/podcasts/playback/seek", post(playback_seek))
+        .route("/api/podcasts/playback/speed", post(playback_speed))
+        .route(
+            "/api/podcasts/playback/skip-forward",
+            post(playback_skip_forward),
+        )
+        .route("/api/podcasts/playback/skip-back", post(playback_skip_back))
+        .route("/api/podcasts/episodes/{id}/mark", post(episode_mark))
 }
 
 impl From<PodcastError> for ApiError {
@@ -203,4 +231,375 @@ pub(crate) async fn podcast_episodes(
         .await
         .map(Json)
         .ok_or_else(|| ApiError::Invalid(format!("abonnement podcast inconnu : {id}")))
+}
+
+// --- File de lecture (POD-04) ---
+
+#[utoipa::path(
+    get,
+    path = "/api/podcasts/queue",
+    tag = "podcasts",
+    description = "La file de lecture ordonnée : chaque entrée avec sa position, son épisode et la marque « en cours ».",
+    responses((status = 200, description = "File ordonnée", body = [Object]))
+)]
+pub(crate) async fn queue_list(
+    State(state): State<AppState>,
+) -> Json<Vec<crate::sources::podcast::queue::QueueView>> {
+    Json(state.podcasts.queue_list().await)
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct QueueEpisodeRequest {
+    pub episode_id: String,
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct QueuePodcastRequest {
+    pub podcast_id: String,
+    /// Sauter les épisodes déjà lus ou terminés.
+    #[serde(default)]
+    pub only_unread: bool,
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct QueueMoveRequest {
+    pub from: usize,
+    pub to: usize,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/podcasts/queue/enqueue",
+    tag = "podcasts",
+    request_body = QueueEpisodeRequest,
+    description = "Ajoute un épisode en fin de file (aucun doublon).",
+    responses((status = 200, description = "File mise à jour", body = [Object]))
+)]
+pub(crate) async fn queue_enqueue(
+    State(state): State<AppState>,
+    Json(request): Json<QueueEpisodeRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if state
+        .podcasts
+        .episode_view(&request.episode_id)
+        .await
+        .is_none()
+    {
+        return Err(ApiError::Invalid(format!(
+            "épisode inconnu : {}",
+            request.episode_id
+        )));
+    }
+    state.podcasts.enqueue(&request.episode_id).await;
+    Ok(Json(
+        serde_json::json!({ "queue": state.podcasts.queue_list().await }),
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/podcasts/queue/enqueue-next",
+    tag = "podcasts",
+    request_body = QueueEpisodeRequest,
+    description = "« Lire ensuite » : insère l'épisode juste après celui en cours.",
+    responses((status = 200, description = "File mise à jour", body = [Object]))
+)]
+pub(crate) async fn queue_enqueue_next(
+    State(state): State<AppState>,
+    Json(request): Json<QueueEpisodeRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if state
+        .podcasts
+        .episode_view(&request.episode_id)
+        .await
+        .is_none()
+    {
+        return Err(ApiError::Invalid(format!(
+            "épisode inconnu : {}",
+            request.episode_id
+        )));
+    }
+    state.podcasts.enqueue_next(&request.episode_id).await;
+    Ok(Json(
+        serde_json::json!({ "queue": state.podcasts.queue_list().await }),
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/podcasts/queue/enqueue-podcast",
+    tag = "podcasts",
+    request_body = QueuePodcastRequest,
+    description = "Ajoute tous les épisodes d'un podcast (optionnellement seulement les non lus).",
+    responses((status = 200, description = "Nombre d'épisodes ajoutés", body = Object))
+)]
+pub(crate) async fn queue_enqueue_podcast(
+    State(state): State<AppState>,
+    Json(request): Json<QueuePodcastRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let added = state
+        .podcasts
+        .enqueue_podcast(&request.podcast_id, request.only_unread)
+        .await;
+    Ok(Json(serde_json::json!({ "added": added })))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/podcasts/queue/{episode_id}",
+    tag = "podcasts",
+    params(("episode_id" = String, Path)),
+    responses((status = 200, description = "Épisode retiré de la file"))
+)]
+pub(crate) async fn queue_remove(
+    State(state): State<AppState>,
+    Path(episode_id): Path<String>,
+) -> Json<serde_json::Value> {
+    state.podcasts.queue_remove(&episode_id).await;
+    Json(serde_json::json!({ "queue": state.podcasts.queue_list().await }))
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/podcasts/queue",
+    tag = "podcasts",
+    request_body = QueueMoveRequest,
+    description = "Réorganise la file (glisser-déposer) : déplace l'entrée « from » vers la position « to ».",
+    responses((status = 200, description = "File réorganisée", body = [Object]))
+)]
+pub(crate) async fn queue_reorder(
+    State(state): State<AppState>,
+    Json(request): Json<QueueMoveRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if !state.podcasts.queue_move(request.from, request.to).await {
+        return Err(ApiError::Invalid(String::from(
+            "positions hors file (from/to)",
+        )));
+    }
+    Ok(Json(
+        serde_json::json!({ "queue": state.podcasts.queue_list().await }),
+    ))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/podcasts/queue",
+    tag = "podcasts",
+    description = "Vide la file (l'épisode en cours continue).",
+    responses((status = 200, description = "File vidée"))
+)]
+pub(crate) async fn queue_clear(State(state): State<AppState>) -> Json<serde_json::Value> {
+    state.podcasts.queue_clear().await;
+    Json(serde_json::json!({ "queue": [] }))
+}
+
+// --- Lecture (POD-05/07/08) ---
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct EpisodeIdRequest {
+    pub episode_id: String,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/podcasts/play",
+    tag = "podcasts",
+    request_body = EpisodeIdRequest,
+    description = "Lit un épisode — les autres sources sont coupées. Reprise automatique à la dernière position.",
+    responses(
+        (status = 200, description = "Lecture démarrée"),
+        (status = 400, description = "Épisode inconnu"),
+        (status = 503, description = "mpv indisponible")
+    )
+)]
+pub(crate) async fn podcast_play(
+    State(state): State<AppState>,
+    Json(request): Json<EpisodeIdRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    super::play_source(
+        &state,
+        crate::sources::coordinator::SourceOp::PodcastPlay {
+            episode_id: request.episode_id,
+        },
+    )
+    .await?;
+    Ok(Json(
+        serde_json::json!({ "playback": state.podcasts.playback_status().await }),
+    ))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/podcasts/play",
+    tag = "podcasts",
+    description = "Arrête la lecture — la position est conservée (reprise possible).",
+    responses((status = 200, description = "Lecture arrêtée"))
+)]
+pub(crate) async fn podcast_stop(State(state): State<AppState>) -> Json<serde_json::Value> {
+    state.podcasts.stop_playback().await;
+    Json(serde_json::json!({ "playback": state.podcasts.playback_status().await }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/podcasts/playback",
+    tag = "podcasts",
+    description = "État de lecture : épisode, position, durée, pause, vitesse, longueur de file.",
+    responses((status = 200, description = "État de lecture", body = Object))
+)]
+pub(crate) async fn playback_status(
+    State(state): State<AppState>,
+) -> Json<crate::sources::podcast::playback::PlaybackStatus> {
+    Json(state.podcasts.playback_status().await)
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/podcasts/playback/pause",
+    tag = "podcasts",
+    description = "Met la lecture en pause (position conservée).",
+    responses((status = 200, description = "En pause"))
+)]
+pub(crate) async fn playback_pause(
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    state.podcasts.pause().await?;
+    Ok(Json(
+        serde_json::json!({ "playback": state.podcasts.playback_status().await }),
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/podcasts/playback/resume",
+    tag = "podcasts",
+    description = "Reprend la lecture après pause.",
+    responses((status = 200, description = "Reprise"))
+)]
+pub(crate) async fn playback_resume(
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    state.podcasts.resume().await?;
+    Ok(Json(
+        serde_json::json!({ "playback": state.podcasts.playback_status().await }),
+    ))
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct SeekRequest {
+    /// Position cible, en secondes.
+    pub position: f64,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/podcasts/playback/seek",
+    tag = "podcasts",
+    request_body = SeekRequest,
+    description = "Déplacement absolu dans l'épisode (secondes).",
+    responses((status = 200, description = "Position changée"))
+)]
+pub(crate) async fn playback_seek(
+    State(state): State<AppState>,
+    Json(request): Json<SeekRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    state.podcasts.seek(request.position).await?;
+    Ok(Json(
+        serde_json::json!({ "playback": state.podcasts.playback_status().await }),
+    ))
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct SpeedRequest {
+    /// Vitesse : 1.0, 1.25, 1.5, 1.75, 2.0 (bornée 0.5–4.0).
+    pub speed: f64,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/podcasts/playback/speed",
+    tag = "podcasts",
+    request_body = SpeedRequest,
+    description = "Vitesse de lecture (persistée).",
+    responses((status = 200, description = "Vitesse appliquée"))
+)]
+pub(crate) async fn playback_speed(
+    State(state): State<AppState>,
+    Json(request): Json<SpeedRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    state.podcasts.set_speed(request.speed).await?;
+    Ok(Json(
+        serde_json::json!({ "playback": state.podcasts.playback_status().await }),
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/podcasts/playback/skip-forward",
+    tag = "podcasts",
+    description = "Saute en avant de `podcast_skip_seconds`.",
+    responses((status = 200, description = "Saut effectué"))
+)]
+pub(crate) async fn playback_skip_forward(
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    state.podcasts.skip(true).await?;
+    Ok(Json(
+        serde_json::json!({ "playback": state.podcasts.playback_status().await }),
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/podcasts/playback/skip-back",
+    tag = "podcasts",
+    description = "Saute en arrière de `podcast_skip_seconds`.",
+    responses((status = 200, description = "Saut effectué"))
+)]
+pub(crate) async fn playback_skip_back(
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    state.podcasts.skip(false).await?;
+    Ok(Json(
+        serde_json::json!({ "playback": state.podcasts.playback_status().await }),
+    ))
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct MarkRequest {
+    /// read / unread / reset.
+    pub mark: String,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/podcasts/episodes/{id}/mark",
+    tag = "podcasts",
+    params(("id" = String, Path)),
+    request_body = MarkRequest,
+    description = "Marque un épisode lu (quitte la file), non lu (position réinitialisée) ou réinitialise sa progression.",
+    responses(
+        (status = 200, description = "Épisode marqué"),
+        (status = 400, description = "Marque inconnue ou épisode inconnu")
+    )
+)]
+pub(crate) async fn episode_mark(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(request): Json<MarkRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let mark = match request.mark.as_str() {
+        "read" => crate::sources::podcast::playback::EpisodeMark::Read,
+        "unread" => crate::sources::podcast::playback::EpisodeMark::Unread,
+        "reset" => crate::sources::podcast::playback::EpisodeMark::Reset,
+        other => {
+            return Err(ApiError::Invalid(format!(
+                "marque inconnue : {other} (read / unread / reset)"
+            )))
+        }
+    };
+    state.podcasts.mark_state(&id, mark).await?;
+    Ok(Json(
+        serde_json::json!({ "marked": id, "mark": request.mark }),
+    ))
 }

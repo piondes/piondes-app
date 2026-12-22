@@ -560,9 +560,19 @@ mod tests {
             argv: vec![player.to_string_lossy().into_owned()],
         };
 
-        // Vivant et nôtre : identité confirmée.
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        assert!(still_ours(&victim, &config, &dir));
+        // Vivant et nôtre : identité confirmée. Sous charge, l'enfant
+        // peut tarder à exec — le retry borne l'attente (le fichier
+        // cmdline pré-exec montre le fork du binaire de test, sans
+        // marqueurs, d'où l'échec possible du premier essai).
+        let identified = (0..100).any(|_| {
+            if still_ours(&victim, &config, &dir) {
+                true
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                false
+            }
+        });
+        assert!(identified, "l'enfant n'a pas été identifié à temps");
 
         // Mort : plus jamais signalé, même si le PID resservait.
         child.kill().expect("kill du processus de test");

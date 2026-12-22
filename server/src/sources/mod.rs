@@ -62,6 +62,7 @@ pub enum SourceKind {
     Multiroom,
     Radio,
     Airplay,
+    Podcast,
 }
 
 impl SourceKind {}
@@ -123,6 +124,7 @@ pub async fn all_statuses(
     multiroom: &MultiroomManager,
     radio: &RadioManager,
     airplay: &AirplayManager,
+    podcasts: &podcast::PodcastManager,
 ) -> Vec<SourceStatus> {
     vec![
         dab.source_status().await,
@@ -131,6 +133,7 @@ pub async fn all_statuses(
         multiroom.source_status().await,
         radio.source_status().await,
         airplay.source_status().await,
+        podcasts.source_status().await,
     ]
 }
 
@@ -156,6 +159,7 @@ mod tests {
             SourceKind::Multiroom,
             SourceKind::Radio,
             SourceKind::Airplay,
+            SourceKind::Podcast,
         ];
         for kind in kinds {
             let json = serde_json::to_string(&kind).expect("sérialisation");
@@ -173,6 +177,7 @@ mod tests {
             SourceKind::Multiroom,
             SourceKind::Radio,
             SourceKind::Airplay,
+            SourceKind::Podcast,
         ];
         let (events, _rx) = tokio::sync::broadcast::channel(16);
         let dab = DabManager::new(
@@ -204,7 +209,15 @@ mod tests {
             std::env::temp_dir().join("piondes-airplay-sources-test.toml"),
             events.clone(),
         );
-        let statuses = all_statuses(&dab, &spotify, &bluetooth, &multiroom, &radio, &airplay).await;
+        let podcasts = podcast::PodcastManager::new(
+            std::sync::Arc::new(tokio::sync::RwLock::new(crate::config::Config::default())),
+            std::env::temp_dir().join("piondes-podcast-sources-test.toml"),
+            events.clone(),
+        );
+        let statuses = all_statuses(
+            &dab, &spotify, &bluetooth, &multiroom, &radio, &airplay, &podcasts,
+        )
+        .await;
         assert_eq!(statuses.len(), kinds.len());
         for (status, kind) in statuses.iter().zip(kinds) {
             assert_eq!(status.kind, kind);
