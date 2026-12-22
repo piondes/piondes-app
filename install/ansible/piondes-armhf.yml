@@ -143,6 +143,7 @@
           - autoconf
           - automake
           - libtool
+          - libssl-dev
           - libpopt-dev
           - libdaemon-dev
           - libavahi-client-dev
