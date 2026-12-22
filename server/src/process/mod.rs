@@ -22,6 +22,21 @@
 //! Soloist et Snapcast gardent leur gestionnaire propre pour
 //! l'instant — migration progressive, la prochaine source à migrer
 //! réutilisera ce composant tel quel.
+//!
+//! ## Audit du cycle de vie par processus (0.7.1, PROC-02)
+//!
+//! | Processus | Lancement | Arrêt | Crash détecté | Relance |
+//! |---|---|---|---|---|
+//! | mpv (radio) | superviseur (groupe dédié) | superviseur, SIGTERM→SIGKILL | oui (`running()`, faucheur) | explicite (l'utilisateur relance) |
+//! | mpv (DAB+) | enfant brut + `wait` | `stop_playback` | oui — welle mort ⇒ lecture nettoyée | explicite |
+//! | welle-cli | enfant brut (verrou mutex) | kill + wait, délai de grâce au lancement | oui (`try_wait` dans `status`) | explicite |
+//! | shairport-sync | superviseur | superviseur | oui | `OnCrash`, backoff borné |
+//! | Soloist | enfant brut + boucle de reconnexion ws | kill + wait | oui (`try_wait` dans `status`) | boucle de reconnexion (10 s) |
+//! | snapclient / snapserver | enfants bruts (verrou état) | kill + wait | oui (`try_wait` dans `status`) | explicite (mDNS persiste) |
+//!
+//! Nettoyage au démarrage (`stale.rs`) : tout enfant d'une exécution
+//! précédente (arrêt brutal) est identifié par UID + marqueurs
+//! d'arguments, puis arrêté (PRO-01).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -454,10 +469,7 @@ mod tests {
                 max_backoff: Duration::from_millis(100),
                 max_restarts: 2,
             });
-        supervisor
-            .spawn(move || exit_command())
-            .await
-            .expect("lancement");
+        supervisor.spawn(exit_command).await.expect("lancement");
         // Le processus sort immédiatement (exit 3) : deux relances puis
         // abandon. Le faucheur scrute toutes les 250 ms + backoff.
         tokio::time::sleep(Duration::from_millis(2500)).await;
@@ -478,10 +490,7 @@ mod tests {
                 max_restarts: 10,
             },
         );
-        supervisor
-            .spawn(move || exit_command())
-            .await
-            .expect("lancement");
+        supervisor.spawn(exit_command).await.expect("lancement");
         // Laisse le crash être vu, puis stop avant la relance.
         tokio::time::sleep(Duration::from_millis(100)).await;
         supervisor.stop().await;

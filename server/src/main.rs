@@ -306,7 +306,13 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     // le démarrage (data dir Soloist, dongle RTL-SDR, flux audio). On les tue
     // maintenant, APRÈS le bind : si une autre instance tient déjà le port,
     // on s'arrête avant d'avoir tué ses processus.
-    stale::kill_stale_processes(&state.config.read().await.clone());
+    stale::kill_stale_processes(
+        &state.config.read().await.clone(),
+        state
+            .config_path
+            .parent()
+            .unwrap_or(std::path::Path::new("")),
+    );
 
     // Soloist démarre automatiquement s'il est installé : la configuration
     // (nom d'appareil, clé d'API...) est persistée, l'appareil doit donc

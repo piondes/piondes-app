@@ -110,12 +110,62 @@ transitions sont sérialisées (jamais deux sources) ; le backoff de
 reconnexion WS a été validé par les tests front
 (`useEvents.test.ts`).
 
+## 11. Spotify → Snapcast (0.7.1)
+
+Le Pi de test fait tourner le snapserver local (multiroom) et un
+second Pi reçoit le flux.
+
+1. `POST $PI/api/spotify` puis lire depuis l'app Spotify (Connect).
+2. Partager vers le multiroom (`POST /api/multiroom/share` ou le
+   bouton IHM), vérifier la sortie sur le second Pi (snapclient).
+3. **Attendu** : le flux part vers le snapserver, le second Pi
+   joue le même morceau ; les `phase` restent cohérentes
+   (`spotify` = `playing`, `multiroom` suit l'état réel du flux).
+
+## 12. Interruption pendant une écriture de configuration (0.7.1)
+
+1. Lancer une sauvegarde de configuration (modifier un réglage
+   depuis l'IHM) et couper le Pi **pendant** l'écriture (fenêtre
+   très courte : répéter en boucle `PUT $PI/api/config` + coupure
+   au hasard, ou `kill -9` le service au milieu).
+2. Redémarrer le Pi.
+3. **Attendu** : le fichier de configuration n'est jamais tronqué
+   (écriture atomique : temporaire + rename) ; si le principal a
+   tout de même été corrompu (défaut disque), le `.bak` sain est
+   restauré au démarrage (radios, réveils et réglages conservés,
+   `journalctl --user -u piondes` trace la restauration) ; aucun
+   `.tmp` ne traîne à côté de `config.toml`.
+
+## 13. Interruption pendant une mise à jour (0.7.1)
+
+1. Détecter une nouvelle release depuis l'IHM
+   (`GET $PI/api/system/update`, `available: true`).
+2. `POST $PI/api/system/update/download` puis couper le réseau
+   (ou `kill -9` le service) **pendant** le téléchargement.
+3. Relancer le service et retenter le téléchargement.
+4. **Attendu** : aucun `piondes.download-*` ne traîne dans
+   `/tmp/updatepiondes` (balayage au prochain téléchargement,
+   partiel retiré sur erreur en cours de flux) ; le téléchargement
+   repart proprement ; si la coupure survient entre le
+   téléchargement et l'installation, l'ancienne version reste en
+   place et `POST /api/system/update/rollback` reste possible.
+
 ## Ce que couvrent les tests automatisés
 
-Les sprints 1 à 4 couvrent automatiquement : transitions sérialisées
-et générations ordonnées, échecs de démarrage (état cohérent),
-opérations bloquées (délai dépassé), notifications push, crash +
-relance de processus supervisés (mpv, shairport-sync), kill externe
-détecté, réconciliation des phases fantômes, persistance durable
-(0600/fsync), intégrité SHA-256 et rollback de mise à jour, reconnexion
-WS front avec backoff. Cette procédure couvre le reste : le matériel.
+Les sprints 0.7.0 (1 à 4) couvrent automatiquement : transitions
+sérialisées et générations ordonnées, échecs de démarrage (état
+cohérent), opérations bloquées (délai dépassé), notifications push,
+crash + relance de processus supervisés (mpv, shairport-sync), kill
+externe détecté, réconciliation des phases fantômes, persistance
+durable (0600/fsync), intégrité SHA-256 et rollback de mise à jour,
+reconnexion WS front avec backoff.
+
+La stabilisation 0.7.1 ajoute : nettoyage des orphelins au démarrage
+sur critères cumulés (UID + marqueurs d'arguments, re-identification
+avant chaque signal, homonyme jamais tué), phases cohérentes après
+un hook push (deux sources actives impossibles), restauration depuis
+le `.bak` après corruption, `.bak` privé (0600), lecture DAB+
+fantôme impossible (welle-cli mort ⇒ état nettoyé), balayage des
+téléchargements partiels.
+
+Cette procédure couvre le reste : le matériel.
