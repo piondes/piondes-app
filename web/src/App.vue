@@ -28,7 +28,7 @@ onMounted(() => {
   query.addEventListener('change', (event) => (wide.value = event.matches))
 })
 /** Libellé d'une option : drapeau seul sur mobile, drapeau + code en sm+. */
-function localeLabel(option: string) {
+function localeLabel(option: Locale) {
   return wide.value
     ? `${LOCALE_FLAGS[option]} ${option.toUpperCase()}`
     : LOCALE_FLAGS[option]
