@@ -77,5 +77,25 @@ function selectSource(kind: SourceKind) {
         </p>
       </button>
     </div>
+
+    <!-- Réveil : vue dédiée, pas une source. -->
+    <RouterLink
+      to="/alarms"
+      class="mt-4 flex items-center justify-between rounded-lg border border-slate-800 bg-slate-900 p-4 transition hover:border-slate-600"
+      :aria-label="t('alarm.title')"
+    >
+      <div class="flex items-center gap-3">
+        <svg viewBox="0 0 24 24" class="h-5 w-5 text-slate-400" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="13" r="8" />
+          <path d="M12 9v4l2 2" />
+          <path d="M5 3 2 6" />
+          <path d="m22 6-3-3" />
+        </svg>
+        <span class="text-base font-medium">{{ t('home.alarmCard') }}</span>
+      </div>
+      <svg viewBox="0 0 24 24" class="h-4 w-4 text-slate-500" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="m9 18 6-6-6-6" />
+      </svg>
+    </RouterLink>
   </section>
 </template>

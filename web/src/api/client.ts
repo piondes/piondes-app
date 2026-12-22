@@ -695,3 +695,105 @@ export function startMultiroomServer(): Promise<MultiroomStatus> {
 export function stopMultiroomServer(): Promise<MultiroomStatus> {
   return requestJson<MultiroomStatus>('/api/multiroom/server', { method: 'DELETE' })
 }
+
+// --- Réveils (DAB+/radio internet) et minuterie d'endormissement ---
+
+export type AlarmSource = 'dab' | 'radio'
+
+export interface Alarm {
+  id: string
+  label: string
+  hour: number
+  minute: number
+  /** 0 = dimanche … 6 = samedi ; vide = ponctuel. */
+  days: number[]
+  enabled: boolean
+  source: AlarmSource
+  station_name: string
+  dab_channel: string | null
+  dab_sid: string | null
+  radio_url: string | null
+  volume: number
+  fade: boolean
+  last_fired: string | null
+}
+
+/** Réveil en cours de déclenchement. */
+export interface AlarmRinging {
+  alarm: Alarm
+  started_at: string
+}
+
+/** Minuterie d'endormissement. */
+export interface SleepState {
+  deadline: string
+  remaining_seconds: number
+}
+
+export interface AlarmsResponse {
+  alarms: Alarm[]
+  /** Prochain déclenchement par identifiant (ISO 8601 local). */
+  next_trigger: Record<string, string>
+  ringing: AlarmRinging | null
+  sleep: SleepState | null
+}
+
+export interface AlarmUpsertRequest {
+  label: string
+  hour: number
+  minute: number
+  days: number[]
+  enabled: boolean
+  source: AlarmSource
+  station_name: string
+  dab_channel?: string | null
+  dab_sid?: string | null
+  radio_url?: string | null
+  volume: number
+  fade: boolean
+}
+
+export function fetchAlarms(): Promise<AlarmsResponse> {
+  return requestJson<AlarmsResponse>('/api/alarms')
+}
+
+export function createAlarm(request: AlarmUpsertRequest): Promise<Alarm> {
+  return postJson<Alarm>('/api/alarms', request)
+}
+
+export function updateAlarm(id: string, request: AlarmUpsertRequest): Promise<Alarm> {
+  return requestJson<Alarm>(`/api/alarms/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request),
+  })
+}
+
+export function deleteAlarm(id: string): Promise<void> {
+  return requestJson<void>(`/api/alarms/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+/** Déclenche un réveil immédiatement (bouton « tester »). */
+export function testAlarm(id: string): Promise<void> {
+  return postJson<void>(`/api/alarms/${encodeURIComponent(id)}/test`, {})
+}
+
+/** Arrête le réveil en cours (restaure le volume d'avant-réveil). */
+export function stopRingingAlarm(): Promise<void> {
+  return postJson<void>('/api/alarms/stop', {})
+}
+
+/** Reporte le réveil en cours de 9 minutes. */
+export function snoozeRingingAlarm(): Promise<void> {
+  return postJson<void>('/api/alarms/snooze', {})
+}
+
+/** Programme la minuterie d'endormissement (minutes ; 0 annule). */
+export function setSleepTimer(minutes: number): Promise<SleepState | null> {
+  return postJson<SleepState | null>('/api/sleep', { minutes })
+}
+
+/** Annule la minuterie d'endormissement. */
+export function cancelSleepTimer(): Promise<void> {
+  return requestJson<void>('/api/sleep', { method: 'DELETE' })
+}

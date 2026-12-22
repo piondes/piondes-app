@@ -23,6 +23,9 @@ pub enum Event {
     SourceChanged,
     VolumeChanged,
     DspChanged,
+    /// Réveils ou minuterie d'endormissement : programmation modifiée,
+    /// réveil déclenché, arrêté ou reporté.
+    AlarmChanged,
 }
 
 pub async fn handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {

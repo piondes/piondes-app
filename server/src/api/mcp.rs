@@ -19,6 +19,7 @@ use axum::{Json, Router};
 use serde_json::{json, Value};
 
 use super::AppState;
+use crate::alarm::AlarmSource;
 use crate::sources::SourceKind;
 
 /// Version du protocole MCP annoncée à l'initialisation.
@@ -251,6 +252,67 @@ fn tools_descriptions() -> Value {
                 "required": ["enabled"],
             },
         },
+        {
+            "name": "list_alarms",
+            "description":
+                "Réveils programmés de ce piondes (heure, jours, station, prochain \
+                 déclenchement), réveil en cours et état du sleep timer.",
+            "inputSchema": { "type": "object", "properties": {} },
+        },
+        {
+            "name": "set_alarm",
+            "description":
+                "Programme ou modifie un réveil (par id, sinon création). La station \
+                 doit être un favori DAB+ ou une station radio internet favorite de \
+                 ce piondes (cf. get_playback_status pour les favoris DAB+ et \
+                 list_internet_radio_stations). Exemple : réveil à 07:30 du lundi au \
+                 vendredi sur FIP avec fade-in.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "time": { "type": "string", "description": "Heure locale \"HH:MM\" (ex. \"07:30\")" },
+                    "days": {
+                        "type": "array",
+                        "items": { "type": ["integer", "string"] },
+                        "description": "Jours de répétition : 0-6 (0 = dimanche), \"lun\"...\"dim\", \
+                            \"mon\"...\"sun\", ou noms complets. Vide ou absent = réveil ponctuel.",
+                    },
+                    "station": { "type": "string", "description": "Station favorite (nom exact ou partiel)" },
+                    "source": { "type": "string", "enum": ["dab", "radio"], "description": "Source (défaut : déduit de la station)" },
+                    "id": { "type": "string", "description": "Identifiant du réveil à modifier (sinon création)" },
+                    "label": { "type": "string", "description": "Libellé libre" },
+                    "volume": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Volume cible (défaut 30)" },
+                    "fade": { "type": "boolean", "description": "Fade-in 60 s (défaut true)" },
+                    "enabled": { "type": "boolean", "description": "Réveil actif (défaut true)" },
+                },
+                "required": ["time", "station"],
+            },
+        },
+        {
+            "name": "cancel_alarm",
+            "description": "Supprime un réveil (par id, ou par heure \"HH:MM\" + station).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" },
+                    "time": { "type": "string", "description": "Heure du réveil à supprimer \"HH:MM\"" },
+                    "station": { "type": "string", "description": "Station du réveil à supprimer" },
+                },
+            },
+        },
+        {
+            "name": "set_sleep_timer",
+            "description":
+                "Programme l'arrêt de la lecture après un délai (sleep timer, en \
+                 minutes ; 0 annule la minuterie).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "minutes": { "type": "integer", "minimum": 0, "maximum": 1440 },
+                },
+                "required": ["minutes"],
+            },
+        },
     ])
 }
 
@@ -328,6 +390,24 @@ async fn call_tool(state: &AppState, params: &Value) -> Result<Value, (i64, Stri
                 .await
                 .map(|status| json!({ "sharing": enabled, "multiroom": status }))
                 .map_err(|err| tool_error(err.to_string()))
+        }
+        "list_alarms" => list_alarms(state).await,
+        "set_alarm" => set_alarm(state, &args).await,
+        "cancel_alarm" => cancel_alarm(state, &args).await,
+        "set_sleep_timer" => {
+            let minutes = args
+                .get("minutes")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| rpc_error_payload(-32602, "minutes (0-1440) requis"))?;
+            if !(0..=1440).contains(&minutes) {
+                return Err(tool_error(String::from("minutes hors bornes (0-1440)")));
+            }
+            if minutes == 0 {
+                state.alarm.cancel_sleep().await;
+                return Ok(json!({ "sleep_timer": null }));
+            }
+            state.alarm.set_sleep(minutes as u64).await;
+            Ok(json!({ "sleep_timer": state.alarm.sleep_state().await }))
         }
         other => Err(rpc_error_payload(
             -32602,
@@ -547,6 +627,259 @@ fn resolve_radio(
         .ok_or_else(|| rpc_error_payload(-32602, &format!("station inconnue : {wanted}")))
 }
 
+// --- Réveils et sleep timer ---
+
+/// Réveils, réveil en cours et sleep timer.
+async fn list_alarms(state: &AppState) -> Result<Value, (i64, String)> {
+    let alarms = state.config.read().await.alarms.clone();
+    let now = chrono::Local::now();
+    let alarms: Vec<Value> = alarms
+        .iter()
+        .map(|alarm| {
+            let mut value = serde_json::to_value(alarm).unwrap_or(Value::Null);
+            if let Some(next) = crate::alarm::next_occurrence(alarm, now) {
+                value["next_trigger"] = json!(next.to_rfc3339());
+            }
+            value
+        })
+        .collect();
+    Ok(json!({
+        "alarms": alarms,
+        "ringing": state.alarm.ringing().await,
+        "sleep_timer": state.alarm.sleep_state().await,
+    }))
+}
+
+/// Analyse une heure « HH:MM » (ou « H:MM », « HHhMM »).
+fn parse_time(text: &str) -> Option<(u8, u8)> {
+    let text = text.trim().replace(['h', 'H'], ":");
+    let (hour, minute) = text.split_once(':')?;
+    let hour: u8 = hour.trim().parse().ok()?;
+    let minute: u8 = minute.trim().parse().ok()?;
+    (hour <= 23 && minute <= 59).then_some((hour, minute))
+}
+
+/// Analyse un jour de répétition : nombre 0-6, abréviation ou nom
+/// (français ou anglais).
+fn parse_day(value: &Value) -> Option<u8> {
+    let day = match value {
+        Value::Number(number) => return number.as_u64().filter(|d| *d <= 6).map(|d| d as u8),
+        Value::String(text) => text.trim().to_lowercase(),
+        _ => return None,
+    };
+    Some(match day.as_str() {
+        "0" | "dimanche" | "dim" | "di" | "sun" | "sunday" | "su" => 0,
+        "1" | "lundi" | "lun" | "lu" | "mon" | "monday" | "mo" => 1,
+        "2" | "mardi" | "mar" | "ma" | "tue" | "tuesday" | "tu" => 2,
+        "3" | "mercredi" | "mer" | "me" | "wed" | "wednesday" | "we" => 3,
+        "4" | "jeudi" | "jeu" | "je" | "thu" | "thursday" | "th" => 4,
+        "5" | "vendredi" | "ven" | "ve" | "fri" | "friday" | "fr" => 5,
+        "6" | "samedi" | "sam" | "sa" | "sat" | "saturday" => 6,
+        _ => return None,
+    })
+}
+
+/// Résout la station d'un réveil parmi les favoris : favori DAB+ par
+/// libellé, station internet favorite par nom (exact puis partiel,
+/// insensible à la casse). Sans source explicite, le favori trouvé
+/// décide.
+struct ResolvedStation {
+    source: AlarmSource,
+    dab_channel: Option<String>,
+    dab_sid: Option<String>,
+    radio_url: Option<String>,
+    station_name: String,
+}
+
+fn resolve_alarm_station(
+    config: &crate::config::Config,
+    station: &str,
+    source: Option<AlarmSource>,
+) -> Result<ResolvedStation, String> {
+    let wanted = station.trim().to_lowercase();
+    if wanted.is_empty() {
+        return Err(String::from("station requise"));
+    }
+    let dab = config
+        .dab_favorites
+        .iter()
+        .find(|f| f.label.to_lowercase() == wanted)
+        .or_else(|| {
+            config
+                .dab_favorites
+                .iter()
+                .find(|f| f.label.to_lowercase().contains(&wanted))
+        });
+    let radio = config
+        .radio_stations
+        .iter()
+        .find(|s| s.favorite && s.name.to_lowercase() == wanted)
+        .or_else(|| {
+            config
+                .radio_stations
+                .iter()
+                .find(|s| s.favorite && s.name.to_lowercase().contains(&wanted))
+        });
+    let pick_dab = || {
+        dab.map(|f| ResolvedStation {
+            source: AlarmSource::Dab,
+            dab_channel: Some(f.channel.clone()),
+            dab_sid: Some(f.sid.clone()),
+            radio_url: None,
+            station_name: f.label.clone(),
+        })
+        .ok_or_else(|| format!("favori DAB+ introuvable : {wanted}"))
+    };
+    let pick_radio = || {
+        radio
+            .map(|s| ResolvedStation {
+                source: AlarmSource::Radio,
+                dab_channel: None,
+                dab_sid: None,
+                radio_url: Some(s.url.clone()),
+                station_name: s.name.clone(),
+            })
+            .ok_or_else(|| format!("station internet favorite introuvable : {wanted}"))
+    };
+    match source {
+        Some(AlarmSource::Dab) => pick_dab(),
+        Some(AlarmSource::Radio) => pick_radio(),
+        None => {
+            if dab.is_some() {
+                pick_dab()
+            } else {
+                pick_radio()
+            }
+        }
+    }
+}
+
+async fn set_alarm(state: &AppState, args: &Value) -> Result<Value, (i64, String)> {
+    let time = args
+        .get("time")
+        .and_then(Value::as_str)
+        .ok_or_else(|| rpc_error_payload(-32602, "time (HH:MM) requis"))?;
+    let (hour, minute) = parse_time(time)
+        .ok_or_else(|| tool_error(format!("heure invalide : {time} (format HH:MM)")))?;
+    let station = args
+        .get("station")
+        .and_then(Value::as_str)
+        .ok_or_else(|| rpc_error_payload(-32602, "station requise"))?;
+    let source = match args.get("source").and_then(Value::as_str) {
+        Some("dab") => Some(AlarmSource::Dab),
+        Some("radio") => Some(AlarmSource::Radio),
+        Some(other) => {
+            return Err(tool_error(format!(
+                "source inconnue : {other} (dab ou radio)"
+            )))
+        }
+        None => None,
+    };
+    let mut days = Vec::new();
+    if let Some(list) = args.get("days").and_then(Value::as_array) {
+        for day in list {
+            days.push(parse_day(day).ok_or_else(|| tool_error(format!("jour invalide : {day}")))?);
+        }
+    }
+    days.sort_unstable();
+    days.dedup();
+    let resolved = {
+        let config = state.config.read().await;
+        resolve_alarm_station(&config, station, source).map_err(tool_error)?
+    };
+    let request = super::alarms::AlarmUpsertRequest {
+        label: args
+            .get("label")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        hour,
+        minute,
+        days,
+        enabled: args.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+        source: resolved.source,
+        station_name: resolved.station_name,
+        dab_channel: resolved.dab_channel,
+        dab_sid: resolved.dab_sid,
+        radio_url: resolved.radio_url,
+        volume: args
+            .get("volume")
+            .and_then(Value::as_i64)
+            .map(|v| v.clamp(0, 100) as u8)
+            .unwrap_or(30),
+        fade: args.get("fade").and_then(Value::as_bool).unwrap_or(true),
+    };
+    match args.get("id").and_then(Value::as_str) {
+        Some(id) => super::alarms::alarms_update(
+            State(state.clone()),
+            axum::extract::Path(id.to_string()),
+            Json(request),
+        )
+        .await
+        .map(|Json(alarm)| json!({ "updated": alarm }))
+        .map_err(|err| tool_error(err.to_string())),
+        None => super::alarms::alarms_create(State(state.clone()), Json(request))
+            .await
+            .map(|Json(alarm)| json!({ "created": alarm }))
+            .map_err(|err| tool_error(err.to_string())),
+    }
+}
+
+async fn cancel_alarm(state: &AppState, args: &Value) -> Result<Value, (i64, String)> {
+    let id = match args.get("id").and_then(Value::as_str) {
+        Some(id) => Some(id.to_string()),
+        None => {
+            let time = args
+                .get("time")
+                .and_then(Value::as_str)
+                .ok_or_else(|| rpc_error_payload(-32602, "id ou time (HH:MM) requis"))?;
+            let (hour, minute) =
+                parse_time(time).ok_or_else(|| tool_error(format!("heure invalide : {time}")))?;
+            let station = args
+                .get("station")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_lowercase());
+            let matches: Vec<String> = {
+                let config = state.config.read().await;
+                config
+                    .alarms
+                    .iter()
+                    .filter(|alarm| {
+                        alarm.hour == hour
+                            && alarm.minute == minute
+                            && station.as_deref().is_none_or(|wanted| {
+                                alarm.station_name.to_lowercase().contains(wanted)
+                            })
+                    })
+                    .map(|alarm| alarm.id.clone())
+                    .collect()
+            };
+            match matches.as_slice() {
+                [id] => Some(id.clone()),
+                [] => {
+                    return Err(tool_error(String::from(
+                        "aucun réveil ne correspond (heure + station)",
+                    )))
+                }
+                many => {
+                    return Err(tool_error(format!(
+                        "{} réveils correspondent ; préciser l'id : {:?}",
+                        many.len(),
+                        many
+                    )))
+                }
+            }
+        }
+    };
+    let Some(id) = id else {
+        return Err(rpc_error_payload(-32602, "id ou time requis"));
+    };
+    super::alarms::alarms_delete(State(state.clone()), axum::extract::Path(id.clone()))
+        .await
+        .map(|_| json!({ "cancelled": id }))
+        .map_err(|err| tool_error(err.to_string()))
+}
+
 async fn set_active_source(state: &AppState, kind: SourceKind) {
     {
         let mut config = state.config.write().await;
@@ -623,6 +956,130 @@ mod tests {
         assert!(names.contains(&"set_volume"));
         assert!(names.contains(&"play_dab_station"));
         assert!(names.contains(&"snapcast_sharing"));
+        assert!(names.contains(&"set_alarm"));
+        assert!(names.contains(&"list_alarms"));
+        assert!(names.contains(&"cancel_alarm"));
+        assert!(names.contains(&"set_sleep_timer"));
+    }
+
+    /// Appelle un outil MCP et décode le texte JSON du résultat.
+    async fn call_tool_json(state: &AppState, name: &str, arguments: Value) -> Value {
+        let response = crate::api::router(state.clone())
+            .oneshot_post_json(
+                "/mcp",
+                &json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": { "name": name, "arguments": arguments },
+                }),
+            )
+            .await;
+        assert_eq!(response.status(), 200);
+        let body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_ne!(body["result"]["isError"], true, "outil en erreur : {body}");
+        serde_json::from_str(body["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn mcp_outils_reveils() {
+        let state = test_state();
+        state.config.write().await.mcp_enabled = true;
+        {
+            let mut config = state.config.write().await;
+            config
+                .radio_stations
+                .push(crate::sources::radio::RadioStation {
+                    name: String::from("FIP"),
+                    url: String::from("http://example.fr/fip"),
+                    favorite: true,
+                });
+        }
+
+        // Création : jours français, heure « 07h30 », volume par défaut.
+        let created = call_tool_json(
+            &state,
+            "set_alarm",
+            json!({
+                "time": "07h30",
+                "days": ["lundi", "mardi", "mercredi", "jeudi", "vendredi"],
+                "station": "FIP",
+                "label": "Matin",
+                "fade": true,
+            }),
+        )
+        .await;
+        let alarm = &created["created"];
+        assert_eq!(alarm["hour"], 7);
+        assert_eq!(alarm["minute"], 30);
+        assert_eq!(alarm["days"], json!([1, 2, 3, 4, 5]));
+        assert_eq!(alarm["source"], "radio");
+        assert_eq!(alarm["radio_url"], "http://example.fr/fip");
+        assert_eq!(alarm["fade"], true);
+        let id = alarm["id"].as_str().unwrap().to_string();
+
+        // Liste : le réveil y est avec son prochain déclenchement.
+        let listed = call_tool_json(&state, "list_alarms", json!({})).await;
+        assert_eq!(listed["alarms"].as_array().map(Vec::len), Some(1));
+        assert!(listed["alarms"][0]["next_trigger"].is_string());
+
+        // Modification via id : passage en ponctuel, volume explicite.
+        let updated = call_tool_json(
+            &state,
+            "set_alarm",
+            json!({
+                "id": id,
+                "time": "08:00",
+                "station": "fip",
+                "volume": 40,
+                "fade": false,
+            }),
+        )
+        .await;
+        assert_eq!(updated["updated"]["hour"], 8);
+        assert_eq!(updated["updated"]["volume"], 40);
+        assert_eq!(updated["updated"]["days"], json!([]));
+
+        // Station hors favoris : erreur d'outil, pas de création.
+        let state_bis = test_state();
+        state_bis.config.write().await.mcp_enabled = true;
+        let response = crate::api::router(state_bis.clone())
+            .oneshot_post_json(
+                "/mcp",
+                &json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": { "name": "set_alarm", "arguments": {
+                        "time": "07:30", "station": "Inconnue" } },
+                }),
+            )
+            .await;
+        let body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["result"]["isError"], true);
+        assert!(state_bis.config.read().await.alarms.is_empty());
+
+        // Suppression par heure + station.
+        let cancelled = call_tool_json(
+            &state,
+            "cancel_alarm",
+            json!({ "time": "08:00", "station": "fip" }),
+        )
+        .await;
+        assert_eq!(cancelled["cancelled"], id);
+        assert!(state.config.read().await.alarms.is_empty());
+
+        // Sleep timer : programmation puis annulation.
+        let sleep = call_tool_json(&state, "set_sleep_timer", json!({ "minutes": 30 })).await;
+        assert!(sleep["sleep_timer"]["remaining_seconds"].as_i64().unwrap() > 0);
+        let cancelled = call_tool_json(&state, "set_sleep_timer", json!({ "minutes": 0 })).await;
+        assert!(cancelled["sleep_timer"].is_null());
     }
 
     #[tokio::test]

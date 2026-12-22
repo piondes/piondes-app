@@ -5,7 +5,7 @@ import { useI18n } from 'vue-i18n'
 
 import { connectRealtime } from '@/composables/useEvents'
 import { LOCALES, LOCALE_FLAGS, persistLocale, type Locale } from '@/i18n'
-import { fetchDevices, fetchPoweroff, requestPoweroff, type DiscoveredDevice, type PoweroffStatus } from '@/api/client'
+import { fetchAlarms, fetchDevices, fetchPoweroff, requestPoweroff, snoozeRingingAlarm, stopRingingAlarm, type AlarmRinging, type DiscoveredDevice, type PoweroffStatus } from '@/api/client'
 import { useSourcesStore } from '@/stores/sources'
 
 const store = useSourcesStore()
@@ -122,14 +122,56 @@ async function doPoweroff() {
   }
 }
 
+// Réveil en cours : bannière sous l'en-tête, quel que soit l'onglet —
+// le serveur pousse alarm_changed au déclenchement.
+const ringing = ref<AlarmRinging | null>(null)
+const ringingPending = ref(false)
+
+async function refreshRinging() {
+  try {
+    const alarms = await fetchAlarms()
+    ringing.value = alarms.ringing
+  } catch {
+    ringing.value = null
+  }
+}
+
+async function stopRinging() {
+  ringingPending.value = true
+  try {
+    await stopRingingAlarm()
+    await refreshRinging()
+  } catch {
+    // La bannière se resynchronisera au prochain événement.
+  } finally {
+    ringingPending.value = false
+  }
+}
+
+async function snoozeRinging() {
+  ringingPending.value = true
+  try {
+    await snoozeRingingAlarm()
+    await refreshRinging()
+  } catch {
+    // Idem.
+  } finally {
+    ringingPending.value = false
+  }
+}
+
 onMounted(async () => {
   await store.load()
   fetchPoweroff()
     .then((status) => (poweroff.value = status))
     .catch(() => (poweroff.value = null))
+  void refreshRinging()
   realtime = connectRealtime({
     onInit: (config, sources) => store.applySnapshot(config, sources),
-    onEvent: scheduleResync,
+    onEvent: (event) => {
+      scheduleResync()
+      if (event.type === 'alarm_changed') void refreshRinging()
+    },
   })
 })
 
@@ -288,6 +330,34 @@ onUnmounted(() => {
         </div>
       </div>
     </header>
+
+    <!-- Réveil en cours : visible quel que soit l'onglet. -->
+    <div v-if="ringing" class="border-b border-amber-500/60 bg-amber-500/10" role="alert">
+      <div class="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-3 p-4">
+        <p class="min-w-0 text-sm text-amber-300">
+          {{ t('alarm.ringingTitle') }} ·
+          <span class="font-semibold text-slate-100">{{ ringing.alarm.station_name }}</span>
+        </p>
+        <div class="flex shrink-0 gap-2">
+          <button
+            type="button"
+            class="rounded border border-slate-600 px-3 py-1.5 text-sm text-slate-200 transition hover:border-slate-400 disabled:opacity-50"
+            :disabled="ringingPending"
+            @click="snoozeRinging"
+          >
+            {{ t('alarm.snooze') }}
+          </button>
+          <button
+            type="button"
+            class="rounded bg-amber-600 px-3 py-1.5 text-sm font-medium text-white transition hover:bg-amber-500 disabled:opacity-50"
+            :disabled="ringingPending"
+            @click="stopRinging"
+          >
+            {{ t('alarm.stop') }}
+          </button>
+        </div>
+      </div>
+    </div>
     <main class="mx-auto max-w-3xl p-4">
       <RouterView />
     </main>

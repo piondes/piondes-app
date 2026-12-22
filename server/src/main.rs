@@ -1,3 +1,4 @@
+mod alarm;
 mod api;
 mod audio;
 mod boot_config;
@@ -89,6 +90,18 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         spotify.clone(),
         multiroom.clone(),
     ));
+    // Réveils et sleep timer : l'ordonnanceur vit dans le manager.
+    let alarm = Arc::new(alarm::AlarmManager::new(
+        config_path.clone(),
+        config.clone(),
+        event_tx.clone(),
+        dab.clone(),
+        radio.clone(),
+        spotify.clone(),
+        bluetooth.clone(),
+        airplay.clone(),
+        multiroom.clone(),
+    ));
     // Les stations trouvées par le dernier scan sont conservées entre deux
     // démarrages du serveur.
     dab.restore_last_scan().await;
@@ -120,6 +133,7 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         dsp,
         discovery: std::sync::Arc::new(discovery::DiscoveryCache::new()),
         airplay,
+        alarm,
     };
 
     // Exclusivité des sources, côté Bluetooth : quand un téléphone démarre
@@ -151,6 +165,15 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         let airplay = state.airplay.clone();
         tokio::spawn(async move {
             airplay.watch().await;
+        });
+    }
+
+    // Réveils et sleep timer : l'ordonnanceur dort jusqu'à la prochaine
+    // échéance ou un changement de programmation.
+    {
+        let alarm = state.alarm.clone();
+        tokio::spawn(async move {
+            alarm.watch().await;
         });
     }
 
