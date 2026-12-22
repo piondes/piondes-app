@@ -483,6 +483,7 @@ pub mod tests {
             radio.clone(),
             bluetooth.clone(),
             airplay.clone(),
+            multiroom.clone(),
             events.clone(),
         );
         let alarm = Arc::new(crate::alarm::AlarmManager::new(
