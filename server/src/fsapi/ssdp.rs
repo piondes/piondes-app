@@ -48,10 +48,23 @@ fn msearch_st(msg: &str) -> Option<String> {
     })
 }
 
+/// Prépare la socket SSDP : bind 0.0.0.0:1900, jointure du groupe
+/// multicast, passage en non bloquant, enregistrement runtime tokio.
+fn try_setup_socket(mcast: &Ipv4Addr) -> Result<tokio::net::UdpSocket, std::io::Error> {
+    let std_socket = std::net::UdpSocket::bind("0.0.0.0:1900")?;
+    std_socket.join_multicast_v4(mcast, &Ipv4Addr::UNSPECIFIED)?;
+    std_socket.set_nonblocking(true)?;
+    tokio::net::UdpSocket::from_std(std_socket)
+}
+
 /// Rejoint le groupe multicast SSDP (239.255.255.250:1900), répond aux
 /// M-SEARCH pour les URN UNDOK et émet des NOTIFY alive périodiques.
 /// Best-effort : en cas d'échec (multicast filtré, port occupé), le
-/// serveur FSAPI reste joignable par IP manuelle dans l'app.
+/// serveur FSAPI reste joignable par IP manuelle dans l'app. Le port
+/// 1900 est un cas réel au redémarrage du service : l'ancien processus
+/// peut encore le tenir quelques instants — la préparation de la
+/// socket est donc **retentée indéfiniment** (5 s puis 30 s) au lieu
+/// d'abandonner, sinon la découverte ne reviendrait jamais.
 ///
 /// `room` et `web_port` alimentent les headers propriétaires
 /// `PIODES-LOCATION` / `PIODES-WEBPORT` : ignorés par UNDOK, lus par la
@@ -64,27 +77,30 @@ pub async fn spawn(
     room: String,
     web_port: u16,
 ) {
-    let std_socket = match std::net::UdpSocket::bind("0.0.0.0:1900") {
-        Ok(s) => s,
-        Err(err) => {
-            tracing::warn!(error = %err, "SSDP indisponible : découverte UNDOK inactive (ajout par IP possible)");
-            return;
-        }
-    };
     let mcast = Ipv4Addr::new(239, 255, 255, 250);
-    if let Err(err) = std_socket.join_multicast_v4(&mcast, &Ipv4Addr::UNSPECIFIED) {
-        tracing::warn!(error = %err, "SSDP : jointure multicast impossible");
-        return;
-    }
-    if let Err(err) = std_socket.set_nonblocking(true) {
-        tracing::warn!(error = %err, "SSDP : socket non bloquante impossible");
-        return;
-    }
-    let socket = match tokio::net::UdpSocket::from_std(std_socket) {
-        Ok(s) => s,
-        Err(err) => {
-            tracing::warn!(error = %err, "SSDP : enregistrement runtime impossible");
-            return;
+    let socket = loop {
+        let setup = try_setup_socket(&mcast);
+        match setup {
+            Ok(socket) => break socket,
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    "SSDP : socket indisponible (port 1900 occupé par l'ancien processus ?), nouvel essai"
+                );
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                let setup = try_setup_socket(&mcast);
+                match setup {
+                    Ok(socket) => break socket,
+                    // Erreur persistante (multicast filtré, port pris
+                    // par un autre service) : on continue d'essayer au
+                    // rythme lent — la découverte reviendra d'elle-même
+                    // si le port se libère.
+                    Err(err) => {
+                        tracing::warn!(error = %err, "SSDP toujours indisponible, réessai dans 30 s");
+                        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                    }
+                }
+            }
         }
     };
 
