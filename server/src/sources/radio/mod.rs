@@ -7,7 +7,7 @@ use std::{path::PathBuf, process::Stdio, sync::Arc, time::Duration};
 
 use serde::Serialize;
 use tokio::{
-    process::{Child, Command},
+    process::Command,
     sync::{broadcast, Mutex, RwLock},
 };
 
@@ -55,7 +55,10 @@ pub struct RadioManager {
     config_path: PathBuf,
     events: broadcast::Sender<Event>,
     http: reqwest::Client,
-    player: Mutex<Option<Child>>,
+    /// Lecteur externe (mpv) : supervisé — groupe de processus dédié,
+    /// arrêt gracieux, crash détecté (un lecteur mort n'est plus affiché
+    /// « en lecture »), pas de relance automatique.
+    player: crate::process::ProcessSupervisor,
     current: Mutex<Option<RadioCurrent>>,
 }
 
@@ -74,15 +77,22 @@ impl RadioManager {
             config_path,
             events,
             http,
-            player: Mutex::new(None),
+            player: crate::process::ProcessSupervisor::new("radio-mpv"),
             current: Mutex::new(None),
         }
     }
 
     pub async fn status(&self) -> RadioStatus {
         let config = self.config.read().await;
+        // Le lecteur mort (crash, kill externe) n'est plus « en
+        // lecture » : l'état affiché suit l'état réel.
+        let playing = if self.player.running().await {
+            self.current.lock().await.clone()
+        } else {
+            None
+        };
         RadioStatus {
-            playing: self.current.lock().await.clone(),
+            playing,
             stations: config.radio_stations.len(),
             favorites: config.radio_stations.iter().filter(|s| s.favorite).count(),
         }
@@ -238,32 +248,26 @@ impl RadioManager {
                 .ok_or_else(|| RadioError::UnknownStation(url.to_string()))?;
             (config.media_player_path.clone(), station.name.clone())
         };
-        if self.current.lock().await.as_ref().map(|c| c.url.as_str()) == Some(url) {
+        if self.current.lock().await.as_ref().map(|c| c.url.as_str()) == Some(url)
+            && self.player.running().await
+        {
             return Ok(self.status().await);
         }
 
-        {
-            let mut player = self.player.lock().await;
-            if let Some(child) = player.take() {
-                let mut child = child;
-                let _ = child.start_kill();
-                let _ = child.wait().await;
-            }
-            let child = Command::new(&player_path)
-                .arg("--no-video")
-                .arg("--really-quiet")
-                .arg(url)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|err| match err.kind() {
-                    std::io::ErrorKind::NotFound => {
-                        RadioError::PlayerSpawn(format!("{player_path} introuvable"))
-                    }
-                    _ => RadioError::PlayerSpawn(err.to_string()),
-                })?;
-            *player = Some(child);
-        }
+        let url = url.to_string();
+        let player_url = url.clone();
+        self.player
+            .spawn(move || {
+                let mut command = Command::new(&player_path);
+                command
+                    .arg("--no-video")
+                    .arg("--really-quiet")
+                    .arg(&player_url)
+                    .stdout(Stdio::null());
+                command
+            })
+            .await
+            .map_err(|err| RadioError::PlayerSpawn(err.to_string()))?;
 
         *self.current.lock().await = Some(RadioCurrent {
             name,
@@ -274,14 +278,7 @@ impl RadioManager {
     }
 
     pub async fn stop_playback(&self) -> RadioStatus {
-        {
-            let mut player = self.player.lock().await;
-            if let Some(child) = player.take() {
-                let mut child = child;
-                let _ = child.start_kill();
-                let _ = child.wait().await;
-            }
-        }
+        self.player.stop().await;
         *self.current.lock().await = None;
         let _ = self.events.send(Event::SourceChanged);
         self.status().await

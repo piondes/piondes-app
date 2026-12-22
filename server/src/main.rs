@@ -6,6 +6,7 @@ mod config;
 mod discovery;
 mod dsp;
 mod fsapi;
+mod process;
 mod sources;
 mod stale;
 
@@ -101,6 +102,7 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         radio.clone(),
         bluetooth.clone(),
         airplay.clone(),
+        multiroom.clone(),
         event_tx.clone(),
     );
     let alarm = Arc::new(alarm::AlarmManager::new(
@@ -174,6 +176,25 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         let alarm = state.alarm.clone();
         tokio::spawn(async move {
             alarm.watch().await;
+        });
+    }
+
+    // Mise à jour récente (UPDATE-02) : marque la nouvelle version
+    // « vérifiée » après 45 s de survie sans crash.
+    api::update::startup_verification().await;
+
+    // Réconciliation souhaité/réel (CONF-03) : recoud périodiquement les
+    // phases du coordinateur avec l'état réel des sources (kill externe,
+    // flux démarré hors orchestration). Purement observationnelle —
+    // ne redémarre jamais ce qui joue.
+    {
+        let coordinator = state.coordinator.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
+            loop {
+                interval.tick().await;
+                coordinator.reconcile();
+            }
         });
     }
 

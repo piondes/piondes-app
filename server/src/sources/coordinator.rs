@@ -46,7 +46,7 @@ use tokio::time::error::Elapsed;
 use crate::api::ws::Event;
 use crate::sources::{
     airplay::AirplayManager, bluetooth::BluetoothManager, dab::DabManager, radio::RadioManager,
-    spotify::SpotifyManager, SourceKind,
+    snapcast::MultiroomManager, spotify::SpotifyManager, SourceKind,
 };
 
 use super::dab::DabError;
@@ -233,16 +233,21 @@ enum Command {
     /// Spotify-app, multiroom) : exclusivité, la source devient active.
     /// Sans réponse — les hooks sont synchrones et sans attente.
     NotifyActive(SourceKind),
+    /// Réconciliation souhaité/réel : compare les phases du coordinateur
+    /// à l'état réel des sources et recoud les écarts (CONF-03).
+    Reconcile,
 }
 
-/// Managers pilotés par l'acteur (le multiroom ne se « démarre » pas,
-/// il notifie).
+/// Managers pilotés par l'acteur. Le multiroom ne se « démarre » pas
+/// (il notifie) mais sa réception est un état réel que la
+/// réconciliation doit voir.
 struct Managers {
     dab: Arc<DabManager>,
     spotify: Arc<SpotifyManager>,
     radio: Arc<RadioManager>,
     bluetooth: Arc<BluetoothManager>,
     airplay: Arc<AirplayManager>,
+    multiroom: Arc<MultiroomManager>,
 }
 
 /// Orchestrateur : bout d'envoi vers l'acteur + état partagé en lecture.
@@ -259,6 +264,7 @@ impl SourceCoordinator {
         radio: Arc<RadioManager>,
         bluetooth: Arc<BluetoothManager>,
         airplay: Arc<AirplayManager>,
+        multiroom: Arc<MultiroomManager>,
         events: tokio::sync::broadcast::Sender<Event>,
     ) -> Arc<Self> {
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -269,6 +275,7 @@ impl SourceCoordinator {
             radio,
             bluetooth,
             airplay,
+            multiroom,
         };
         tokio::spawn({
             let shared = Arc::clone(&shared);
@@ -305,6 +312,12 @@ impl SourceCoordinator {
     /// l'exclusivité est appliquée dans l'ordre des commandes reçues.
     pub fn notify_active(&self, kind: SourceKind) {
         let _ = self.tx.send(Command::NotifyActive(kind));
+    }
+
+    /// Demande une réconciliation souhaité/réel (periodique, CONF-03) :
+    /// sérialisée avec les transitions, sans réponse.
+    pub fn reconcile(&self) {
+        let _ = self.tx.send(Command::Reconcile);
     }
 
     /// Vue synthétique de l'orchestration (tests, diagnostic).
@@ -424,6 +437,9 @@ async fn run_command(
             tracing::debug!(kind = ?kind, generation, "source active (push)");
             let _ = events.send(Event::SourceChanged);
         }
+        Command::Reconcile => {
+            reconcile(managers, shared, events).await;
+        }
         Command::Transition { op, reply } => {
             let kind = op.kind();
             let is_stop = matches!(op, SourceOp::Stop(_));
@@ -489,6 +505,120 @@ async fn run_command(
     }
 }
 
+/// État réel d'une source, vu du manager (pas du coordinateur).
+enum Actual {
+    /// Un flux sort réellement.
+    Playing,
+    /// Spotify explicitement en pause (reprenable) : ni stoppé ni lu.
+    SpotifyPaused,
+    /// Rien ne sort.
+    Idle,
+}
+
+async fn actual_state(managers: &Managers, kind: SourceKind) -> Actual {
+    match kind {
+        SourceKind::Dab => {
+            if managers.dab.status().await.current.is_some() {
+                Actual::Playing
+            } else {
+                Actual::Idle
+            }
+        }
+        SourceKind::Radio => {
+            if managers.radio.status().await.playing.is_some() {
+                Actual::Playing
+            } else {
+                Actual::Idle
+            }
+        }
+        SourceKind::Spotify => match managers.spotify.status().await.status.as_deref() {
+            Some("playing") | Some("buffering") => Actual::Playing,
+            Some("paused") => Actual::SpotifyPaused,
+            _ => Actual::Idle,
+        },
+        SourceKind::Bluetooth => {
+            if managers.bluetooth.status().await.streaming.is_some() {
+                Actual::Playing
+            } else {
+                Actual::Idle
+            }
+        }
+        SourceKind::Airplay => {
+            if managers.airplay.status().await.streaming {
+                Actual::Playing
+            } else {
+                Actual::Idle
+            }
+        }
+        SourceKind::Multiroom => {
+            if managers.multiroom.status().await.receiving {
+                Actual::Playing
+            } else {
+                Actual::Idle
+            }
+        }
+    }
+}
+
+/// Réconciliation souhaité/réel (CONF-03) : le coordinateur tient la vue
+/// **souhaitée** (ce qu'on a demandé), les managers la vue **réelle**
+/// (processus, flux). Un kill externe, un crash non détecté ou un flux
+/// démarré hors de nos hooks crée un écart ; cette passe recoud les
+/// phases — sans redémarrer ce qui joue (jamais d'action, seulement
+/// l'état), pour que `GET /api/sources` et le WebSocket restent
+/// sincères. Appelée périodiquement (main.rs, 10 s).
+async fn reconcile(
+    managers: &Managers,
+    shared: &Arc<RwLock<Shared>>,
+    events: &tokio::sync::broadcast::Sender<Event>,
+) {
+    let mut corrections: Vec<(SourceKind, String)> = Vec::new();
+    {
+        let mut state = shared.write().await;
+        let kinds: Vec<SourceKind> = state.phases.keys().copied().collect();
+        for kind in kinds {
+            let actual = actual_state(managers, kind).await;
+            let phase = state.phases.get(&kind);
+            match (phase, actual) {
+                (Some(Phase::Playing), Actual::Idle) => {
+                    // Un flux qu'on croyait actif est mort (kill externe,
+                    // crash du manager) : l'état orchestré suit le réel.
+                    state.phases.insert(kind, Phase::Stopped);
+                    if state.active == Some(kind) {
+                        state.active = None;
+                    }
+                    corrections
+                        .push((kind, String::from("lecture perdue (crash ou kill externe)")));
+                }
+                (Some(Phase::Playing), Actual::SpotifyPaused) => {
+                    state.phases.insert(kind, Phase::Paused);
+                    corrections.push((kind, String::from("Spotify mis en pause depuis l'app")));
+                }
+                (Some(Phase::Stopped), Actual::Playing) => {
+                    // Un flux joue hors de nos transitions (hook manqué,
+                    // lancement externe) : on le suit au lieu de
+                    // l'arrêter — pas de redémarrage inutile.
+                    state.phases.insert(kind, Phase::Playing);
+                    state.active = Some(kind);
+                    corrections.push((kind, String::from("lecture démarrée hors orchestration")));
+                }
+                (Some(Phase::Paused), Actual::Playing) => {
+                    state.phases.insert(kind, Phase::Playing);
+                    state.active = Some(kind);
+                    corrections.push((kind, String::from("reprise détectée")));
+                }
+                _ => {}
+            }
+        }
+    }
+    for (kind, why) in &corrections {
+        tracing::info!(kind = ?kind, why = %why, "réconciliation souhaité/réel");
+    }
+    if !corrections.is_empty() {
+        let _ = events.send(Event::SourceChanged);
+    }
+}
+
 /// Incrémente la génération, marque l'opération en cours et la phase
 /// `Starting`/`Stopping` de la source.
 async fn begin_transition(shared: &Arc<RwLock<Shared>>, kind: SourceKind, phase: Phase) -> u64 {
@@ -527,7 +657,16 @@ mod tests {
     use crate::config::Config;
 
     fn coordinator() -> Arc<SourceCoordinator> {
-        let (events, _rx) = tokio::sync::broadcast::channel(16);
+        coordinator_with_events().0
+    }
+
+    /// Coordinateur + récepteur d'événements : pour vérifier qu'une
+    /// transition émet bien `SourceChanged` (TEST-01).
+    fn coordinator_with_events() -> (
+        Arc<SourceCoordinator>,
+        tokio::sync::broadcast::Receiver<Event>,
+    ) {
+        let (events, rx) = tokio::sync::broadcast::channel(16);
         let config = Arc::new(RwLock::new(Config::default()));
         let path = |name: &str| {
             std::env::temp_dir().join(format!(
@@ -548,7 +687,10 @@ mod tests {
             path("airplay"),
             events.clone(),
         ));
-        SourceCoordinator::new(dab, spotify, radio, bluetooth, airplay, events)
+        let multiroom = MultiroomManager::new(config, path("multiroom"), events.clone());
+        let coordinator =
+            SourceCoordinator::new(dab, spotify, radio, bluetooth, airplay, multiroom, events);
+        (coordinator, rx)
     }
 
     #[tokio::test]
@@ -630,6 +772,42 @@ mod tests {
         // L'exclusivité a marqué les autres sources.
         assert_eq!(snapshot.phases[&SourceKind::Radio], Phase::Stopped);
         assert_eq!(snapshot.phases[&SourceKind::Spotify], Phase::Stopped);
+    }
+
+    #[tokio::test]
+    async fn transitions_emit_source_changed_to_websocket() {
+        let (coordinator, mut rx) = coordinator_with_events();
+        coordinator
+            .transition(SourceOp::Stop(SourceKind::Radio))
+            .await
+            .expect("transition");
+        // Le WebSocket est averti du résultat (succès ou échec) : le
+        // front rafraîchit l'état réel sans attendre son polling.
+        let event = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("événement dans les 2 s")
+            .expect("canal vivant");
+        assert!(matches!(event, Event::SourceChanged));
+    }
+
+    #[tokio::test]
+    async fn reconcile_corrects_phantom_playing_phase() {
+        let coordinator = coordinator();
+        // Un hook push (Bluetooth) annonce une lecture... mais aucun
+        // flux A2DP n'existe réellement (pas d'adaptateur en test).
+        coordinator.notify_active(SourceKind::Bluetooth);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let snapshot = coordinator.snapshot().await;
+        assert_eq!(snapshot.active, Some(SourceKind::Bluetooth));
+        assert_eq!(snapshot.phases[&SourceKind::Bluetooth], Phase::Playing);
+
+        // La réconciliation recoud la phase sur l'état réel : rien ne
+        // streame → la vue orchestrée retombe sur Stopped.
+        coordinator.reconcile();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let snapshot = coordinator.snapshot().await;
+        assert_eq!(snapshot.phases[&SourceKind::Bluetooth], Phase::Stopped);
+        assert_eq!(snapshot.active, None);
     }
 
     #[tokio::test]
