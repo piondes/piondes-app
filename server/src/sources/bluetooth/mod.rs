@@ -913,17 +913,27 @@ fn codec_name(codec: u8) -> String {
 /// confirmation — l'enceinte n'a ni écran ni clavier.
 struct PairingAgent;
 
+/// PIN des enceintes en appairage legacy : les adaptateurs sans Secure
+/// Simple Pairing (Bluetooth 2.0, dongles CSR clones) forcent l'échange
+/// d'un code PIN fixe — « 0000 » est la convention audio.
+const LEGACY_PAIRING_PIN: &str = "0000";
+
 #[zbus::interface(name = "org.bluez.Agent1")]
 impl PairingAgent {
     async fn release(&self) {}
 
     async fn request_pin_code(
         &self,
-        _device: zbus::zvariant::OwnedObjectPath,
+        device: zbus::zvariant::OwnedObjectPath,
     ) -> Result<String, zbus::fdo::Error> {
-        Err(zbus::fdo::Error::Failed(String::from(
-            "code PIN non supporté par cette enceinte",
-        )))
+        // Appairage legacy (adaptateur sans SSP) : fournir le PIN fixe
+        // plutôt que de rejeter — sinon l'appairage échoue côté téléphone.
+        tracing::info!(
+            device = %device,
+            pin = LEGACY_PAIRING_PIN,
+            "appairage legacy : code PIN fourni"
+        );
+        Ok(String::from(LEGACY_PAIRING_PIN))
     }
 
     async fn display_pin_code(&self, _device: zbus::zvariant::OwnedObjectPath, _pin_code: String) {}
