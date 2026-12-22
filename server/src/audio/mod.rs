@@ -105,12 +105,17 @@ fn parse_sink_volume(text: &str) -> Option<u8> {
 pub async fn apply_configured_volume_at_startup(
     config: std::sync::Arc<tokio::sync::RwLock<crate::config::Config>>,
     dsp: std::sync::Arc<crate::dsp::DspManager>,
+    multiroom: std::sync::Arc<crate::sources::snapcast::MultiroomManager>,
 ) {
     tokio::spawn(async move {
         let mut applied = false;
         for attempt in 1..=5 {
             let percent = config.read().await.volume;
-            let sink = dsp.volume_sink().await;
+            // DAC matériel en toutes circonstances : en mode partage le
+            // défaut est un sink virtuel, et avec le DSP actif c'est le
+            // sink de filtrage — le volume ne doit aller sur aucun des
+            // deux.
+            let sink = dsp.volume_sink().await.or(multiroom.output_sink().await);
             match set_global_volume(percent, sink.as_deref()).await {
                 Ok(()) => {
                     tracing::info!(percent, "volume global appliqué");
@@ -134,7 +139,7 @@ pub async fn apply_configured_volume_at_startup(
         for _ in 0..24 {
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             let percent = config.read().await.volume;
-            let sink = dsp.volume_sink().await;
+            let sink = dsp.volume_sink().await.or(multiroom.output_sink().await);
             match sink_volume(sink.as_deref()).await {
                 Ok(current) if current != percent => {
                     match set_global_volume(percent, sink.as_deref()).await {

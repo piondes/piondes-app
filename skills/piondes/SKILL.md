@@ -1,6 +1,6 @@
 ---
 name: piondes
-description: À charger quand l'utilisateur pilote une enceinte ou radio PiOndes (Raspberry Pi) — volume, lecture en cours, changer de radio ou de source, chanson suivante, multiroom Snapcast. Invoquable par « /piondes &lt;demande&gt; » (ex. « /piondes augmente le volume dans la cuisine »). Plusieurs serveurs MCP piondes peuvent être configurés, un par Pi de la maison : ce skill gère la sélection du bon appareil.
+description: À charger quand l'utilisateur pilote une enceinte ou radio PiOndes (Raspberry Pi) — volume, lecture en cours, changer de radio ou de source, chanson suivante, réveils, sleep timer, multiroom Snapcast. Invoquable par « /piondes &lt;demande&gt; » (ex. « /piondes augmente le volume dans la cuisine », « /piondes réveille-moi demain à 7h avec FIP dans la chambre »). Plusieurs serveurs MCP piondes peuvent être configurés, un par Pi de la maison : ce skill gère la sélection du bon appareil.
 ---
 
 # PiOndes — piloter les enceintes de la maison
@@ -21,6 +21,10 @@ Le harnais peut avoir **plusieurs serveurs MCP piondes configurés, un par Raspb
 | `next_track` | Chanson suivante (Spotify) |
 | `snapcast_server` | Démarre/arrête le snapserver local |
 | `snapcast_sharing` | Active/coupe le routage du son de ce Pi vers le snapserver (multiroom) |
+| `list_alarms` | Réveils programmés, réveil en cours, sleep timer |
+| `set_alarm` | Programme/modifie un réveil (station favorite DAB+ ou internet, jours, volume, fade-in) |
+| `cancel_alarm` | Supprime un réveil (par id, ou heure + station) |
+| `set_sleep_timer` | Coupe la lecture après un délai en minutes (0 annule) |
 
 Identifier les serveurs piondes : ce sont ceux qui exposent `get_device_info` et `get_playback_status`. Le nom du serveur dans le harnais peut être quelconque (ex. `piondes-cuisine`, `piondes-2`) — **la seule source de vérité pour la pièce est `get_device_info`** (champ `location`), pas le nom du serveur.
 
@@ -46,6 +50,10 @@ Identifier les serveurs piondes : ce sont ceux qui exposent `get_device_info` et
 - **« chanson suivante »** : `next_track` — uniquement Spotify ; sinon le dire.
 - **« mets Spotify / le DAB / la radio / le Bluetooth »** : `select_source` avec la valeur adéquate.
 - **Multiroom** : `snapcast_sharing(true)` pousse le son de CE Pi vers le snapserver (toutes les pièces suivent) ; `snapcast_server(true)` démarre le snapserver hébergé par ce Pi. Typiquement : un Pi héberge le snapserver, les autres partagent vers lui.
+- **« réveille-moi à 7h avec FIP »** : `set_alarm` avec `time: "07:00"`, la station favorite trouvée via `get_playback_status` (favoris DAB+) ou `list_internet_radio_stations`. Jours acceptés en toute forme (« lundi », « lun », 1, « monday ») ; sans jours = réveil ponctuel. `volume` cible par défaut 30, `fade` (montée douce 60 s) par défaut true. Confirmer avec l'heure, les jours et la station exacte programmée.
+- **« réveille-moi demain à 7h »** : `set_alarm` sans `days` (ponctuel, auto-désactivé après déclenchement). « en semaine » → lundi-vendredi.
+- **« annule mon réveil »** : `list_alarms` pour voir, puis `cancel_alarm` (id, ou heure + station si non ambigu).
+- **« coupe la musique dans 30 minutes »** : `set_sleep_timer` avec `minutes: 30` sur le(s) serveur(s) concerné(s) ; `minutes: 0` annule.
 - **Après chaque action** : confirmer en une phrase courte (nouveau volume, station lancée, source changée). Après une lecture radio, mentionner la station exacte jouée.
 
 ## Conventions

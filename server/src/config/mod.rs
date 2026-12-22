@@ -7,6 +7,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::alarm::Alarm;
 use crate::dsp::{DspBand, DspPreset};
 use crate::sources::{
     dab::DabFavorite, dab::DabScanResult, radio::RadioStation, snapcast::MultiroomAutostart,
@@ -126,6 +127,9 @@ pub struct Config {
     pub dsp_ir_enabled: bool,
     /// Chemin du WAV d'impulse (None = aucun IR déposé).
     pub dsp_ir_path: Option<String>,
+    /// Réveils programmés (cf. module `alarm`).
+    #[serde(default)]
+    pub alarms: Vec<Alarm>,
 }
 
 impl Default for Config {
@@ -176,6 +180,7 @@ impl Default for Config {
             dsp_presets: Vec::new(),
             dsp_ir_enabled: false,
             dsp_ir_path: None,
+            alarms: Vec::new(),
         }
     }
 }

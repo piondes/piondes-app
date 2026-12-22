@@ -695,8 +695,22 @@ impl DspManager {
             restart_pipewire().await?;
             // Le sink disparaît avec le daemon : PipeWire re-sélectionne
             // un sink matériel par défaut, sauf en mode partage où le
-            // manager réinstalle le sink virtuel multiroom.
+            // manager réinstalle le sink virtuel multiroom. On attend le
+            // DAC d'abord : pactl peut renvoyer le marqueur
+            // « @DEFAULT_SINK@ » juste après le restart, et un appel
+            // trop tôt laisserait le partage muet (sink virtuel recréé
+            // mais jamais épinglé par défaut, sources parties sur le
+            // DAC).
             if share_was {
+                let dac = self.target.lock().await.clone();
+                let dac = dac.unwrap_or_else(|| String::from("alsa_output"));
+                // Le nom complet si mémorisé, sinon n'importe quel sink
+                // matériel : il suffit que la session réponde.
+                let ready = wait_for_sink(&dac, Duration::from_secs(15)).await
+                    || wait_for_any_sink(Duration::from_secs(15)).await;
+                if !ready {
+                    tracing::warn!("session PipeWire lente après restart du DSP");
+                }
                 if let Err(err) = self.multiroom.set_sharing(true).await {
                     tracing::warn!(error = %err, "réactivation du partage impossible");
                 }
@@ -722,6 +736,20 @@ impl DspManager {
         }
 
         self.reapply_volume().await;
+
+        // Le snapclient survit au restart PipeWire mais son flux ne se
+        // recrée pas : le contexte PipeWire du processus est mort.
+        // Relance s'il tourne (la cible matérielle est recalculée, cf.
+        // `hardware_sink`) — sauf en mode partage, où la réactivation du
+        // partage relance déjà le client.
+        let multiroom_status = self.multiroom.status().await;
+        if multiroom_status.running && !multiroom_status.sharing.running {
+            tracing::info!("relance du snapclient après restart PipeWire (DSP)");
+            if let Err(err) = self.multiroom.start().await {
+                tracing::warn!(error = %err, "relance du snapclient impossible");
+            }
+        }
+
         let _ = self.events.send(crate::api::ws::Event::DspChanged);
         let _ = self.events.send(crate::api::ws::Event::SourceChanged);
         Ok(self.status().await)
@@ -732,7 +760,14 @@ impl DspManager {
     /// WirePlumber, potentiellement différents de la configuration).
     async fn reapply_volume(&self) {
         let percent = self.config.read().await.volume;
-        let sink = self.volume_sink().await;
+        // En mode partage, `volume_sink` rend None : le DAC matériel
+        // passe par le manager multiroom. Jamais le défaut — c'est le
+        // sink DSP quand l'égaliseur est actif, et le volume y
+        // atténera toute la chaîne de filtrage.
+        let sink = match self.volume_sink().await {
+            Some(sink) => Some(sink),
+            None => self.multiroom.output_sink().await,
+        };
         if let Err(err) = crate::audio::set_global_volume(percent, sink.as_deref()).await {
             tracing::warn!(error = %err, "volume global non réappliqué après restart");
         }
@@ -1076,6 +1111,27 @@ async fn pin_default_sink() {
 
 /// Attend qu'un sink apparaisse (poll `pactl`, session en cours de
 /// démarrage après restart).
+/// Attend que n'importe quel sink existe dans la session (DAC, HDMI…)
+/// — le nom exact peut être inconnu si aucun n'était mémorisé.
+async fn wait_for_any_sink(timeout: std::time::Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        if let Ok(sinks) = pactl(&["list", "short", "sinks"]).await {
+            if sinks.lines().any(|line| {
+                line.split('\t')
+                    .nth(1)
+                    .is_some_and(crate::sources::snapcast::is_hardware_sink)
+            }) {
+                return true;
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+}
+
 async fn wait_for_sink(sink: &str, timeout: std::time::Duration) -> bool {
     let deadline = tokio::time::Instant::now() + timeout;
     loop {

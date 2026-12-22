@@ -24,6 +24,16 @@ use utoipa::OpenApi;
         crate::api::put_config,
         crate::api::list_sources,
         crate::api::list_devices,
+        crate::api::alarms::alarms_list,
+        crate::api::alarms::alarms_create,
+        crate::api::alarms::alarms_update,
+        crate::api::alarms::alarms_delete,
+        crate::api::alarms::alarms_test,
+        crate::api::alarms::alarms_stop,
+        crate::api::alarms::alarms_snooze,
+        crate::api::alarms::sleep_state,
+        crate::api::alarms::sleep_set,
+        crate::api::alarms::sleep_cancel,
         crate::api::airplay::airplay_status,
         crate::api::airplay::airplay_settings,
         crate::api::dab::dab_status,
@@ -89,6 +99,13 @@ use utoipa::OpenApi;
     ),
     components(schemas(
         crate::api::ToolStatus,
+        crate::api::alarms::AlarmsResponse,
+        crate::api::alarms::AlarmUpsertRequest,
+        crate::api::alarms::SleepSetRequest,
+        crate::alarm::Alarm,
+        crate::alarm::AlarmSource,
+        crate::alarm::Ringing,
+        crate::alarm::SleepState,
         crate::api::system::PoweroffStatus,
         crate::api::system::SystemInfo,
         crate::api::update::UpdateStatus,
@@ -136,6 +153,7 @@ use utoipa::OpenApi;
         (name = "multiroom", description = "Snapcast : client, serveur local, partage"),
         (name = "dsp", description = "Égaliseur (module-filter-chain PipeWire, désactivé par défaut)"),
         (name = "boot", description = "Réglages de la carte (config.txt)"),
+        (name = "alarmes", description = "Réveils (DAB+/radio internet) et minuterie d'endormissement"),
     )
 )]
 pub struct ApiDoc;

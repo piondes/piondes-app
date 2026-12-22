@@ -1,4 +1,5 @@
 pub mod airplay;
+pub mod alarms;
 pub mod bluetooth;
 pub mod boot;
 pub mod dab;
@@ -49,6 +50,8 @@ pub struct AppState {
     pub discovery: Arc<crate::discovery::DiscoveryCache>,
     /// Source AirPlay (shairport-sync en sous-processus).
     pub airplay: Arc<sources::airplay::AirplayManager>,
+    /// Réveils programmés et minuterie d'endormissement.
+    pub alarm: Arc<crate::alarm::AlarmManager>,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -59,6 +62,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/devices", get(list_devices))
         .route("/api/sources", get(list_sources))
         .route("/api/ws", get(ws::handler))
+        .merge(alarms::routes())
         .merge(airplay::routes())
         .merge(bluetooth::routes())
         .merge(boot::routes())
@@ -238,6 +242,10 @@ pub(crate) async fn put_config(
             .as_object_mut()
             .expect("la configuration sérialise en objet JSON");
 
+        // Prise de main manuelle sur le volume : abandonne un éventuel
+        // fade-in de réveil en cours.
+        let touches_volume = patch.keys().any(|key| key == "volume");
+
         for (key, value) in patch {
             match key.as_str() {
                 // La clé masquée signifie « inchangée » (elle n'est jamais
@@ -248,6 +256,9 @@ pub(crate) async fn put_config(
                 // Le DSP passe par /api/dsp : son application redémarre
                 // PipeWire, ce ne doit pas survenir d'une fusion générique.
                 "dab_favorites" | "dab_last_scan" | "dab_channel" => {}
+                // Réveils : routes dédiées /api/alarms (validation des
+                // stations favorites, ordonnanceur à réveiller).
+                "alarms" => {}
                 "dsp_enabled" | "dsp_preamp" | "dsp_bands" | "dsp_presets" | "dsp_ir_enabled"
                 | "dsp_ir_path" => {}
                 _ => {
@@ -264,8 +275,10 @@ pub(crate) async fn put_config(
         if let Err(err) = config.save(&state.config_path) {
             return Err(ApiError::Persist(err.to_string()));
         }
-        config.clone()
+        let applied = config.clone();
+        (applied, touches_volume)
     };
+    let (applied, touches_volume) = applied;
 
     // Le volume global vise le DAC (en mode partage, le sink par défaut
     // est le virtuel — le volume ne doit jamais y aller, cf. audio).
@@ -288,6 +301,9 @@ pub(crate) async fn put_config(
 
     let _ = state.events.send(ws::Event::ConfigChanged);
     let _ = state.events.send(ws::Event::VolumeChanged);
+    if touches_volume {
+        state.alarm.cancel_fade().await;
+    }
     Ok(Json(masked_config(applied)))
 }
 
@@ -465,6 +481,17 @@ pub mod tests {
             config_path.clone(),
             events.clone(),
         ));
+        let alarm = Arc::new(crate::alarm::AlarmManager::new(
+            config_path.clone(),
+            config.clone(),
+            events.clone(),
+            dab.clone(),
+            radio.clone(),
+            spotify.clone(),
+            bluetooth.clone(),
+            airplay.clone(),
+            multiroom.clone(),
+        ));
         AppState {
             config_path,
             config,
@@ -477,6 +504,7 @@ pub mod tests {
             dsp,
             discovery: Arc::new(crate::discovery::DiscoveryCache::new()),
             airplay,
+            alarm,
         }
     }
 
