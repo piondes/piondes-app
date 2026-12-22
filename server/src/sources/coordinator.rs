@@ -428,6 +428,11 @@ async fn run_command(
         Command::NotifyActive(kind) => {
             let generation = begin_transition(shared, kind, Phase::Starting).await;
             stop_others(managers, kind).await;
+            // Les sources réellement coupées suivent : sans ça, la phase
+            // de l'ancienne source restait « playing » jusqu'à la
+            // réconciliation (jusqu'à 10 s) et `GET /api/sources`
+            // montrait deux sources actives.
+            mark_others_stopped(shared, kind).await;
             {
                 let mut state = shared.write().await;
                 state.phases.insert(kind, Phase::Playing);
@@ -808,6 +813,70 @@ mod tests {
         let snapshot = coordinator.snapshot().await;
         assert_eq!(snapshot.phases[&SourceKind::Bluetooth], Phase::Stopped);
         assert_eq!(snapshot.active, None);
+    }
+
+    #[tokio::test]
+    async fn push_notifications_are_ordered_last_one_wins() {
+        let coordinator = coordinator();
+        // Deux hooks push quasi simultanés (Bluetooth puis AirPlay) :
+        // traités dans l'ordre d'arrivée, la dernière notification active
+        // sa source et l'exclusivité coupe la précédente.
+        coordinator.notify_active(SourceKind::Bluetooth);
+        coordinator.notify_active(SourceKind::Airplay);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let snapshot = coordinator.snapshot().await;
+        assert_eq!(snapshot.generation, 2);
+        assert_eq!(snapshot.active, Some(SourceKind::Airplay));
+        assert_eq!(snapshot.phases[&SourceKind::Airplay], Phase::Playing);
+        assert_eq!(snapshot.phases[&SourceKind::Bluetooth], Phase::Stopped);
+        assert!(!snapshot.busy);
+    }
+
+    #[tokio::test]
+    async fn queued_hook_during_hung_transition_is_processed_after() {
+        let coordinator = coordinator();
+        let hung = {
+            let coordinator = Arc::clone(&coordinator);
+            tokio::spawn(async move { coordinator.transition(SourceOp::TestHang).await })
+        };
+        // Pendant que la transition bloquée occupe l'acteur (200 ms), un
+        // hook push arrive (Bluetooth) : il ne bloque jamais l'émetteur
+        // (canal non borné) et doit être traité juste après, dans l'ordre.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        coordinator.notify_active(SourceKind::Bluetooth);
+        let hung_result = hung.await.expect("tâche bloquée");
+        assert!(hung_result.is_err(), "l'opération bloquée dépasse le délai");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let snapshot = coordinator.snapshot().await;
+        assert_eq!(snapshot.generation, 2);
+        assert_eq!(snapshot.active, Some(SourceKind::Bluetooth));
+        assert_eq!(snapshot.phases[&SourceKind::Bluetooth], Phase::Playing);
+        assert!(matches!(snapshot.phases[&SourceKind::Dab], Phase::Error(_)));
+        assert!(!snapshot.busy);
+    }
+
+    #[tokio::test]
+    async fn stop_after_failed_start_returns_to_coherent_state() {
+        let coordinator = coordinator();
+        // Démarrage impossible (welle-cli absent en test) : phase Error,
+        // aucune source active.
+        let failed = coordinator
+            .transition(SourceOp::DabPlay {
+                channel: Some("5A".to_string()),
+                sid: "4711".to_string(),
+            })
+            .await;
+        assert!(failed.is_err());
+        // Un arrêt demandé ensuite doit réussir et ramener un état
+        // cohéré : phase Stopped, aucune source active, plus de verrou.
+        coordinator
+            .transition(SourceOp::Stop(SourceKind::Dab))
+            .await
+            .expect("stop après échec");
+        let snapshot = coordinator.snapshot().await;
+        assert_eq!(snapshot.phases[&SourceKind::Dab], Phase::Stopped);
+        assert_eq!(snapshot.active, None);
+        assert!(!snapshot.busy);
     }
 
     #[tokio::test]
