@@ -30,21 +30,32 @@ interface RealtimeConnection {
 const MAX_BACKOFF_MS = 30_000
 const BASE_BACKOFF_MS = 500
 
-export function connectRealtime(handlers: RealtimeHandlers): RealtimeConnection {
+/** Délai avant une nouvelle tentative de connexion : 500 ms × 2^n,
+ * plafonné à 30 s. Exporté pour les tests. */
+export function backoffMs(attempt: number): number {
+  return Math.min(BASE_BACKOFF_MS * 2 ** attempt, MAX_BACKOFF_MS)
+}
+
+/** Fabrique de WebSocket : injectable pour les tests. */
+type SocketFactory = (url: string) => WebSocket
+
+export function connectRealtime(
+  handlers: RealtimeHandlers,
+  createSocket: SocketFactory = (url) => new WebSocket(url),
+): RealtimeConnection {
   let closed = false
   let attempt = 0
   let timer: ReturnType<typeof setTimeout> | null = null
   let socket: WebSocket | null = null
 
   const schedule = () => {
-    const backoff = Math.min(BASE_BACKOFF_MS * 2 ** attempt, MAX_BACKOFF_MS)
-    timer = setTimeout(connect, backoff)
+    timer = setTimeout(connect, backoffMs(attempt))
   }
 
   const connect = () => {
     if (closed) return
     const protocol = location.protocol === 'https:' ? 'wss' : 'ws'
-    socket = new WebSocket(`${protocol}://${location.host}/api/ws`)
+    socket = createSocket(`${protocol}://${location.host}/api/ws`)
 
     socket.addEventListener('open', () => {
       attempt = 0
@@ -66,8 +77,10 @@ export function connectRealtime(handlers: RealtimeHandlers): RealtimeConnection 
 
     socket.addEventListener('close', () => {
       if (!closed) {
-        attempt += 1
+        // Backoff avec le compteur courant (première reconnexion :
+        // 500 ms), puis double pour les suivantes.
         schedule()
+        attempt += 1
       }
     })
 
