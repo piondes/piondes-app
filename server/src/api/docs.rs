@@ -95,6 +95,7 @@ use utoipa::OpenApi;
         crate::api::system::system_info,
         crate::api::update::update_status,
         crate::api::update::update_download,
+        crate::api::update::update_rollback,
         crate::api::update::update_apply,
     ),
     components(schemas(
