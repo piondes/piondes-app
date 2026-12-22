@@ -1,8 +1,15 @@
 # Front sur CDN (GitHub Pages) + découverte multi-Pi — plan
 
-> Branche : `feat/cdn-front-pwa`. Document d'investigation : aucun code
-> n'est implémenté ici. Décision d'aller / ne pas aller après la
-> phase 0.
+> Branche : `feat/cdn-front-pwa`. **Mise à jour : l'option CDN est
+> écartée** (mixed content : un PWA HTTPS ne peut pas parler à un Pi
+> en HTTP — exigeait HTTPS valide + domaine perso, arbitrage négatif
+> pour le moment). Le périmètre retenu est la partie réutilisable :
+> **découverte des autres piondes + switcher**, implémentée dans
+> `discovery.rs` + `/api/devices` + le titre interactif du front.
+> Le reste du document reste l'analyse complète de l'option CDN, pour
+> le jour où on voudrait la rouvrir.
+
+> Document d'investigation initial ci-dessous.
 
 ## Verdict court
 
