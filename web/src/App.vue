@@ -20,6 +20,20 @@ function switchLocale(value: string) {
   }
 }
 
+// Largeur d'écran : sur téléphone, le sélecteur de langue n'affiche que
+// les drapeaux (le texte FR/EN reprend à partir de sm).
+const wide = ref(window.matchMedia('(min-width: 640px)').matches)
+onMounted(() => {
+  const query = window.matchMedia('(min-width: 640px)')
+  query.addEventListener('change', (event) => (wide.value = event.matches))
+})
+/** Libellé d'une option : drapeau seul sur mobile, drapeau + code en sm+. */
+function localeLabel(option: string) {
+  return wide.value
+    ? `${LOCALE_FLAGS[option]} ${option.toUpperCase()}`
+    : LOCALE_FLAGS[option]
+}
+
 // Volume global : pendant le drag, la valeur affichée reste locale —
 // une resynchronisation serveur ne doit pas faire « sauter » le curseur
 // sous le doigt de l'utilisateur.
@@ -115,7 +129,7 @@ onUnmounted(() => {
             @change="switchLocale(($event.target as HTMLSelectElement).value)"
           >
             <option v-for="option in LOCALES" :key="option" :value="option">
-              {{ LOCALE_FLAGS[option] }} {{ option.toUpperCase() }}
+              {{ localeLabel(option) }}
             </option>
           </select>
           <RouterLink
