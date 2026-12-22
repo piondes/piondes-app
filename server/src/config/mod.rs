@@ -216,24 +216,39 @@ impl Config {
         Ok(toml::from_str(&raw)?)
     }
 
-    /// Charge la configuration ; en cas d'absence ou d'erreur, retourne la
-    /// valeur par défaut (premier démarrage ou fichier corrompu).
-    ///
-    /// ATTENTION : si le fallback se déclenche alors que le fichier existe,
-    /// la prochaine sauvegarde l'écrasera avec des valeurs par défaut. Le
-    /// niveau ERROR et la copie `.bak` faite par `save` permettent de s'en
-    /// apercevoir et de récupérer l'ancien fichier.
+    /// Charge la configuration ; en cas d'absence, retourne la valeur par
+    /// défaut (premier démarrage). En cas d'erreur, tente d'abord la copie
+    /// `.bak` (dernière version saine, une sauvegarde en retard) : une
+    /// corruption du fichier principal ne doit repartir ni de zéro, ni
+    /// détruire la seule copie récupérable.
     pub fn load_or_default(path: &Path) -> Self {
         match Self::load(path) {
             Ok(config) => config,
             Err(err) => {
                 if path.exists() {
-                    tracing::error!(
-                        path = %path.display(),
-                        error = %err,
-                        "fichier de configuration illisible : valeurs par défaut chargées. \
-                         L'ancien fichier est recopié en .bak à la prochaine sauvegarde."
-                    );
+                    let backup = Self::backup_path(path);
+                    match Self::load(&backup) {
+                        Ok(restored) => {
+                            tracing::error!(
+                                path = %path.display(),
+                                backup = %backup.display(),
+                                error = %err,
+                                "fichier de configuration illisible : restauration \
+                                 de la copie .bak (une sauvegarde en retard)"
+                            );
+                            return restored;
+                        }
+                        Err(backup_err) => {
+                            tracing::error!(
+                                path = %path.display(),
+                                backup = %backup.display(),
+                                error = %err,
+                                backup_error = %backup_err,
+                                "fichier de configuration illisible et .bak \
+                                 indisponible : valeurs par défaut chargées"
+                            );
+                        }
+                    }
                 } else {
                     tracing::info!(path = %path.display(), "aucune configuration : premier démarrage");
                 }
@@ -255,7 +270,8 @@ impl Config {
     /// Persiste la configuration :
     /// 1. recopie le fichier existant en `<chemin>.bak` (récupération : un
     ///    binaire ancien qui ignore des champs récents, ou une corruption,
-    ///    ne détruit plus définitivement les données) ;
+    ///    ne détruit plus définitivement les données) — sauf si le fichier
+    ///    courant est illisible : le .bak sain est alors conservé ;
     /// 2. écrit dans un fichier temporaire puis renomme (écriture atomique :
     ///    jamais de fichier tronqué si le processus meurt au milieu) ;
     /// 3. le temporaire est créé en 0600 (config privée du propriétaire)
@@ -270,11 +286,38 @@ impl Config {
         }
         if path.exists() {
             let backup = Self::backup_path(path);
-            if let Err(err) = std::fs::copy(path, &backup) {
+            // Ne recouvre le .bak qu'avec un fichier sain : si le fichier
+            // courant est corrompu, le .bak existant (dernière version
+            // lisible) est plus précieux que lui — on le conserve et le
+            // rename ci-dessous remplace le fichier corrompu.
+            let current_is_readable = std::fs::read_to_string(path)
+                .ok()
+                .and_then(|raw| toml::from_str::<Self>(&raw).ok())
+                .is_some();
+            if current_is_readable {
+                if let Err(err) = std::fs::copy(path, &backup) {
+                    tracing::warn!(
+                        backup = %backup.display(),
+                        error = %err,
+                        "impossible de recopier la configuration en .bak"
+                    );
+                } else {
+                    // Le .bak contient les mêmes données privées (clé
+                    // Soloist, PIN FSAPI) que le principal : 0600 aussi,
+                    // même si le fichier d'origine avait un mode plus laxe.
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = std::fs::set_permissions(
+                            &backup,
+                            std::fs::Permissions::from_mode(0o600),
+                        );
+                    }
+                }
+            } else {
                 tracing::warn!(
                     backup = %backup.display(),
-                    error = %err,
-                    "impossible de recopier la configuration en .bak"
+                    "fichier de configuration courant illisible : .bak conservé"
                 );
             }
         }
@@ -476,6 +519,107 @@ mod tests {
     }
 
     #[test]
+    fn corrupted_main_falls_back_to_backup_on_load() {
+        // Restauration après corruption (CONF-01) : le fichier principal
+        // est illisible, le .bak contient l'avant-dernière version saine —
+        // on la restaure au lieu de repartir des valeurs par défaut.
+        let path = temp_config_path("corrupt-load");
+        let backup = Config::backup_path(&path);
+        let first = Config {
+            volume: 42,
+            ..Config::default()
+        };
+        first.save(&path).expect("première sauvegarde");
+        let second = Config {
+            volume: 50,
+            ..Config::default()
+        };
+        second.save(&path).expect("seconde sauvegarde");
+        // .bak = volume 42, principal = volume 50. On corrompt le principal.
+        std::fs::write(&path, "ceci n'est pas du toml {{{").expect("corruption");
+
+        let restored = Config::load_or_default(&path);
+        assert_eq!(restored.volume, 42, "le .bak sain doit être restauré");
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&backup);
+    }
+
+    #[test]
+    fn save_with_corrupted_main_preserves_backup() {
+        // Sans la garde : la sauvegarde recopiait le fichier corrompu
+        // dans le .bak et détruisait la seule copie récupérable (CONF-01).
+        let path = temp_config_path("corrupt-save");
+        let backup = Config::backup_path(&path);
+        let first = Config {
+            volume: 42,
+            ..Config::default()
+        };
+        first.save(&path).expect("première sauvegarde");
+        let second = Config {
+            volume: 50,
+            ..Config::default()
+        };
+        second.save(&path).expect("seconde sauvegarde");
+        std::fs::write(&path, "pas du toml du tout").expect("corruption");
+
+        let third = Config {
+            volume: 60,
+            ..Config::default()
+        };
+        third.save(&path).expect("sauvegarde après corruption");
+        // Le .bak garde l'avant-dernière version saine (pas le fichier
+        // corrompu) et le principal repart de la nouvelle génération.
+        let previous = Config::load(&backup).expect(".bak intact");
+        assert_eq!(previous.volume, 42);
+        let current = Config::load(&path).expect("principal réparé");
+        assert_eq!(current.volume, 60);
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&backup);
+    }
+
+    #[test]
+    fn concurrent_saves_leave_valid_file_and_no_tmp() {
+        // Écritures concurrentes sur un même chemin (CONF-01) : le nom
+        // temporaire unique évite la collision, le dernier rename gagne,
+        // le fichier final est toujours complet et lisible, aucun .tmp
+        // ne traîne.
+        let path = temp_config_path("concurrent");
+        let mut joins = Vec::new();
+        for worker in 0..8u32 {
+            let path = path.clone();
+            joins.push(std::thread::spawn(move || {
+                for round in 0..20u32 {
+                    let config = Config {
+                        volume: ((worker * 100 + round) % 101) as u8,
+                        ..Config::default()
+                    };
+                    config.save(&path).expect("sauvegarde concurrente");
+                }
+            }));
+        }
+        for join in joins {
+            join.join().expect("travailleur");
+        }
+        let final_config = Config::load(&path).expect("fichier final complet et lisible");
+        assert!(final_config.volume <= 100);
+        let dir = path.parent().expect("répertoire");
+        let leftovers: Vec<_> = std::fs::read_dir(dir)
+            .expect("lecture du répertoire")
+            .flatten()
+            .filter(|entry| {
+                let name = entry.file_name();
+                name.to_string_lossy().contains("concurrent")
+                    && name.to_string_lossy().ends_with(".tmp")
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "pas de .tmp résiduel");
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(Config::backup_path(&path));
+    }
+
+    #[test]
     fn save_keeps_previous_generation_as_backup() {
         let path = temp_config_path("backup");
         let backup = Config::backup_path(&path);
@@ -519,6 +663,19 @@ mod tests {
             .mode()
             & 0o777;
         assert_eq!(mode, 0o600, "la configuration doit être en 0600");
+        // Le .bak contient les mêmes données privées : 0600 aussi, même
+        // si le fichier d'origine avait un mode plus laxe (CONF-01).
+        config
+            .save(&path)
+            .expect("seconde sauvegarde (crée le .bak)");
+        let backup = Config::backup_path(&path);
+        let backup_mode = std::fs::metadata(&backup)
+            .expect("métadonnées du .bak")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(backup_mode, 0o600, "le .bak doit être en 0600");
+        let _ = std::fs::remove_file(&backup);
         // Aucun temporaire traînant dans le répertoire.
         let dir = path.parent().expect("répertoire");
         let leftovers: Vec<_> = std::fs::read_dir(dir)
