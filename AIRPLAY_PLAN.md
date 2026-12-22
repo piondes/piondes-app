@@ -67,19 +67,48 @@ d'activation/désactivation (phase 3).
 
 ## Phases
 
-- **Phase 0 — spike sur Pi réel (gate go/no-go)** :
-  - `apt install shairport-sync` sur aarch64 **et** armhf (Pi 1/2) ;
-    vérifier les backends compilés (`shairport-sync -h`) ;
-  - désactiver l'unité du paquet, lancer le binaire avec `-a <nom>` et
-    le backend PipeWire ; streamer depuis un iPhone/iTunes ;
-  - vérifier : sink-input visible (nom du flux), avahi-daemon actif,
-    annonce `_raop._tcp` visible (`avahi-browse`),
-    cohabitation avec notre annonce SSDP/UNDOK (ports distincts :
-    mDNS 5353 vs SSDP 1900 — aucun conflit attendu) ;
-  - mesurer la latence ressentie et le CPU au stream sur Pi 2 ;
-  - choisir le canal d'état (sink-input vs scripts d'événement) ;
-  - **No-go si** : le paquet Debian trixie n'expose pas de backend
-    PipeWire/Pulse utilisable → compilation à charge (arbitrage).
+- **Phase 0 — spike sur Pi réel : GO (validé le 22/12 sur moodesalon)** :
+  - **Backend** : le paquet Debian 4.3.7 n'inclut pas le backend
+    PipeWire (choix du mainteneur dans `debian/rules`). **Compilation
+    5.9 depuis git** retenue : `./configure --with-pipewire
+    --with-avahi --with-ssl=openssl --with-hammerton
+    --without-configfiles` (le nom du backend est `pipewire`, pas
+    `pw` ; Hammerton = décodeur ALAC classique, 373 Ko, FFmpeg par
+    défaut évité — il est devenu requis par défaut en 5.x mais
+    `--without-ffmpeg --with-hammerton` suffit). Dépendances :
+    libpipewire-0.3-dev, libpopt-dev, libdaemon-dev,
+    libavahi-client-dev, libconfig-dev, libsndfile-dev,
+    autoconf/automake/libtool. Build quelques minutes sur Pi 4.
+  - **Client de test sans iPhone** : le muxer raop de ffmpeg n'existe
+    plus (retiré du projet). **pyatv** (`atvremote`, protocole RAOP)
+    fonctionne : scan → `PiOndesSalon` (_raop._tcp, port 5000, sans
+    appairage) ; syntaxe `stream_file=<chemin>` (pas d'espace) et
+    `--id` obligatoire ; shim asyncio requis sur Python 3.14.
+  - **Chemin audio validé de bout en bout** (mesures Goertzel au
+    monitor du sink DSP, canal désentrelacé) : ton 440 Hz envoyé par
+    pyatv → RTSP/PCM détecté par shairport (« uncompressed PCM
+    stream detected ») → RTP reçu (ancres NTP, 44100 fps) → sink-input
+    44,1 kHz créé sur le sink par défaut `piondes_dsp` → **la chaîne
+    DSP est traversée gratuitement** (épinglage du défaut fonctionne
+    pour le flux shairport) → DAC. Amplitude 44,1 à 440 Hz, ~0 aux
+    autres fréquences. Piège de mesure : analyser le flux stéréo
+    entrelacé comme un canal unique divise la fréquence apparente
+    par deux.
+  - **Chaîne de volume comprise** : shairport applique le volume de
+    session AirPlay (pyatv impose −20,1 dB initial + son propre
+    volume logiciel → niveau mesuré faible, attendu) ; le sink-input
+    shairport porte son volume (~81 %). Un vrai client envoie son
+    volume. **Décision de conception phase 1** : garder le volume
+    AirPlay actif par défaut (le slider iPhone fonctionne), mais
+    exposer `airplay_ignore_volume` pour que le volume piondes reste
+    la seule référence.
+  - **CPU** : négligeable (0,2 % moyen du processus en stream sur
+    Pi 4). **mDNS/avahi** : annonce `_raop._tcp` vérifiée depuis le
+    réseau. Ports sans conflit avec notre SSDP/UNDOK (5353 vs 1900).
+  - Reste en suspens : validation avec un vrai appareil Apple (aucun
+    iPhone disponible — un appareil Android avec app AirPlay peut
+    jouer ce rôle plus tard) ; build armhf (Pi 2) à faire à
+    l'intégration avec les mêmes flags.
 - **Phase 1 — AirPlay complet** : manager + config + `GET/PUT
   /api/airplay` + vue front + exclusivité + persistance + événement WS.
   Validation : stream iPhone, bascule radio→AirPlay→radio, DSP actif,
