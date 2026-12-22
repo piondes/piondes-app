@@ -77,7 +77,9 @@ Deux étapes : flasher l'image, laisser Ansible installer le reste.
 Le guide complet (variables, inventaire, vérification, DAC, pilotage
 UNDOK/MCP, mise à jour, dépannage) se trouve dans
 [INSTALL_FR.md](INSTALL_FR.md) (version anglaise :
-[INSTALL.md](INSTALL.md)).
+[INSTALL.md](INSTALL.md)). Pour contribuer — compilation, tests,
+cross-compilation, accès à l'OpenAPI/Swagger UI, processus de release —
+voir [Development.md](Development.md) (en anglais).
 
 1. Flashez **Raspberry Pi OS Lite (Debian 13 Trixie)** avec
    [Raspberry Pi Imager](https://www.raspberrypi.com/software/) —

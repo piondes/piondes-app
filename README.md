@@ -76,7 +76,9 @@ Browser ──── HTTP/WS ───> piondes (Rust)
 Two steps: flash the image, let Ansible install the rest.
 The full guide (variables, inventory, verification, DAC, UNDOK/MCP
 control, updating, troubleshooting) is in [INSTALL.md](INSTALL.md)
-(French version: [INSTALL_FR.md](INSTALL_FR.md)).
+(French version: [INSTALL_FR.md](INSTALL_FR.md)). To contribute —
+building, testing, cross-compiling, OpenAPI/Swagger UI access, release
+process — see [Development.md](Development.md).
 
 1. Flash **Raspberry Pi OS Lite (Debian 13 Trixie)** with
    [Raspberry Pi Imager](https://www.raspberrypi.com/software/) —
