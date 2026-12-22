@@ -21,12 +21,8 @@ use tokio::sync::{Mutex, Notify, RwLock};
 use crate::api::ws::Event;
 use crate::audio;
 use crate::config::Config;
-use crate::sources::airplay::AirplayManager;
-use crate::sources::bluetooth::BluetoothManager;
-use crate::sources::dab::DabManager;
-use crate::sources::radio::RadioManager;
+use crate::sources::coordinator::SourceOp;
 use crate::sources::snapcast::MultiroomManager;
-use crate::sources::spotify::SpotifyManager;
 use crate::sources::SourceKind;
 
 /// Durée du fade-in d'un réveil (secondes).
@@ -199,11 +195,9 @@ pub struct AlarmManager {
     config_path: PathBuf,
     config: Arc<RwLock<Config>>,
     events: tokio::sync::broadcast::Sender<Event>,
-    dab: Arc<DabManager>,
-    radio: Arc<RadioManager>,
-    spotify: Arc<SpotifyManager>,
-    bluetooth: Arc<BluetoothManager>,
-    airplay: Arc<AirplayManager>,
+    /// Toutes les transitions de lecture (exclusivité, démarrage,
+    /// coupes de fin de réveil/sleep) passent par le coordinateur.
+    coordinator: Arc<crate::sources::coordinator::SourceCoordinator>,
     multiroom: Arc<MultiroomManager>,
     notify: Notify,
     /// Partagé avec la tâche de fade (d'où l'Arc).
@@ -211,27 +205,18 @@ pub struct AlarmManager {
 }
 
 impl AlarmManager {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         config_path: PathBuf,
         config: Arc<RwLock<Config>>,
         events: tokio::sync::broadcast::Sender<Event>,
-        dab: Arc<DabManager>,
-        radio: Arc<RadioManager>,
-        spotify: Arc<SpotifyManager>,
-        bluetooth: Arc<BluetoothManager>,
-        airplay: Arc<AirplayManager>,
+        coordinator: Arc<crate::sources::coordinator::SourceCoordinator>,
         multiroom: Arc<MultiroomManager>,
     ) -> Self {
         Self {
             config_path,
             config,
             events,
-            dab,
-            radio,
-            spotify,
-            bluetooth,
-            airplay,
+            coordinator,
             multiroom,
             notify: Notify::new(),
             inner: Arc::new(Mutex::new(Inner::default())),
@@ -306,8 +291,14 @@ impl AlarmManager {
         if !had {
             return false;
         }
-        self.dab.stop_playback().await;
-        self.radio.stop_playback().await;
+        let _ = self
+            .coordinator
+            .transition(SourceOp::Stop(SourceKind::Dab))
+            .await;
+        let _ = self
+            .coordinator
+            .transition(SourceOp::Stop(SourceKind::Radio))
+            .await;
         if let Some(volume) = restore_volume {
             self.apply_volume(volume).await;
         }
@@ -333,8 +324,14 @@ impl AlarmManager {
             inner.fade_generation += 1;
             ringing.alarm.id
         };
-        self.dab.stop_playback().await;
-        self.radio.stop_playback().await;
+        let _ = self
+            .coordinator
+            .transition(SourceOp::Stop(SourceKind::Dab))
+            .await;
+        let _ = self
+            .coordinator
+            .transition(SourceOp::Stop(SourceKind::Radio))
+            .await;
         tracing::info!(alarm = %alarm_id, minutes = SNOOZE_MINUTES, "réveil reporté");
         let _ = self.events.send(Event::SourceChanged);
         let _ = self.events.send(Event::AlarmChanged);
@@ -482,29 +479,27 @@ impl AlarmManager {
             AlarmSource::Dab => SourceKind::Dab,
             AlarmSource::Radio => SourceKind::Radio,
         };
-        // Exclusivité : symétrique de `api::stop_other_sources`.
-        match kind {
-            SourceKind::Dab => {
-                self.spotify.pause_if_playing().await;
-                self.radio.stop_playback().await;
-                self.bluetooth.stop_playback().await;
-                self.airplay.stop_playback().await;
-            }
-            SourceKind::Radio => {
-                self.spotify.pause_if_playing().await;
-                self.dab.stop_playback().await;
-                self.bluetooth.stop_playback().await;
-                self.airplay.stop_playback().await;
-            }
-            _ => unreachable!("un réveil ne joue que DAB+ ou radio internet"),
-        }
+        // Exclusivité et lecture via le coordinateur des sources : la
+        // transition du réveil est sérialisée avec celles des requêtes
+        // REST/MCP et des hooks push.
         let played = match alarm.source {
             AlarmSource::Dab => match (&alarm.dab_channel, &alarm.dab_sid) {
-                (Some(channel), Some(sid)) => self.dab.play(Some(channel), sid).await.is_ok(),
+                (Some(channel), Some(sid)) => self
+                    .coordinator
+                    .transition(SourceOp::DabPlay {
+                        channel: Some(channel.clone()),
+                        sid: sid.clone(),
+                    })
+                    .await
+                    .is_ok(),
                 _ => false,
             },
             AlarmSource::Radio => match &alarm.radio_url {
-                Some(url) => self.radio.play(url).await.is_ok(),
+                Some(url) => self
+                    .coordinator
+                    .transition(SourceOp::RadioPlay { url: url.clone() })
+                    .await
+                    .is_ok(),
                 None => false,
             },
         };
@@ -579,13 +574,20 @@ impl AlarmManager {
         tracing::info!(?kind, "sleep timer : source arrêtée");
         match kind {
             SourceKind::Dab => {
-                self.dab.stop_playback().await;
+                let _ = self
+                    .coordinator
+                    .transition(SourceOp::Stop(SourceKind::Dab))
+                    .await;
             }
             SourceKind::Radio => {
-                self.radio.stop_playback().await;
+                let _ = self
+                    .coordinator
+                    .transition(SourceOp::Stop(SourceKind::Radio))
+                    .await;
             }
             SourceKind::Spotify => {
-                self.spotify.pause_if_playing().await;
+                // Pause (reprenable), sans tuer Soloist.
+                let _ = self.coordinator.transition(SourceOp::SpotifyPause).await;
             }
             // Bluetooth/AirPlay/multiroom : récepteurs pilotés depuis
             // l'extérieur, rien à couper localement.

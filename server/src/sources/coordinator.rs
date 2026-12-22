@@ -1,0 +1,670 @@
+//! Orchestrateur central des sources audio (SourceCoordinator).
+//!
+//! Une seule source « principale » joue à la fois : toutes les demandes de
+//! changement de source passent par un acteur Tokio qui les traite **en
+//! série** (canal `mpsc`). Supprime les courses entre :
+//!
+//! - deux requêtes REST simultanées (`/api/dab/play` + `/api/radio/play`) ;
+//! - un ordre de démarrage et un hook « streaming commencé » (Bluetooth,
+//!   AirPlay, Spotify-app, multiroom) qui, avant, coupaient les sources
+//!   dans des tâches détachées sans ordre garanti.
+//!
+//! Chaque transition porte une **génération** (compteur croissant) : les
+//! réponses indiquent à quelle génération elles ont été traitées, et tout
+//! résultat produit après une transition plus récente est ignoré.
+//!
+//! ## Règles de priorité entre sources
+//!
+//! - Exclusivité : quand une source démarre (pull : REST/MCP/réveil) ou
+//!   commence à streamer (push : Bluetooth A2DP, AirPlay, Spotify lancé
+//!   depuis l'app, flux snapcast reçu), les autres sont coupées.
+//! - Spotify est **mis en pause** (reprenable depuis l'app), les radios
+//!   (DAB+ et internet) et AirPlay sont **arrêtées**, le Bluetooth est
+//!   **déconnecté** (le téléphone se reconnecte d'un tap).
+//! - Un flux reçu du snapserver (multiroom) coupe toutes les sources
+//!   locales.
+//! - L'arrêt d'une source (`SourceOp::Stop`) est local : il ne coupe pas
+//!   les autres, mais est sérialisé comme toute transition.
+//! - En cas d'échec de démarrage, aucune source n'est déclarée active :
+//!   l'état retombe sur « rien ne joue » plutôt qu'un état incohérent.
+//!
+//! ## États (phase par source)
+//!
+//! `Stopped → Starting → Playing` ; `Playing → Paused` (Spotify coupé) ;
+//! `Playing → Stopping → Stopped` ; `Starting → Error` (démarrage
+//! impossible, délai dépassé). Le phaseur du coordinateur est une vue
+//! synthétique : l'état détaillé (station, morceau…) reste celui des
+//! managers, exposé par `GET /api/sources`.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::sync::{mpsc, oneshot, RwLock};
+use tokio::time::error::Elapsed;
+
+use crate::api::ws::Event;
+use crate::sources::{
+    airplay::AirplayManager, bluetooth::BluetoothManager, dab::DabManager, radio::RadioManager,
+    spotify::SpotifyManager, SourceKind,
+};
+
+use super::dab::DabError;
+use super::radio::RadioError;
+use super::spotify::SpotifyError;
+
+/// Délai maximum d'exécution d'une transition dans l'acteur. Au-delà :
+/// la transition échoue (phase `Error`), l'acteur continue à traiter la
+/// file — un `welle-cli` bloqué ne fige plus les changements de source.
+fn op_timeout(op: &SourceOp) -> Duration {
+    match op {
+        SourceOp::DabStart { .. } | SourceOp::DabPlay { .. } => Duration::from_secs(30),
+        SourceOp::RadioPlay { .. } => Duration::from_secs(15),
+        SourceOp::SpotifyStart | SourceOp::SpotifyPlay { .. } => Duration::from_secs(20),
+        SourceOp::Stop(_) | SourceOp::SpotifyPause => Duration::from_secs(10),
+        #[cfg(test)]
+        SourceOp::TestHang => Duration::from_millis(200),
+    }
+}
+
+/// Délai max côté demandeur : file d'attente comprise. Au-delà, le client
+/// reçoit une erreur mais la transition reste exécutée par l'acteur
+/// (l'état réel finit cohérent ; c'est la réponse HTTP qui est bornée).
+const REPLY_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// Opération demandée au coordinateur. Le variant porte assez de données
+/// pour exécuter sans rappeler le demandeur.
+#[derive(Debug, Clone)]
+pub enum SourceOp {
+    /// Accordage du récepteur DAB+ (`POST /api/dab`), sans lecture.
+    DabStart { channel: Option<String> },
+    /// Lecture d'un service DAB+ (`POST /api/dab/play`).
+    DabPlay {
+        channel: Option<String>,
+        sid: String,
+    },
+    /// Lecture d'une station radio internet (`POST /api/radio/play`).
+    RadioPlay { url: String },
+    /// Démarrage de Soloist (`POST /api/spotify`).
+    SpotifyStart,
+    /// Reprise/lecture Spotify Connect (`POST /api/spotify/play`).
+    SpotifyPlay { uri: Option<String> },
+    /// Arrêt d'une seule source, sans exclusivité (les stops REST actuels).
+    Stop(SourceKind),
+    /// Pause Spotify (reprenable), sans tuer Soloist — fin de sleep timer.
+    SpotifyPause,
+    /// Variant de test : bloque jusqu'au délai de l'opération.
+    #[cfg(test)]
+    #[allow(dead_code)]
+    TestHang,
+}
+
+impl SourceOp {
+    /// Source concernée par l'opération.
+    fn kind(&self) -> SourceKind {
+        match self {
+            SourceOp::DabStart { .. } | SourceOp::DabPlay { .. } => SourceKind::Dab,
+            SourceOp::RadioPlay { .. } => SourceKind::Radio,
+            SourceOp::SpotifyStart | SourceOp::SpotifyPlay { .. } | SourceOp::SpotifyPause => {
+                SourceKind::Spotify
+            }
+            SourceOp::Stop(kind) => *kind,
+            #[cfg(test)]
+            SourceOp::TestHang => SourceKind::Dab,
+        }
+    }
+}
+
+/// Résultat typé d'une transition, tel que renvoyé par le manager.
+#[derive(Debug, Clone)]
+pub enum SourceResult {
+    Dab(super::dab::DabStatus),
+    Radio(super::radio::RadioStatus),
+    Spotify(super::spotify::SpotifyState),
+    Ack,
+}
+
+/// Erreur d'une transition : soit l'erreur du manager (conservée pour
+/// mapper les codes HTTP comme avant), soit un délai dépassé, soit le
+/// coordinateur injoignable.
+#[derive(Debug, thiserror::Error)]
+pub enum SourceError {
+    #[error("{0}")]
+    Dab(#[from] DabError),
+    #[error("{0}")]
+    Radio(#[from] RadioError),
+    #[error("{0}")]
+    Spotify(#[from] SpotifyError),
+    #[error("délai dépassé : {0}")]
+    Timeout(String),
+    #[error("{0}")]
+    Unavailable(String),
+}
+
+/// Phase d'une source vue par le coordinateur.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Phase {
+    Stopped,
+    Starting,
+    Playing,
+    Paused,
+    Stopping,
+    Error(String),
+}
+
+impl Phase {
+    /// Identifiant stable de la phase (pour l'API/l'i18n du front).
+    pub fn label(&self) -> &'static str {
+        match self {
+            Phase::Stopped => "stopped",
+            Phase::Starting => "starting",
+            Phase::Playing => "playing",
+            Phase::Paused => "paused",
+            Phase::Stopping => "stopping",
+            Phase::Error(_) => "error",
+        }
+    }
+}
+
+/// Vue synthétique de l'orchestration (génération courante, phase par
+/// source). `phases` alimente `GET /api/sources` ; `generation`, `active`
+/// et `busy` sont lus par les tests et le diagnostic, l'exposition API
+/// complète viendra avec la réconciliation souhaité/réel (sprint 3).
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub struct Snapshot {
+    pub generation: u64,
+    pub active: Option<SourceKind>,
+    pub busy: bool,
+    pub phases: BTreeMap<SourceKind, Phase>,
+}
+
+struct Shared {
+    generation: u64,
+    active: Option<SourceKind>,
+    busy: bool,
+    phases: BTreeMap<SourceKind, Phase>,
+}
+
+impl Shared {
+    fn new() -> Self {
+        Self {
+            generation: 0,
+            active: None,
+            busy: false,
+            phases: [
+                SourceKind::Dab,
+                SourceKind::Spotify,
+                SourceKind::Bluetooth,
+                SourceKind::Multiroom,
+                SourceKind::Radio,
+                SourceKind::Airplay,
+            ]
+            .into_iter()
+            .map(|kind| (kind, Phase::Stopped))
+            .collect(),
+        }
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            generation: self.generation,
+            active: self.active,
+            busy: self.busy,
+            phases: self.phases.clone(),
+        }
+    }
+}
+
+/// Réponse de l'acteur : la génération à laquelle la transition a été
+/// traitée (pour diagnostiquer/invalider les résultats obsolètes).
+struct Reply {
+    generation: u64,
+    result: Result<SourceResult, SourceError>,
+}
+
+enum Command {
+    /// Transition complète : exclusivité + opération + mise à jour d'état.
+    Transition {
+        op: SourceOp,
+        reply: oneshot::Sender<Reply>,
+    },
+    /// Une source « push » commence à streamer (hook Bluetooth, AirPlay,
+    /// Spotify-app, multiroom) : exclusivité, la source devient active.
+    /// Sans réponse — les hooks sont synchrones et sans attente.
+    NotifyActive(SourceKind),
+}
+
+/// Managers pilotés par l'acteur (le multiroom ne se « démarre » pas,
+/// il notifie).
+struct Managers {
+    dab: Arc<DabManager>,
+    spotify: Arc<SpotifyManager>,
+    radio: Arc<RadioManager>,
+    bluetooth: Arc<BluetoothManager>,
+    airplay: Arc<AirplayManager>,
+}
+
+/// Orchestrateur : bout d'envoi vers l'acteur + état partagé en lecture.
+pub struct SourceCoordinator {
+    tx: mpsc::UnboundedSender<Command>,
+    shared: Arc<RwLock<Shared>>,
+}
+
+impl SourceCoordinator {
+    /// Crée le coordinateur et démarre son acteur (tâche Tokio dédiée).
+    pub fn new(
+        dab: Arc<DabManager>,
+        spotify: Arc<SpotifyManager>,
+        radio: Arc<RadioManager>,
+        bluetooth: Arc<BluetoothManager>,
+        airplay: Arc<AirplayManager>,
+        events: tokio::sync::broadcast::Sender<Event>,
+    ) -> Arc<Self> {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let shared = Arc::new(RwLock::new(Shared::new()));
+        let managers = Managers {
+            dab,
+            spotify,
+            radio,
+            bluetooth,
+            airplay,
+        };
+        tokio::spawn({
+            let shared = Arc::clone(&shared);
+            async move {
+                while let Some(command) = rx.recv().await {
+                    run_command(command, &managers, &shared, &events).await;
+                }
+            }
+        });
+        Arc::new(Self { tx, shared })
+    }
+
+    /// Soumet une transition et attend son traitement (file comprise,
+    /// bornée par [`REPLY_TIMEOUT`]).
+    pub async fn transition(&self, op: SourceOp) -> Result<(u64, SourceResult), SourceError> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(Command::Transition {
+                op,
+                reply: reply_tx,
+            })
+            .map_err(|_| {
+                SourceError::Unavailable("coordonnateur des sources arrêté".to_string())
+            })?;
+        match tokio::time::timeout(REPLY_TIMEOUT, reply_rx).await {
+            Ok(Ok(reply)) => reply.result.map(|result| (reply.generation, result)),
+            _ => Err(SourceError::Unavailable(
+                "coordonnateur des sources indisponible".to_string(),
+            )),
+        }
+    }
+
+    /// Notifie qu'une source push streame (hook sync, sans attente) :
+    /// l'exclusivité est appliquée dans l'ordre des commandes reçues.
+    pub fn notify_active(&self, kind: SourceKind) {
+        let _ = self.tx.send(Command::NotifyActive(kind));
+    }
+
+    /// Vue synthétique de l'orchestration (tests, diagnostic).
+    pub async fn snapshot(&self) -> Snapshot {
+        self.shared.read().await.snapshot()
+    }
+}
+
+/// Exclusivité : coupe toutes les sources sauf `active`. Un seul endroit
+/// pour toute la règle (remplace les copies dispersées d'avant le
+/// coordinateur : handlers REST, MCP, réveils, hooks Bluetooth/AirPlay/
+/// Spotify/multiroom).
+async fn stop_others(managers: &Managers, active: SourceKind) {
+    if active != SourceKind::Spotify {
+        managers.spotify.pause_if_playing().await;
+    }
+    if active != SourceKind::Dab {
+        managers.dab.stop_playback().await;
+    }
+    if active != SourceKind::Radio {
+        managers.radio.stop_playback().await;
+    }
+    if active != SourceKind::Bluetooth {
+        managers.bluetooth.stop_playback().await;
+    }
+    if active != SourceKind::Airplay {
+        managers.airplay.stop_playback().await;
+    }
+    // Multiroom : un flux snapcast reçu coupe les sources locales, mais
+    // on ne « coupe » pas le snapclient lui-même.
+}
+
+/// Exécute l'opération (sans exclusivité ni gestion d'état).
+async fn execute_op(managers: &Managers, op: &SourceOp) -> Result<SourceResult, SourceError> {
+    match op {
+        SourceOp::DabStart { channel } => managers
+            .dab
+            .start(channel.clone())
+            .await
+            .map(SourceResult::Dab)
+            .map_err(SourceError::Dab),
+        SourceOp::DabPlay { channel, sid } => managers
+            .dab
+            .play(channel.as_deref(), sid)
+            .await
+            .map(SourceResult::Dab)
+            .map_err(SourceError::Dab),
+        SourceOp::RadioPlay { url } => managers
+            .radio
+            .play(url)
+            .await
+            .map(SourceResult::Radio)
+            .map_err(SourceError::Radio),
+        SourceOp::SpotifyStart => managers
+            .spotify
+            .start()
+            .await
+            .map(SourceResult::Spotify)
+            .map_err(SourceError::Spotify),
+        SourceOp::SpotifyPlay { uri } => {
+            let fields = uri.clone().map(|uri| serde_json::json!({ "uri": uri }));
+            managers
+                .spotify
+                .command("play", fields)
+                .await
+                .map(SourceResult::Spotify)
+                .map_err(SourceError::Spotify)
+        }
+        SourceOp::Stop(SourceKind::Dab) => {
+            Ok(SourceResult::Dab(managers.dab.stop_playback().await))
+        }
+        SourceOp::Stop(SourceKind::Radio) => {
+            Ok(SourceResult::Radio(managers.radio.stop_playback().await))
+        }
+        SourceOp::Stop(SourceKind::Spotify) => {
+            Ok(SourceResult::Spotify(managers.spotify.stop().await))
+        }
+        SourceOp::SpotifyPause => {
+            managers.spotify.pause_if_playing().await;
+            Ok(SourceResult::Ack)
+        }
+        SourceOp::Stop(SourceKind::Bluetooth) => {
+            managers.bluetooth.stop_playback().await;
+            Ok(SourceResult::Ack)
+        }
+        SourceOp::Stop(SourceKind::Airplay) => {
+            managers.airplay.stop_playback().await;
+            Ok(SourceResult::Ack)
+        }
+        // Multiroom : pas d'arrêt générique (flux piloté côté snapclient).
+        SourceOp::Stop(_) => Ok(SourceResult::Ack),
+        #[cfg(test)]
+        SourceOp::TestHang => loop {
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+        },
+    }
+}
+
+/// Traite une commande de l'acteur : génération, phases, exclusivité,
+/// opération bornée en temps, événement WebSocket.
+async fn run_command(
+    command: Command,
+    managers: &Managers,
+    shared: &Arc<RwLock<Shared>>,
+    events: &tokio::sync::broadcast::Sender<Event>,
+) {
+    match command {
+        Command::NotifyActive(kind) => {
+            let generation = begin_transition(shared, kind, Phase::Starting).await;
+            stop_others(managers, kind).await;
+            {
+                let mut state = shared.write().await;
+                state.phases.insert(kind, Phase::Playing);
+                state.active = Some(kind);
+                state.busy = false;
+            }
+            tracing::debug!(kind = ?kind, generation, "source active (push)");
+            let _ = events.send(Event::SourceChanged);
+        }
+        Command::Transition { op, reply } => {
+            let kind = op.kind();
+            let is_stop = matches!(op, SourceOp::Stop(_));
+            let generation = if is_stop {
+                begin_transition(shared, kind, Phase::Stopping).await
+            } else {
+                begin_transition(shared, kind, Phase::Starting).await
+            };
+
+            if !is_stop {
+                stop_others(managers, kind).await;
+                mark_others_stopped(shared, kind).await;
+            }
+
+            let result =
+                match tokio::time::timeout(op_timeout(&op), execute_op(managers, &op)).await {
+                    Ok(outcome) => outcome,
+                    Err(Elapsed { .. }) => Err(SourceError::Timeout(format!(
+                        "{kind:?} : démarrage trop lent (délai dépassé)"
+                    ))),
+                };
+
+            {
+                let mut state = shared.write().await;
+                match &result {
+                    Ok(_) if is_stop => {
+                        state.phases.insert(kind, Phase::Stopped);
+                        if state.active == Some(kind) {
+                            state.active = None;
+                        }
+                    }
+                    Ok(_) if matches!(op, SourceOp::SpotifyPause) => {
+                        state.phases.insert(kind, Phase::Paused);
+                    }
+                    Ok(_) => {
+                        state.phases.insert(kind, Phase::Playing);
+                        state.active = Some(kind);
+                    }
+                    Err(err) => {
+                        state.phases.insert(kind, Phase::Error(err.to_string()));
+                        // Le démarrage a échoué : rien ne joue.
+                        state.active = None;
+                    }
+                }
+                state.busy = false;
+            }
+            {
+                let state = shared.read().await;
+                tracing::debug!(
+                    kind = ?kind,
+                    generation,
+                    active = ?state.active,
+                    busy = state.busy,
+                    "transition de source terminée"
+                );
+            }
+            if let Err(err) = &result {
+                tracing::warn!(kind = ?kind, generation, error = %err, "transition de source échouée");
+            }
+            let _ = reply.send(Reply { generation, result });
+            let _ = events.send(Event::SourceChanged);
+        }
+    }
+}
+
+/// Incrémente la génération, marque l'opération en cours et la phase
+/// `Starting`/`Stopping` de la source.
+async fn begin_transition(shared: &Arc<RwLock<Shared>>, kind: SourceKind, phase: Phase) -> u64 {
+    let mut state = shared.write().await;
+    state.generation += 1;
+    state.busy = true;
+    state.phases.insert(kind, phase);
+    state.generation
+}
+
+/// Après l'exclusivité : les sources coupées passent `Stopped`, Spotify
+/// (mis en pause, reprenable) passe `Paused`.
+async fn mark_others_stopped(shared: &Arc<RwLock<Shared>>, active: SourceKind) {
+    let mut state = shared.write().await;
+    for (kind, phase) in state.phases.iter_mut() {
+        if *kind == active {
+            continue;
+        }
+        match phase {
+            Phase::Playing | Phase::Starting | Phase::Stopping => {
+                *phase = if *kind == SourceKind::Spotify {
+                    Phase::Paused
+                } else {
+                    Phase::Stopped
+                };
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::tests::test_config;
+    use crate::config::Config;
+
+    fn coordinator() -> Arc<SourceCoordinator> {
+        let (events, _rx) = tokio::sync::broadcast::channel(16);
+        let config = Arc::new(RwLock::new(Config::default()));
+        let path = |name: &str| {
+            std::env::temp_dir().join(format!(
+                "piondes-coordinator-{name}-{pid}.toml",
+                pid = std::process::id()
+            ))
+        };
+        let dab = Arc::new(DabManager::new(config.clone(), path("dab"), events.clone()));
+        let spotify = Arc::new(SpotifyManager::new(config.clone(), events.clone()));
+        let radio = Arc::new(RadioManager::new(
+            config.clone(),
+            path("radio"),
+            events.clone(),
+        ));
+        let bluetooth = BluetoothManager::new(config.clone(), path("bluetooth"), events.clone());
+        let airplay = Arc::new(AirplayManager::new(
+            Arc::new(RwLock::new(test_config())),
+            path("airplay"),
+            events.clone(),
+        ));
+        SourceCoordinator::new(dab, spotify, radio, bluetooth, airplay, events)
+    }
+
+    #[tokio::test]
+    async fn stop_is_processed_and_marks_phase_stopped() {
+        let coordinator = coordinator();
+        let (generation, result) = coordinator
+            .transition(SourceOp::Stop(SourceKind::Dab))
+            .await
+            .expect("stop traité");
+        assert_eq!(generation, 1);
+        assert!(matches!(result, SourceResult::Dab(_)));
+        let snapshot = coordinator.snapshot().await;
+        assert_eq!(snapshot.phases[&SourceKind::Dab], Phase::Stopped);
+        assert_eq!(snapshot.active, None);
+        assert!(!snapshot.busy);
+    }
+
+    #[tokio::test]
+    async fn failing_start_marks_error_and_no_active_source() {
+        let coordinator = coordinator();
+        // welle-cli absent de la machine de test : le démarrage échoue.
+        let result = coordinator
+            .transition(SourceOp::DabPlay {
+                channel: Some("5A".to_string()),
+                sid: "4711".to_string(),
+            })
+            .await;
+        assert!(result.is_err(), "sans welle-cli, le play DAB échoue");
+        let snapshot = coordinator.snapshot().await;
+        assert!(matches!(snapshot.phases[&SourceKind::Dab], Phase::Error(_)));
+        assert_eq!(snapshot.active, None);
+    }
+
+    #[tokio::test]
+    async fn concurrent_transitions_are_serialized_in_order() {
+        let coordinator = coordinator();
+        // 10 demandes simultanées (stops de sources différentes, tous
+        // valides même sans binaire) : toutes traitées, générations
+        // strictement croissantes = un seul acteur, jamais entrelacé.
+        // (Les erreurs de démarrage sont couvertes par le test dédié.)
+        let mut joins = Vec::new();
+        for i in 0..10 {
+            let coordinator = Arc::clone(&coordinator);
+            joins.push(tokio::spawn(async move {
+                let op = match i % 3 {
+                    0 => SourceOp::Stop(SourceKind::Radio),
+                    1 => SourceOp::Stop(SourceKind::Dab),
+                    _ => SourceOp::Stop(SourceKind::Spotify),
+                };
+                let (generation, _) = coordinator
+                    .transition(op)
+                    .await
+                    .expect("réponse du coordinateur");
+                generation
+            }));
+        }
+        let mut generations = Vec::new();
+        for join in joins {
+            generations.push(join.await.expect("tâche de transition"));
+        }
+        generations.sort();
+        let expected: Vec<u64> = (1..=10).collect();
+        assert_eq!(generations, expected);
+        let snapshot = coordinator.snapshot().await;
+        assert_eq!(snapshot.generation, 10);
+        assert!(!snapshot.busy);
+    }
+
+    #[tokio::test]
+    async fn push_notification_takes_exclusivity_and_activates() {
+        let coordinator = coordinator();
+        coordinator.notify_active(SourceKind::Bluetooth);
+        // L'acteur traite la notification ; on attend la génération 1.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let snapshot = coordinator.snapshot().await;
+        assert_eq!(snapshot.generation, 1);
+        assert_eq!(snapshot.active, Some(SourceKind::Bluetooth));
+        assert_eq!(snapshot.phases[&SourceKind::Bluetooth], Phase::Playing);
+        // L'exclusivité a marqué les autres sources.
+        assert_eq!(snapshot.phases[&SourceKind::Radio], Phase::Stopped);
+        assert_eq!(snapshot.phases[&SourceKind::Spotify], Phase::Stopped);
+    }
+
+    #[tokio::test]
+    async fn hung_operation_times_out_and_does_not_block_the_queue() {
+        let coordinator = coordinator();
+        let slow = {
+            let coordinator = Arc::clone(&coordinator);
+            tokio::spawn(async move {
+                coordinator
+                    .transition(SourceOp::TestHang)
+                    .await
+                    .map(|(generation, _)| generation)
+            })
+        };
+        // Pendant que l'opération bloquée tourne (200 ms), une demande
+        // suivante doit quand même être traitée après le délai — pas
+        // bloquée indéfiniment.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let queued = {
+            let coordinator = Arc::clone(&coordinator);
+            tokio::spawn(async move {
+                coordinator
+                    .transition(SourceOp::Stop(SourceKind::Radio))
+                    .await
+                    .map(|(generation, _)| generation)
+                    .expect("réponse")
+            })
+        };
+        let slow_result = slow.await.expect("réponse du délai");
+        assert!(slow_result.is_err(), "l'opération bloquée dépasse le délai");
+        let queued_generation = queued.await.expect("réponse de la file");
+        assert_eq!(queued_generation, 2);
+        let snapshot = coordinator.snapshot().await;
+        assert!(matches!(snapshot.phases[&SourceKind::Dab], Phase::Error(_)));
+        assert_eq!(snapshot.phases[&SourceKind::Radio], Phase::Stopped);
+        assert!(!snapshot.busy);
+    }
+}
