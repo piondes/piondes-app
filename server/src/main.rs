@@ -112,6 +112,35 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         coordinator.clone(),
         multiroom.clone(),
     ));
+    // Bibliothèque de podcasts : abonnements RSS/Atom persistés dans le
+    // répertoire de configuration (podcasts.json + progression + file).
+    let podcasts = Arc::new(sources::podcast::PodcastManager::new(
+        config_path.parent().unwrap_or(std::path::Path::new("")),
+        event_tx.clone(),
+    ));
+    // Actualisation périodique des flux actifs (0 = désactivée). Un
+    // démarrage à froid attend un peu : le réseau du Pi peut arriver
+    // après le service.
+    {
+        let podcasts = podcasts.clone();
+        let config = config.clone();
+        tokio::spawn(async move {
+            let mut first = true;
+            loop {
+                let minutes = config.read().await.podcast_refresh_minutes;
+                if minutes == 0 {
+                    tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+                    continue;
+                }
+                let wait =
+                    std::time::Duration::from_secs(if first { 120 } else { minutes as u64 * 60 });
+                tokio::time::sleep(wait).await;
+                first = false;
+                podcasts.refresh_all().await;
+            }
+        });
+    }
+
     // Les stations trouvées par le dernier scan sont conservées entre deux
     // démarrages du serveur.
     dab.restore_last_scan().await;
@@ -145,6 +174,7 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         airplay,
         alarm,
         coordinator,
+        podcasts,
     };
 
     // Exclusivité des sources, côté Bluetooth : quand un téléphone démarre

@@ -26,6 +26,19 @@ pub enum Event {
     /// Réveils ou minuterie d'endormissement : programmation modifiée,
     /// réveil déclenché, arrêté ou reporté.
     AlarmChanged,
+    /// Podcasts : bibliothèque modifiée (abonnements, épisodes).
+    PodcastLibraryChanged,
+    // Les trois suivants sont émis à partir du sprint « file et
+    // lecture » (POD-04/05/06) construit sur cette même branche.
+    #[allow(dead_code)]
+    /// Podcasts : file de lecture modifiée.
+    PodcastQueueChanged,
+    #[allow(dead_code)]
+    /// Podcasts : lecture en cours modifiée (épisode, pause, position).
+    PodcastPlaybackChanged,
+    #[allow(dead_code)]
+    /// Podcasts : téléchargements (progression, fin, erreur).
+    PodcastDownloadChanged,
 }
 
 pub async fn handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {

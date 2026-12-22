@@ -7,6 +7,7 @@ pub mod docs;
 pub mod dsp;
 pub mod mcp;
 pub mod multiroom;
+pub mod podcasts;
 pub mod radio;
 pub mod spotify;
 pub mod system;
@@ -54,6 +55,8 @@ pub struct AppState {
     pub alarm: Arc<crate::alarm::AlarmManager>,
     /// Orchestration sérialisée des changements de source.
     pub coordinator: Arc<sources::coordinator::SourceCoordinator>,
+    /// Bibliothèque de podcasts (abonnements, épisodes, progression).
+    pub podcasts: Arc<sources::podcast::PodcastManager>,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -65,6 +68,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/sources", get(list_sources))
         .route("/api/ws", get(ws::handler))
         .merge(alarms::routes())
+        .merge(podcasts::routes())
         .merge(airplay::routes())
         .merge(bluetooth::routes())
         .merge(boot::routes())
@@ -493,6 +497,14 @@ pub mod tests {
             coordinator.clone(),
             multiroom.clone(),
         ));
+        let podcasts = Arc::new(sources::podcast::PodcastManager::new(
+            config_path
+                .parent()
+                .unwrap_or(std::path::Path::new(""))
+                .to_path_buf()
+                .as_path(),
+            events.clone(),
+        ));
         AppState {
             config_path,
             config,
@@ -507,6 +519,7 @@ pub mod tests {
             airplay,
             alarm,
             coordinator,
+            podcasts,
         }
     }
 
