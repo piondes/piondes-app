@@ -41,6 +41,11 @@ const router = createRouter({
       component: () => import('../views/MultiroomView.vue'),
     },
     {
+      path: '/alarms',
+      name: 'alarms',
+      component: () => import('../views/AlarmView.vue'),
+    },
+    {
       path: '/settings',
       name: 'settings',
       component: () => import('../views/SettingsView.vue'),
