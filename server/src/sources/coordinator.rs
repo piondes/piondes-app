@@ -657,7 +657,16 @@ mod tests {
     use crate::config::Config;
 
     fn coordinator() -> Arc<SourceCoordinator> {
-        let (events, _rx) = tokio::sync::broadcast::channel(16);
+        coordinator_with_events().0
+    }
+
+    /// Coordinateur + récepteur d'événements : pour vérifier qu'une
+    /// transition émet bien `SourceChanged` (TEST-01).
+    fn coordinator_with_events() -> (
+        Arc<SourceCoordinator>,
+        tokio::sync::broadcast::Receiver<Event>,
+    ) {
+        let (events, rx) = tokio::sync::broadcast::channel(16);
         let config = Arc::new(RwLock::new(Config::default()));
         let path = |name: &str| {
             std::env::temp_dir().join(format!(
@@ -679,7 +688,9 @@ mod tests {
             events.clone(),
         ));
         let multiroom = MultiroomManager::new(config, path("multiroom"), events.clone());
-        SourceCoordinator::new(dab, spotify, radio, bluetooth, airplay, multiroom, events)
+        let coordinator =
+            SourceCoordinator::new(dab, spotify, radio, bluetooth, airplay, multiroom, events);
+        (coordinator, rx)
     }
 
     #[tokio::test]
@@ -761,6 +772,22 @@ mod tests {
         // L'exclusivité a marqué les autres sources.
         assert_eq!(snapshot.phases[&SourceKind::Radio], Phase::Stopped);
         assert_eq!(snapshot.phases[&SourceKind::Spotify], Phase::Stopped);
+    }
+
+    #[tokio::test]
+    async fn transitions_emit_source_changed_to_websocket() {
+        let (coordinator, mut rx) = coordinator_with_events();
+        coordinator
+            .transition(SourceOp::Stop(SourceKind::Radio))
+            .await
+            .expect("transition");
+        // Le WebSocket est averti du résultat (succès ou échec) : le
+        // front rafraîchit l'état réel sans attendre son polling.
+        let event = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("événement dans les 2 s")
+            .expect("canal vivant");
+        assert!(matches!(event, Event::SourceChanged));
     }
 
     #[tokio::test]
