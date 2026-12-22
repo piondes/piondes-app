@@ -61,16 +61,18 @@ fn read_json<T: DeserializeOwned + Default>(path: &Path) -> Result<T, StorageErr
     }
 }
 
-/// Emplacements des trois fichiers, dans le répertoire de
+/// Emplacements des quatre fichiers, dans le répertoire de
 /// configuration (comme config.toml, jamais dans le stockage audio).
 #[derive(Debug, Clone)]
 pub struct PodcastFiles {
     pub library: PathBuf,
     pub progress: PathBuf,
-    // File de lecture (POD-04) : remplie au sprint suivant, sur cette
-    // même pile de branches.
-    #[allow(dead_code)]
+    /// File de lecture (POD-04).
     pub queue: PathBuf,
+    /// Téléchargements complets (POD-06) : nom de fichier relatif et
+    /// taille par épisode — les téléchargements partiels n'y figurent
+    /// jamais.
+    pub downloads: PathBuf,
 }
 
 impl PodcastFiles {
@@ -79,6 +81,7 @@ impl PodcastFiles {
             library: config_dir.join("podcasts.json"),
             progress: config_dir.join("podcast_progress.json"),
             queue: config_dir.join("podcast_queue.json"),
+            downloads: config_dir.join("podcast_downloads.json"),
         }
     }
 }
@@ -94,6 +97,21 @@ pub fn save_library(files: &PodcastFiles, library: &Library) -> Result<(), Stora
     write_json(&files.library, library)
 }
 
+/// Charge la file de lecture (POD-04).
+pub fn load_queue(
+    files: &PodcastFiles,
+) -> Result<crate::sources::podcast::queue::QueueBook, StorageError> {
+    read_json(&files.queue)
+}
+
+/// Sauvegarde la file (ordre compris).
+pub fn save_queue(
+    files: &PodcastFiles,
+    book: &crate::sources::podcast::queue::QueueBook,
+) -> Result<(), StorageError> {
+    write_json(&files.queue, book)
+}
+
 /// Charge la progression de lecture.
 pub fn load_progress(files: &PodcastFiles) -> Result<ProgressBook, StorageError> {
     read_json(&files.progress)
@@ -103,6 +121,22 @@ pub fn load_progress(files: &PodcastFiles) -> Result<ProgressBook, StorageError>
 /// lecture et à l'arrêt de mpv).
 pub fn save_progress(files: &PodcastFiles, book: &ProgressBook) -> Result<(), StorageError> {
     write_json(&files.progress, book)
+}
+
+/// Charge les téléchargements complets (POD-06).
+pub fn load_download_book(
+    files: &PodcastFiles,
+) -> Result<crate::sources::podcast::download::DownloadBook, StorageError> {
+    read_json(&files.downloads)
+}
+
+/// Sauvegarde les téléchargements (une entrée n'y entre qu'après
+/// validation complète du fichier).
+pub fn save_download_book(
+    files: &PodcastFiles,
+    book: &crate::sources::podcast::download::DownloadBook,
+) -> Result<(), StorageError> {
+    write_json(&files.downloads, book)
 }
 
 #[cfg(test)]

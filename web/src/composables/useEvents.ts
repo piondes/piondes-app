@@ -16,6 +16,10 @@ export type ServerEvent =
   | { type: 'volume_changed' }
   | { type: 'dsp_changed' }
   | { type: 'alarm_changed' }
+  | { type: 'podcast_library_changed' }
+  | { type: 'podcast_queue_changed' }
+  | { type: 'podcast_playback_changed' }
+  | { type: 'podcast_download_changed' }
 
 interface InitMessage {
   type: 'init'
