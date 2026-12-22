@@ -109,11 +109,27 @@ d'activation/désactivation (phase 3).
     iPhone disponible — un appareil Android avec app AirPlay peut
     jouer ce rôle plus tard) ; build armhf (Pi 2) à faire à
     l'intégration avec les mêmes flags.
-- **Phase 1 — AirPlay complet** : manager + config + `GET/PUT
-  /api/airplay` + vue front + exclusivité + persistance + événement WS.
-  Validation : stream iPhone, bascule radio→AirPlay→radio, DSP actif,
-  partage multiroom avec AirPlay en source, redémarrage du Pi (état
-  restauré), renommage à chaud.
+- **Phase 1 — AirPlay complet : IMPLÉMENTÉE (validée sur Pi 2 armhf
+  et Pi 4 aarch64, 22/12)** : manager `sources/airplay.rs`
+  (subprocess `-o pipewire`, watcher 2 s : maintien avec backoff 5 s,
+  détection de session par sink-input `media.name = "shairport-sync"`,
+  hook d'exclusivité), config (`airplay_enabled` off par défaut,
+  `airplay_device_name` vide = hostname, `airplay_binary` nu = PATH),
+  `GET/PUT /api/airplay` + `/api/sources` (codes i18n `airplay_*`),
+  vue front `AirPlayView.vue` (interrupteur, nom, état en direct),
+  route `/airplay`, i18n FR/EN, Swagger. Playbooks Ansible : paquets
+  (build-deps + avahi-daemon), build 5.9 avec les flags de la phase 0
+  (**`--without-ffmpeg` obligatoire** — le défaut 5.x exige
+  libavutil), install `/usr/local/bin` (prioritaire sur le binaire
+  du paquet apt, qui n'a pas le backend PipeWire), désactivation de
+  l'unité du paquet. Validations réelles : activation API → processus
+  piloté par piondes, annonce `_raop._tcp` (pyatv découvre), stream
+  pyatv → `streaming: true` + code `airplay_streaming` ; exclusivité
+  dans les deux sens (radio lancée coupe la session — processus
+  relancé ; session AirPlay coupe la radio) ; arrêt propre. 140
+  tests serveur, clippy 0, front type-check/lint/build OK. Note :
+  un Pi bi-interface (eth+wifi) annonce ses deux IP sous le même nom
+  — sans effet fonctionnel pour l'instant, à surveiller.
 - **Phase 2 — robustesse** : crash/restart du sous-processus (backoff),
   AirPlay pendant lecture Spotify (exclusivité inverse), état «
   disponible » dans `/api/tools` (chemin du binaire), retour d'état

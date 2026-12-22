@@ -1,3 +1,4 @@
+pub mod airplay;
 pub mod bluetooth;
 pub mod boot;
 pub mod dab;
@@ -46,6 +47,8 @@ pub struct AppState {
     pub dsp: Arc<DspManager>,
     /// Découverte des autres piondes du réseau local (switcher du front).
     pub discovery: Arc<crate::discovery::DiscoveryCache>,
+    /// Source AirPlay (shairport-sync en sous-processus).
+    pub airplay: Arc<sources::airplay::AirplayManager>,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -56,6 +59,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/devices", get(list_devices))
         .route("/api/sources", get(list_sources))
         .route("/api/ws", get(ws::handler))
+        .merge(airplay::routes())
         .merge(bluetooth::routes())
         .merge(boot::routes())
         .merge(system::routes())
@@ -298,6 +302,7 @@ pub(crate) async fn list_sources(
             &state.bluetooth,
             &state.multiroom,
             &state.radio,
+            &state.airplay,
         )
         .await,
     )
@@ -314,21 +319,31 @@ pub(crate) async fn stop_other_sources(state: &AppState, active: sources::Source
             state.dab.stop_playback().await;
             state.radio.stop_playback().await;
             state.bluetooth.stop_playback().await;
+            state.airplay.stop_playback().await;
         }
         sources::SourceKind::Dab => {
             state.spotify.pause_if_playing().await;
             state.radio.stop_playback().await;
             state.bluetooth.stop_playback().await;
+            state.airplay.stop_playback().await;
         }
         sources::SourceKind::Radio => {
             state.spotify.pause_if_playing().await;
             state.dab.stop_playback().await;
             state.bluetooth.stop_playback().await;
+            state.airplay.stop_playback().await;
         }
         sources::SourceKind::Bluetooth => {
             state.spotify.pause_if_playing().await;
             state.dab.stop_playback().await;
             state.radio.stop_playback().await;
+            state.airplay.stop_playback().await;
+        }
+        sources::SourceKind::Airplay => {
+            state.spotify.pause_if_playing().await;
+            state.dab.stop_playback().await;
+            state.radio.stop_playback().await;
+            state.bluetooth.stop_playback().await;
         }
         _ => {}
     }
@@ -440,6 +455,11 @@ pub mod tests {
             spotify.clone(),
             multiroom.clone(),
         ));
+        let airplay = Arc::new(sources::airplay::AirplayManager::new(
+            config.clone(),
+            config_path.clone(),
+            events.clone(),
+        ));
         AppState {
             config_path,
             config,
@@ -451,6 +471,7 @@ pub mod tests {
             multiroom,
             dsp,
             discovery: Arc::new(crate::discovery::DiscoveryCache::new()),
+            airplay,
         }
     }
 
@@ -560,7 +581,7 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn sources_lists_five_kinds() {
+    async fn sources_lists_six_kinds() {
         let app = router(test_state());
         let response = app.oneshot_get("/api/sources").await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -568,7 +589,7 @@ pub mod tests {
             .await
             .expect("corps de réponse");
         let statuses: serde_json::Value = serde_json::from_slice(&body).expect("JSON valide");
-        assert_eq!(statuses.as_array().map(Vec::len), Some(5));
+        assert_eq!(statuses.as_array().map(Vec::len), Some(6));
         // Chaque source expose un code d'état stable pour l'i18n du front
         // (la page d'accueil traduit le détail via ce code).
         for status in statuses.as_array().expect("liste de statuts") {

@@ -42,6 +42,7 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
                 &state.bluetooth,
                 &state.multiroom,
                 &state.radio,
+                &state.airplay,
             )
             .await,
         })

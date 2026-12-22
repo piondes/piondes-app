@@ -688,13 +688,15 @@ async fn not_found(uri: axum::http::Uri) -> axum::response::Response {
 ///
 /// `MP` (music player) porte ici le Bluetooth : UNDOK affiche le libellé
 /// « Bluetooth » et le mode reste sélectionnable/streamable. Le multiroom
-/// n'est pas un mode UNDOK (c'est du groupage) : il est ignoré.
+/// n'est pas un mode UNDOK (c'est du groupage) : il est ignoré. AirPlay
+/// n'existe pas non plus dans les modes Frontier : il est porté par `MP`
+/// (le statut de lecture et les infos piste restent corrects).
 fn mode_key(kind: SourceKind) -> u32 {
     match kind {
         SourceKind::Radio => 0,
         SourceKind::Spotify => 1,
         SourceKind::Dab => 2,
-        SourceKind::Bluetooth | SourceKind::Multiroom => 3,
+        SourceKind::Bluetooth | SourceKind::Multiroom | SourceKind::Airplay => 3,
     }
 }
 
@@ -732,6 +734,7 @@ async fn play_status(state: &FsapiState) -> u8 {
             u8::from(state.app.bluetooth.status().await.streaming.is_some()) * 2
         }
         SourceKind::Multiroom => u8::from(state.app.multiroom.status().await.receiving) * 2,
+        SourceKind::Airplay => u8::from(state.app.airplay.status().await.streaming) * 2,
     }
 }
 
@@ -868,6 +871,13 @@ async fn node_value(state: &FsapiState, node: &str) -> Option<NodeValue> {
                     .streaming
                     .map(|stream| stream.name),
                 SourceKind::Multiroom => Some(String::from("Multiroom")),
+                SourceKind::Airplay => state
+                    .app
+                    .airplay
+                    .status()
+                    .await
+                    .streaming
+                    .then(|| String::from("AirPlay")),
             };
             Some(NodeValue::C8(value.unwrap_or_default()))
         }
