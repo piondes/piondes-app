@@ -3,7 +3,7 @@
  * Les types reflètent la sérialisation serde du serveur (champs snake_case).
  */
 
-export type SourceKind = 'dab' | 'spotify' | 'radio' | 'bluetooth' | 'multiroom' | 'airplay'
+export type SourceKind = 'dab' | 'spotify' | 'radio' | 'podcast' | 'bluetooth' | 'multiroom' | 'airplay'
 
 export interface SourceStatus {
   kind: SourceKind
@@ -29,6 +29,24 @@ export interface AppConfig {
   snapserver_path: string
   /** Démarrage automatique du snapclient au lancement de piondes. */
   multiroom_autostart: 'off' | 'host' | 'mdns'
+  /** Podcasts : actualisation automatique des flux actifs, en minutes (0 = off). */
+  podcast_refresh_minutes: number
+  /** Podcasts : répertoire des épisodes téléchargés (null = défaut). */
+  podcast_storage_dir: string | null
+  /** Podcasts : taille maximum du stockage en Mo (0 = illimité). */
+  podcast_storage_limit_mb: number
+  /** Podcasts : nombre maximum d'épisodes téléchargés (0 = illimité). */
+  podcast_storage_max_episodes: number
+  /** Podcasts : préférence de lecture (local si téléchargé, flux, local uniquement). */
+  podcast_playback_mode: 'auto' | 'streaming_first' | 'local_only'
+  /** Podcasts : vitesse de lecture des épisodes. */
+  podcast_speed: number
+  /** Podcasts : durée du saut avant/arrière, en secondes. */
+  podcast_skip_seconds: number
+  /** Podcasts : enchaîner sur le prochain épisode de la file à la fin. */
+  podcast_auto_advance: boolean
+  /** Podcasts : ordre d'entrée en file automatique des nouveaux épisodes. */
+  podcast_auto_queue_order: 'newest_first' | 'oldest_first'
   soloist_ws_port: number
   soloist_path: string
   soloist_device_name: string
@@ -95,7 +113,7 @@ export function updateBootConfig(patch: {
   })
 }
 
-export const SOURCE_ORDER: SourceKind[] = ['dab', 'spotify', 'radio', 'bluetooth', 'multiroom', 'airplay']
+export const SOURCE_ORDER: SourceKind[] = ['dab', 'spotify', 'radio', 'podcast', 'bluetooth', 'multiroom', 'airplay']
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init)
@@ -798,4 +816,275 @@ export function setSleepTimer(minutes: number): Promise<SleepState | null> {
 /** Annule la minuterie d'endormissement. */
 export function cancelSleepTimer(): Promise<void> {
   return requestJson<void>('/api/sleep', { method: 'DELETE' })
+}
+
+// --- Podcasts (POD-01 à POD-08) ---
+
+export interface Podcast {
+  id: string
+  feed_url: string
+  title: string
+  title_override: string | null
+  description: string | null
+  link: string | null
+  image_url: string | null
+  author: string | null
+  language: string | null
+  enabled: boolean
+  auto_queue: boolean
+  auto_download: boolean
+  added_at: string
+  last_update: string | null
+  last_error: string | null
+}
+
+/** Abonnement dénombré, tel qu'affiché par l'API (podcast aplati). */
+export interface PodcastSummary {
+  id: string
+  title: string
+  title_override: string | null
+  display_title: string
+  description: string | null
+  image_url: string | null
+  enabled: boolean
+  auto_queue: boolean
+  auto_download: boolean
+  feed_url: string
+  last_update: string | null
+  last_error: string | null
+  episode_count: number
+  unread_count: number
+  latest_episode: string | null
+}
+
+export type EpisodePlaybackState = 'unread' | 'in_progress' | 'finished'
+
+/** Épisode tel qu'affiché par l'API (métadonnées + progression).
+ * `duration` : durée totale connue (mpv ou métadonnées du flux) — la
+ * vue du serveur écrase le champ aplati de l'épisode. */
+export interface EpisodeView {
+  id: string
+  podcast_id: string
+  guid: string | null
+  title: string
+  description: string | null
+  audio_url: string
+  mime_type: string | null
+  file_size: number | null
+  duration: number | null
+  image_url: string | null
+  pub_date: string | null
+  podcast_title: string
+  playback_state: EpisodePlaybackState
+  position: number
+  /** Un fichier local complet existe. */
+  downloaded: boolean
+}
+
+/** Entrée de la file de lecture ordonnée. */
+export interface QueueView {
+  position: number
+  current: boolean
+  /** Champs de l'épisode (aplatis par le serveur). */
+  id: string
+  title: string
+  podcast_title: string
+  playback_state: EpisodePlaybackState
+  downloaded: boolean
+}
+
+export interface PlaybackStatus {
+  episode: EpisodeView | null
+  position: number | null
+  duration: number | null
+  paused: boolean
+  speed: number
+  queue_length: number
+}
+
+export interface ActiveDownloadView {
+  episode_id: string
+  bytes: number
+  total: number | null
+}
+
+export interface CompletedDownloadView {
+  episode_id: string
+  filename: string
+  bytes: number
+  downloaded_at: string
+  episode: EpisodeView | null
+}
+
+export interface DownloadsStatus {
+  active: ActiveDownloadView[]
+  completed: CompletedDownloadView[]
+  storage: {
+    dir: string
+    limit_mb: number
+    max_episodes: number
+    used_bytes: number
+  }
+}
+
+export function fetchPodcasts(): Promise<PodcastSummary[]> {
+  return requestJson<PodcastSummary[]>('/api/podcasts')
+}
+
+export function addPodcast(url: string): Promise<PodcastSummary> {
+  return postJson<PodcastSummary>('/api/podcasts', { url })
+}
+
+export function refreshPodcast(id: string): Promise<{ new_episodes: number }> {
+  return postJson<{ new_episodes: number }>(
+    `/api/podcasts/${encodeURIComponent(id)}/refresh`,
+    {},
+  )
+}
+
+export function refreshAllPodcasts(): Promise<{ new_episodes: number }> {
+  return postJson<{ new_episodes: number }>('/api/podcasts/refresh-all', {})
+}
+
+export function deletePodcast(id: string): Promise<void> {
+  return requestJson<void>(`/api/podcasts/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+export interface PodcastPatch {
+  enabled?: boolean
+  title_override?: string
+  auto_queue?: boolean
+  auto_download?: boolean
+}
+
+export function updatePodcast(id: string, patch: PodcastPatch): Promise<PodcastSummary> {
+  return requestJson<PodcastSummary>(`/api/podcasts/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  })
+}
+
+export function fetchEpisodes(podcastId: string): Promise<EpisodeView[]> {
+  return requestJson<EpisodeView[]>(`/api/podcasts/${encodeURIComponent(podcastId)}/episodes`)
+}
+
+// File de lecture (POD-04)
+
+export function fetchPodcastQueue(): Promise<QueueView[]> {
+  return requestJson<QueueView[]>('/api/podcasts/queue')
+}
+
+export function enqueueEpisode(episodeId: string): Promise<void> {
+  return postJson<void>('/api/podcasts/queue/enqueue', { episode_id: episodeId })
+}
+
+export function enqueueEpisodeNext(episodeId: string): Promise<void> {
+  return postJson<void>('/api/podcasts/queue/enqueue-next', { episode_id: episodeId })
+}
+
+export function enqueuePodcastEpisodes(
+  podcastId: string,
+  onlyUnread: boolean,
+): Promise<{ added: number }> {
+  return postJson<{ added: number }>('/api/podcasts/queue/enqueue-podcast', {
+    podcast_id: podcastId,
+    only_unread: onlyUnread,
+  })
+}
+
+export function removeQueuedEpisode(episodeId: string): Promise<void> {
+  return requestJson<void>(
+    `/api/podcasts/queue/${encodeURIComponent(episodeId)}`,
+    { method: 'DELETE' },
+  )
+}
+
+export function reorderPodcastQueue(from: number, to: number): Promise<void> {
+  return requestJson<void>('/api/podcasts/queue', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ from, to }),
+  })
+}
+
+export function clearPodcastQueue(): Promise<void> {
+  return requestJson<void>('/api/podcasts/queue', { method: 'DELETE' })
+}
+
+// Lecture (POD-05/07/08)
+
+export function playPodcastEpisode(episodeId: string): Promise<PlaybackStatus> {
+  return postJson<PlaybackStatus>('/api/podcasts/play', { episode_id: episodeId })
+}
+
+export function stopPodcastPlayback(): Promise<PlaybackStatus> {
+  return requestJson<PlaybackStatus>('/api/podcasts/play', { method: 'DELETE' })
+}
+
+export function fetchPodcastPlayback(): Promise<PlaybackStatus> {
+  return requestJson<PlaybackStatus>('/api/podcasts/playback')
+}
+
+export function pausePodcast(): Promise<PlaybackStatus> {
+  return postJson<PlaybackStatus>('/api/podcasts/playback/pause', {})
+}
+
+export function resumePodcast(): Promise<PlaybackStatus> {
+  return postJson<PlaybackStatus>('/api/podcasts/playback/resume', {})
+}
+
+export function seekPodcast(position: number): Promise<PlaybackStatus> {
+  return postJson<PlaybackStatus>('/api/podcasts/playback/seek', { position })
+}
+
+export function setPodcastSpeed(speed: number): Promise<PlaybackStatus> {
+  return postJson<PlaybackStatus>('/api/podcasts/playback/speed', { speed })
+}
+
+export function skipPodcast(forward: boolean): Promise<PlaybackStatus> {
+  return postJson<PlaybackStatus>(
+    `/api/podcasts/playback/skip-${forward ? 'forward' : 'back'}`,
+    {},
+  )
+}
+
+export type EpisodeMark = 'read' | 'unread' | 'reset'
+
+export function markPodcastEpisode(
+  episodeId: string,
+  mark: EpisodeMark,
+): Promise<void> {
+  return postJson<void>(`/api/podcasts/episodes/${encodeURIComponent(episodeId)}/mark`, {
+    mark,
+  })
+}
+
+// Téléchargements (POD-06)
+
+export function fetchPodcastDownloads(): Promise<DownloadsStatus> {
+  return requestJson<DownloadsStatus>('/api/podcasts/downloads')
+}
+
+export function downloadPodcastEpisode(
+  episodeId: string,
+): Promise<{ started: boolean }> {
+  return postJson<{ started: boolean }>(
+    `/api/podcasts/episodes/${encodeURIComponent(episodeId)}/download`,
+    {},
+  )
+}
+
+export function cancelPodcastDownload(episodeId: string): Promise<void> {
+  return postJson<void>(
+    `/api/podcasts/episodes/${encodeURIComponent(episodeId)}/download/cancel`,
+    {},
+  )
+}
+
+export function deletePodcastDownload(episodeId: string): Promise<void> {
+  return requestJson<void>(
+    `/api/podcasts/episodes/${encodeURIComponent(episodeId)}/download`,
+    { method: 'DELETE' },
+  )
 }

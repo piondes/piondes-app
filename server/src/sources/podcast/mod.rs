@@ -579,16 +579,20 @@ impl PodcastManager {
             );
         }
         let count = self.list().await.len();
-        let detail = if count > 0 {
-            format!("{count} abonnement(s)")
-        } else {
-            String::from("aucun abonnement — ajoutez un flux RSS")
-        };
+        if count > 0 {
+            return crate::sources::SourceStatus::coded(
+                crate::sources::SourceKind::Podcast,
+                true,
+                format!("{count} abonnement(s)"),
+                "podcast_subscriptions",
+                &[("count", count.to_string())],
+            );
+        }
         crate::sources::SourceStatus::coded(
             crate::sources::SourceKind::Podcast,
             true,
-            detail,
-            "library",
+            String::from("aucun abonnement — ajoutez un flux RSS"),
+            "podcast_empty",
             &[],
         )
     }
