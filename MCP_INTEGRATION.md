@@ -37,7 +37,8 @@ Example inventory used throughout this guide:
 Exposed tools (identical on every Pi): `get_device_info`,
 `get_playback_status`, `list_internet_radio_stations`, `set_volume`,
 `select_source`, `play_dab_station`, `play_internet_radio`,
-`next_track`, `snapcast_server`, `snapcast_sharing`.
+`next_track`, `snapcast_server`, `snapcast_sharing`, `list_alarms`,
+`set_alarm`, `cancel_alarm`, `set_sleep_timer`.
 
 ## Claude Code
 
@@ -199,7 +200,8 @@ Exemple d'inventaire utilisé dans ce guide :
 Outils exposés (identiques sur chaque Pi) : `get_device_info`,
 `get_playback_status`, `list_internet_radio_stations`, `set_volume`,
 `select_source`, `play_dab_station`, `play_internet_radio`,
-`next_track`, `snapcast_server`, `snapcast_sharing`.
+`next_track`, `snapcast_server`, `snapcast_sharing`, `list_alarms`,
+`set_alarm`, `cancel_alarm`, `set_sleep_timer`.
 
 ## Claude Code
 
