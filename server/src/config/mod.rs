@@ -192,6 +192,24 @@ impl Default for Config {
 /// UNDOK, qui déduplique les radios par USN/dmruuid.
 pub const DEFAULT_DMR_UUID: &str = "0d3b1e64-9b5a-4b7c-8f2a-1e5d4c9b0a7f";
 
+/// Écrit un fichier de façon durable : permissions propriétaire seul
+/// (0600), contenu synchronisé sur le disque avant tout rename.
+#[cfg(unix)]
+fn write_durable(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(data)?;
+    file.sync_all()?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn write_durable(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    std::fs::write(path, data)
+}
+
 impl Config {
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         let raw = std::fs::read_to_string(path)?;
@@ -239,7 +257,11 @@ impl Config {
     ///    binaire ancien qui ignore des champs récents, ou une corruption,
     ///    ne détruit plus définitivement les données) ;
     /// 2. écrit dans un fichier temporaire puis renomme (écriture atomique :
-    ///    jamais de fichier tronqué si le processus meurt au milieu).
+    ///    jamais de fichier tronqué si le processus meurt au milieu) ;
+    /// 3. le temporaire est créé en 0600 (config privée du propriétaire)
+    ///    et **synchronisé sur le disque avant le rename**, le répertoire
+    ///    après — une coupure secteur ne laisse ni fichier tronqué, ni
+    ///    rename perdu.
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -263,8 +285,24 @@ impl Config {
             std::sync::atomic::AtomicUsize::new(0);
         let unique = SAVE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let tmp = path.with_extension(format!("toml.{unique}.tmp"));
-        std::fs::write(&tmp, toml::to_string_pretty(self)?)?;
+        let data = toml::to_string_pretty(self)?;
+        // Écriture + permissions + fsync : en cas d'échec à quelque
+        // étape que ce soit, le temporaire est retiré (pas de .tmp
+        // traînant) et l'ancienne configuration reste intacte.
+        if let Err(err) = write_durable(&tmp, data.as_bytes()) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err.into());
+        }
         std::fs::rename(&tmp, path)?;
+        // Synchroniser le répertoire rend le rename lui-même durable
+        // (best effort : quelques systèmes de fichiers le refusent).
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                if let Ok(dir) = std::fs::File::open(parent) {
+                    let _ = dir.sync_all();
+                }
+            }
+        }
         Ok(())
     }
 
@@ -462,6 +500,51 @@ mod tests {
 
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&backup);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_creates_owner_only_file_and_leaves_no_tmp() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = temp_config_path("permissions");
+        let config = Config {
+            volume: 7,
+            ..Config::default()
+        };
+        config.save(&path).expect("sauvegarde");
+        // Fichier privé de son propriétaire (persistance CONF-02).
+        let mode = std::fs::metadata(&path)
+            .expect("métadonnées")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "la configuration doit être en 0600");
+        // Aucun temporaire traînant dans le répertoire.
+        let dir = path.parent().expect("répertoire");
+        let leftovers: Vec<_> = std::fs::read_dir(dir)
+            .expect("lecture du répertoire")
+            .flatten()
+            .filter(|entry| {
+                let name = entry.file_name();
+                name.to_string_lossy().contains("permissions")
+                    && name.to_string_lossy().ends_with(".tmp")
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "pas de .tmp résiduel");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn unknown_fields_are_tolerated_for_forward_compatibility() {
+        // Un binaire plus ancien qui lit une config écrite par un binaire
+        // plus récent (champs inconnus) doit charger sans erreur (CONF-01).
+        let path = temp_config_path("forward");
+        let raw = "volume = 33\nhttp_port = 8080\nunknown_future_field = 42\n";
+        std::fs::write(&path, raw).expect("écriture");
+        let config = Config::load(&path).expect("chargement tolérant");
+        assert_eq!(config.volume, 33);
+        assert_eq!(config.http_port, 8080);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
