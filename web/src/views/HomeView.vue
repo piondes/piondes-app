@@ -1,14 +1,20 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 
-import { SOURCE_ORDER, type SourceKind, type SourceStatus } from '@/api/client'
+import { fetchDsp, SOURCE_ORDER, type DspStatus, type SourceKind, type SourceStatus } from '@/api/client'
 import { useSourcesStore } from '@/stores/sources'
 
 const store = useSourcesStore()
 const router = useRouter()
 const { t, te } = useI18n({ useScope: 'global' })
+
+/** État de l'égaliseur pour la pastille de la carte « Égaliseur DSP ». */
+const dsp = ref<DspStatus | null>(null)
+fetchDsp()
+  .then((status) => (dsp.value = status))
+  .catch(() => (dsp.value = null))
 
 /**
  * Détail d'une source : le backend fournit un code d'état stable que le
@@ -78,10 +84,30 @@ function selectSource(kind: SourceKind) {
       </button>
     </div>
 
+    <!-- Égaliseur DSP : vue dédiée, pas une source. -->
+    <RouterLink
+      to="/dsp"
+      class="mt-2 flex items-center justify-between rounded-lg border border-slate-800 bg-slate-900 p-4 transition hover:border-slate-600"
+      :aria-label="t('home.dspCard')"
+    >
+      <div class="flex items-center gap-3">
+        <svg viewBox="0 0 24 24" class="h-5 w-5 text-slate-400" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M6 20V10" /><path d="M12 20V4" /><path d="M18 20v-6" />
+        </svg>
+        <span class="text-base font-medium">{{ t('home.dspCard') }}</span>
+      </div>
+      <span
+        class="rounded-full px-2 py-0.5 text-xs"
+        :class="dsp?.active ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-700/50 text-slate-400'"
+      >
+        {{ dsp?.active ? t('home.dspOn') : t('home.unavailable') }}
+      </span>
+    </RouterLink>
+
     <!-- Réveil : vue dédiée, pas une source. -->
     <RouterLink
       to="/alarms"
-      class="mt-4 flex items-center justify-between rounded-lg border border-slate-800 bg-slate-900 p-4 transition hover:border-slate-600"
+      class="mt-2 flex items-center justify-between rounded-lg border border-slate-800 bg-slate-900 p-4 transition hover:border-slate-600"
       :aria-label="t('alarm.title')"
     >
       <div class="flex items-center gap-3">
