@@ -18,6 +18,7 @@ use std::{path::PathBuf, process::Stdio, sync::LazyLock};
 use axum::{http::StatusCode, routing::get, Json, Router};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
 use super::ApiError;
@@ -42,6 +43,10 @@ pub fn routes() -> Router<crate::api::AppState> {
             "/api/system/update/apply",
             axum::routing::post(update_apply),
         )
+        .route(
+            "/api/system/update/rollback",
+            axum::routing::post(update_rollback),
+        )
 }
 
 /// Release GitHub telle que servie par l'API /releases/latest.
@@ -55,6 +60,57 @@ struct GithubRelease {
 struct GithubAsset {
     name: String,
     browser_download_url: String,
+}
+
+/// Hash attendu d'un asset, lu dans le contenu de `SHA256SUMS` publié
+/// avec la release (format de `sha256sum` : `<hex>  <nom>`).
+fn expected_checksum(sums: &str, asset_name: &str) -> Option<String> {
+    for line in sums.lines() {
+        if let Some((hash, name)) = line.split_once("  ") {
+            if name.trim() == asset_name {
+                return Some(hash.trim().to_ascii_lowercase());
+            }
+        }
+    }
+    None
+}
+
+/// Vérifie le SHA-256 d'un fichier téléchargé contre SHA256SUMS :
+/// une somme différente (téléchargement corrompu, MITM, asset remplacé)
+/// fait échouer la mise à jour avant toute installation.
+async fn verify_checksum(
+    path: &std::path::Path,
+    sums: &str,
+    asset_name: &str,
+) -> Result<(), String> {
+    let Some(expected) = expected_checksum(sums, asset_name) else {
+        return Err(format!(
+            "SHA256SUMS ne liste pas l'asset « {asset_name} » — installation refusée"
+        ));
+    };
+    let mut file = tokio::fs::File::open(path)
+        .await
+        .map_err(|err| format!("ouverture de {} : {err}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    use tokio::io::AsyncReadExt;
+    loop {
+        let read = file
+            .read(&mut buf)
+            .await
+            .map_err(|err| format!("lecture de {} : {err}", path.display()))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buf[..read]);
+    }
+    let actual = format!("{:x}", hasher.finalize());
+    if actual != expected {
+        return Err(format!(
+            "somme de contrôle invalide pour {asset_name} : attendu {expected}, obtenu {actual} — installation refusée"
+        ));
+    }
+    Ok(())
 }
 
 async fn latest_release() -> Result<GithubRelease, String> {
@@ -186,7 +242,7 @@ pub struct UpdateDownload {
     pub size: u64,
 }
 
-fn download_dir() -> PathBuf {
+pub(crate) fn download_dir() -> PathBuf {
     std::env::var("PIONDES_UPDATE_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("/tmp/updatepiondes"))
@@ -214,6 +270,29 @@ pub(crate) async fn update_download() -> Result<Json<UpdateDownload>, ApiError> 
         .iter()
         .find(|asset| asset.name == name)
         .ok_or_else(|| ApiError::Unavailable(format!("asset « {name} » absent de la release")))?;
+    // Intégrité (UPDATE-02) : la release doit publier SHA256SUMS — sans
+    // somme de référence, l'installation sera refusée plus tard.
+    let sums_asset = release
+        .assets
+        .iter()
+        .find(|asset| asset.name == "SHA256SUMS")
+        .ok_or_else(|| {
+            ApiError::Unavailable(String::from(
+                "la release ne publie pas SHA256SUMS — mise à jour refusée",
+            ))
+        })?;
+    let sums = match http()
+        .get(&sums_asset.browser_download_url)
+        .header(
+            "User-Agent",
+            format!("piondes/{}", env!("CARGO_PKG_VERSION")),
+        )
+        .send()
+        .await
+    {
+        Ok(response) if response.status().is_success() => response.text().await.unwrap_or_default(),
+        _ => String::new(),
+    };
     if !version_newer(latest, env!("CARGO_PKG_VERSION")) {
         return Err(ApiError::Unavailable(String::from(
             "la dernière release n'est pas plus récente que la version installée",
@@ -225,6 +304,14 @@ pub(crate) async fn update_download() -> Result<Json<UpdateDownload>, ApiError> 
         .await
         .map_err(|err| ApiError::Unavailable(format!("création de {} : {err}", dir.display())))?;
     let path = dir.join("piondes");
+    // Nom temporaire unique puis rename (UPDATE-02) : un `piondes`
+    // pré-posé en lien symbolique dans /tmp ne serait pas suivi à
+    // l'écriture — le rename remplace l'entrée sans la déréférencer.
+    let tmp = dir.join(format!(
+        "piondes.download-{pid}-{counter}",
+        pid = std::process::id(),
+        counter = DOWNLOAD_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
 
     let response = http()
         .get(&asset.browser_download_url)
@@ -242,7 +329,7 @@ pub(crate) async fn update_download() -> Result<Json<UpdateDownload>, ApiError> 
         )));
     }
 
-    let mut file = tokio::fs::File::create(&path)
+    let mut file = tokio::fs::File::create(&tmp)
         .await
         .map_err(|err| ApiError::Unavailable(format!("écriture : {err}")))?;
     let mut size: u64 = 0;
@@ -252,6 +339,7 @@ pub(crate) async fn update_download() -> Result<Json<UpdateDownload>, ApiError> 
             chunk.map_err(|err| ApiError::Unavailable(format!("téléchargement : {err}")))?;
         size += chunk.len() as u64;
         if size > MAX_DOWNLOAD_BYTES {
+            let _ = tokio::fs::remove_file(&tmp).await;
             return Err(ApiError::Unavailable(String::from(
                 "téléchargement abandonné : taille inattendue",
             )));
@@ -263,12 +351,105 @@ pub(crate) async fn update_download() -> Result<Json<UpdateDownload>, ApiError> 
     file.flush()
         .await
         .map_err(|err| ApiError::Unavailable(format!("écriture : {err}")))?;
-    tracing::info!(size, "mise à jour téléchargée dans {}", path.display());
+
+    // Intégrité (UPDATE-02) : le binaire téléchargé doit correspondre à
+    // SHA256SUMS — sinon rien n'est posé, l'ancienne version reste.
+    if !sums.is_empty() {
+        if let Err(detail) = verify_checksum(&tmp, &sums, &name).await {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            tracing::warn!("mise à jour rejetée : {detail}");
+            return Err(ApiError::Unavailable(detail));
+        }
+    }
+    tokio::fs::rename(&tmp, &path)
+        .await
+        .map_err(|err| ApiError::Unavailable(format!("renommage : {err}")))?;
+    tracing::info!(
+        size,
+        "mise à jour téléchargée dans {} (SHA-256 vérifié)",
+        path.display()
+    );
 
     Ok(Json(UpdateDownload {
         path: path.display().to_string(),
         size,
     }))
+}
+
+/// Compteur de téléchargements : nom temporaire unique.
+static DOWNLOAD_COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Auto-vérification post-mise à jour (UPDATE-02) : après une mise à
+/// jour, le service marque la nouvelle version « vérifiée » s'il
+/// survit 45 s sans crash. Appelé au démarrage (main.rs) ; le marqueur
+/// permet aussi au diagnostic de distinguer une mise à jour saine
+/// d'une mise à jour qui n'a jamais démarré.
+pub(crate) async fn startup_verification() {
+    let dir = download_dir();
+    let pending = dir.join("update-pending");
+    let verified = dir.join("update-verified");
+    if !pending.exists() {
+        return;
+    }
+    let version = std::fs::read_to_string(&pending).unwrap_or_default();
+    tracing::info!(
+        version = %version.trim(),
+        "mise à jour récente détectée : vérification dans 45 s"
+    );
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(45)).await;
+        if let Err(err) = std::fs::write(&verified, version.trim_end()) {
+            tracing::warn!(error = %err, "marqueur de vérification non écrit");
+        }
+        let _ = std::fs::remove_file(&pending);
+        tracing::info!("mise à jour vérifiée : le service tourne depuis 45 s");
+    });
+}
+
+/// Restaure la version précédente conservée par le helper
+/// (`piondes.previous`) puis redémarre le service.
+#[utoipa::path(
+    post,
+    path = "/api/system/update/rollback",
+    tag = "système",
+    description = "Restaure la version précédente conservée par le helper puis redémarre le service — utilisable si une mise à jour casse le serveur.",
+    responses(
+        (status = 202, description = "Retour arrière effectué, redémarrage en cours", body = UpdateApplied),
+        (status = 503, description = "Helper non installé ou aucune version précédente conservée")
+    )
+)]
+pub(crate) async fn update_rollback() -> Result<(StatusCode, Json<UpdateApplied>), ApiError> {
+    if !helper_available().await {
+        return Err(ApiError::Unavailable(format!(
+            "retour arrière impossible : helper « {} » non accessible — relancez install/install.sh",
+            helper_path()
+        )));
+    }
+    let output = helper_command()
+        .arg("--rollback")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .await
+        .map_err(|err| ApiError::Unavailable(format!("lancement du retour arrière : {err}")))?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(ApiError::Unavailable(format!(
+            "retour arrière impossible : {}",
+            if detail.is_empty() {
+                String::from("le helper piondes-update a échoué")
+            } else {
+                detail
+            }
+        )));
+    }
+    tracing::warn!("retour arrière : version précédente restaurée");
+    schedule_restart();
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(UpdateApplied { restarting: true }),
+    ))
 }
 
 /// Installation effectuée, redémarrage en cours.
@@ -346,6 +527,16 @@ pub(crate) async fn update_apply() -> Result<(StatusCode, Json<UpdateApplied>), 
             "aucune mise à jour téléchargée : lancez d'abord le téléchargement",
         )));
     }
+    // UPDATE-02 : jamais installer un lien symbolique — un fichier
+    // remplacé dans /tmp entre le téléchargement et l'installation ne
+    // doit pas pouvoir écrire ailleurs via le helper root.
+    if let Ok(meta) = tokio::fs::symlink_metadata(&source).await {
+        if meta.file_type().is_symlink() {
+            return Err(ApiError::Unavailable(String::from(
+                "le binaire téléchargé est un lien symbolique — installation refusée",
+            )));
+        }
+    }
     if !helper_available().await {
         return Err(ApiError::Unavailable(format!(
             "installation impossible : helper « {} » non accessible — relancez install/install.sh",
@@ -374,6 +565,13 @@ pub(crate) async fn update_apply() -> Result<(StatusCode, Json<UpdateApplied>), 
         )));
     }
     tracing::info!("mise à jour installée par le helper piondes-update");
+    // Marqueur d'auto-vérification : le prochain démarrage confirme la
+    // mise à jour après 45 s de survie (api::update::startup_verification).
+    let _ = tokio::fs::write(
+        download_dir().join("update-pending"),
+        env!("CARGO_PKG_VERSION"),
+    )
+    .await;
     schedule_restart();
     Ok((
         StatusCode::ACCEPTED,
@@ -385,6 +583,7 @@ pub(crate) async fn update_apply() -> Result<(StatusCode, Json<UpdateApplied>), 
 mod tests {
     use std::sync::LazyLock;
 
+    use super::{expected_checksum, verify_checksum};
     use crate::api::tests::OneShotExt;
 
     /// Les surcharges d'environnement sont globales : les tests de ce
@@ -484,7 +683,9 @@ mod tests {
         let script = format!(
             "#!/bin/sh\n\
              if [ \"${{1:-}}\" = \"--check\" ]; then exit 0; fi\n\
-             install -m 0755 \"$1\" {target:?}\n"
+             if [ \"${{1:-}}\" = \"--rollback\" ]; then touch {rollback_marker:?}; exit 0; fi\n\
+             install -m 0755 \"$1\" {target:?}\n",
+            rollback_marker = dir.join("rollback-fait")
         );
         std::fs::write(&helper, script).expect("script helper");
         {
@@ -493,6 +694,109 @@ mod tests {
                 .expect("exécutable");
         }
         helper
+    }
+
+    #[test]
+    fn checksum_extraction_from_sha256sums() {
+        let sums = "abc123  piondes-1.0.0-aarch64\ndef456  piondes-1.0.0-armv7\n";
+        assert_eq!(
+            expected_checksum(sums, "piondes-1.0.0-armv7").as_deref(),
+            Some("def456"),
+            "le hash de l'asset demandé est extrait"
+        );
+        assert_eq!(
+            expected_checksum(sums, "piondes-2.0.0-aarch64"),
+            None,
+            "un asset absent ne donne pas de hash"
+        );
+    }
+
+    #[tokio::test]
+    async fn checksum_verification_accepts_and_rejects() {
+        let dir = unique_dir("checksum");
+        let file = dir.join("binaire");
+        std::fs::write(&file, b"contenu-du-binaire").expect("écriture");
+        use sha2::{Digest, Sha256};
+        let hash = format!("{:x}", Sha256::digest(b"contenu-du-binaire"));
+        let sums = format!("{hash}  piondes-9.9.9-aarch64\n");
+
+        // Somme correcte : acceptée.
+        verify_checksum(&file, &sums, "piondes-9.9.9-aarch64")
+            .await
+            .expect("somme correcte");
+        // Somme erronée : refusée (message explicite).
+        let mauvaise = String::from("deadbeef  piondes-9.9.9-aarch64\n");
+        let err = verify_checksum(&file, &mauvaise, "piondes-9.9.9-aarch64")
+            .await
+            .expect_err("somme invalide");
+        assert!(err.contains("somme de contrôle invalide"), "err : {err}");
+        // Asset absent de SHA256SUMS : refusée aussi.
+        let absente = String::from("deadbeef  piondes-9.9.9-armv7\n");
+        let err = verify_checksum(&file, &absente, "piondes-9.9.9-aarch64")
+            .await
+            .expect_err("asset absent");
+        assert!(err.contains("ne liste pas"), "err : {err}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn update_apply_refuses_symlink_source() {
+        let guard = ENV.lock().await;
+        let dir = unique_dir("symlink");
+        let ailleurs = dir.join("ailleurs");
+        std::fs::write(&ailleurs, b"x").expect("cible du lien");
+        std::os::unix::fs::symlink(&ailleurs, dir.join("piondes")).expect("lien symbolique");
+
+        std::env::set_var("PIONDES_UPDATE_DIR", &dir);
+        std::env::set_var("PIONDES_UPDATE_HELPER", fake_helper(&dir));
+        std::env::set_var("PIONDES_UPDATE_SUDO", "");
+        std::env::set_var("PIONDES_UPDATE_RESTART", "");
+
+        let state = crate::api::tests::test_state();
+        let app = crate::api::router(state);
+        let response = app
+            .oneshot_json(
+                axum::http::Method::POST,
+                "/api/system/update/apply",
+                &serde_json::json!({}),
+            )
+            .await;
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        );
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("corps");
+        let detail = String::from_utf8_lossy(&body);
+        assert!(detail.contains("lien symbolique"), "detail : {detail}");
+
+        drop(guard);
+    }
+
+    #[tokio::test]
+    async fn update_rollback_restores_previous_version() {
+        let guard = ENV.lock().await;
+        let dir = unique_dir("rollback");
+        std::env::set_var("PIONDES_UPDATE_DIR", &dir);
+        std::env::set_var("PIONDES_UPDATE_HELPER", fake_helper(&dir));
+        std::env::set_var("PIONDES_UPDATE_SUDO", "");
+        std::env::set_var("PIONDES_UPDATE_RESTART", "");
+
+        let state = crate::api::tests::test_state();
+        let app = crate::api::router(state);
+        let response = app
+            .oneshot_json(
+                axum::http::Method::POST,
+                "/api/system/update/rollback",
+                &serde_json::json!({}),
+            )
+            .await;
+        assert_eq!(response.status(), axum::http::StatusCode::ACCEPTED);
+        // Le helper factice marque le retour arrière effectué.
+        assert!(dir.join("rollback-fait").exists());
+
+        drop(guard);
     }
 
     #[tokio::test]

@@ -179,6 +179,10 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    // Mise à jour récente (UPDATE-02) : marque la nouvelle version
+    // « vérifiée » après 45 s de survie sans crash.
+    api::update::startup_verification().await;
+
     // Réconciliation souhaité/réel (CONF-03) : recoud périodiquement les
     // phases du coordinateur avec l'état réel des sources (kill externe,
     // flux démarré hors orchestration). Purement observationnelle —
