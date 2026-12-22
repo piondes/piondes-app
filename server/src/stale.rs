@@ -580,7 +580,6 @@ mod tests {
     fn pgid_matches_process_group_of_spawned_child() {
         // Vérification plomberie : la lecture de /proc/<pid>/stat donne le
         // bon groupe pour un processus vivant.
-        let dir = tmp_dir("pgid");
         let player = helper_binary();
         let mut child = spawn(&player, &[]);
         let pid = child.id() as i32;

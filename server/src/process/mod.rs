@@ -454,10 +454,7 @@ mod tests {
                 max_backoff: Duration::from_millis(100),
                 max_restarts: 2,
             });
-        supervisor
-            .spawn(move || exit_command())
-            .await
-            .expect("lancement");
+        supervisor.spawn(exit_command).await.expect("lancement");
         // Le processus sort immédiatement (exit 3) : deux relances puis
         // abandon. Le faucheur scrute toutes les 250 ms + backoff.
         tokio::time::sleep(Duration::from_millis(2500)).await;
@@ -478,10 +475,7 @@ mod tests {
                 max_restarts: 10,
             },
         );
-        supervisor
-            .spawn(move || exit_command())
-            .await
-            .expect("lancement");
+        supervisor.spawn(exit_command).await.expect("lancement");
         // Laisse le crash être vu, puis stop avant la relance.
         tokio::time::sleep(Duration::from_millis(100)).await;
         supervisor.stop().await;
