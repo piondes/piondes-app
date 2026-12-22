@@ -19,7 +19,7 @@ export default {
     bt_visible: 'visible en tant que « {alias} »',
     bt_hidden: '« {alias} » (non visible)',
     airplay_disabled: 'AirPlay désactivé',
-    airplay_missing: 'shairport-sync introuvable — installez-le (cf. réglages)',
+    airplay_missing: 'shairport-sync introuvable — relancez l’installation Ansible',
     airplay_waiting: 'en attente d’un appareil AirPlay',
     airplay_streaming: 'un appareil streame en AirPlay',
     airplay_starting: 'démarrage…',
@@ -43,7 +43,7 @@ export default {
     streaming: 'Un appareil streame en AirPlay.',
     waiting: 'En attente d’un appareil AirPlay (lancez la lecture depuis votre iPhone, iPad ou Mac).',
     starting: 'Démarrage de shairport-sync…',
-    missing: 'shairport-sync est introuvable : la source ne peut pas démarrer.',
+    missing: 'shairport-sync est introuvable : la source ne peut pas démarrer. Relancez l’installation Ansible (playbook piondes) ou déposez le binaire dans /usr/local/bin/shairport-sync — la source démarrera automatiquement dès qu’il sera présent.',
     announcedAs: 'Annoncé sur le réseau comme',
   },
   common: {
