@@ -6,6 +6,7 @@ mod config;
 mod discovery;
 mod dsp;
 mod fsapi;
+mod process;
 mod sources;
 mod stale;
 
