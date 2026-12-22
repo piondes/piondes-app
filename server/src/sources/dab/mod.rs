@@ -159,23 +159,38 @@ impl DabManager {
             return status;
         }
 
+        let mut welle_died = false;
         {
             let mut welle = self.welle.lock().await;
             if let Some(child) = welle.as_mut() {
                 match child.try_wait() {
                     Ok(Some(_)) => {
                         welle.take();
+                        welle_died = true;
                     }
                     Ok(None) => status.running = true,
                     Err(err) => {
                         welle.take();
                         error = Some(err.to_string());
+                        welle_died = true;
                     }
                 }
             }
         }
 
         status.current = self.current.lock().await.clone();
+
+        // welle-cli est mort alors qu'un service jouait (crash, kill
+        // externe, dongle débranché) : plus rien ne sort. Sans ce
+        // nettoyage, `current` restait posé, le statut annonçait « en
+        // lecture » et la réconciliation du coordinateur croyait à tout
+        // jamais que le DAB+ jouait (PROC-02).
+        if welle_died && status.current.is_some() {
+            self.stop_playback_locked().await;
+            status.current = None;
+            tracing::warn!("welle-cli s'est arrêté : lecture DAB+ interrompue");
+            let _ = self.events.send(Event::SourceChanged);
+        }
 
         if status.running {
             match self.fetch_mux().await {
@@ -860,6 +875,37 @@ mod tests {
             ),
             "attendu une erreur de lancement welle-cli, obtenu :{result:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn dead_welle_clears_phantom_playing_state() {
+        // welle-cli meurt pendant qu'un service est « en lecture »
+        // (crash, kill externe, dongle débranché) : le statut ne doit
+        // plus annoncer une lecture fantôme (PROC-02) — la lecture et
+        // le lecteur sont nettoyés, la réconciliation peut recoudre.
+        let manager = manager();
+        {
+            let mut welle = manager.welle.lock().await;
+            let child = tokio::process::Command::new("true")
+                .spawn()
+                .expect("processus éphémère");
+            *welle = Some(child);
+        }
+        *manager.current.lock().await = Some(DabCurrent {
+            sid: String::from("0x1002"),
+            label: String::from("FIP"),
+            dls: None,
+        });
+        // Laisse le processus éphémère se terminer.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let status = manager.status().await;
+        assert!(!status.running);
+        assert!(
+            status.current.is_none(),
+            "un welle mort ne doit plus laisser de lecture fantôme"
+        );
+        assert!(manager.welle.lock().await.is_none());
+        assert!(manager.player.lock().await.is_none());
     }
 
     #[test]
