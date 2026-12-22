@@ -82,7 +82,7 @@ async fn mcp_post(State(state): State<AppState>, body: Bytes) -> Response {
                 // Erreur d'exécution : l'appel est valide, c'est l'outil
                 // qui échoue — MCP exige un résultat `isError`, pas une
                 // erreur JSON-RPC.
-                Err((code, message)) if code == -32000 => Ok(json!({
+                Err((-32000, message)) => Ok(json!({
                     "content": [{ "type": "text", "text": message }],
                     "isError": true,
                 })),
