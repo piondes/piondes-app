@@ -736,6 +736,8 @@ export interface AlarmsResponse {
   next_trigger: Record<string, string>
   ringing: AlarmRinging | null
   sleep: SleepState | null
+  /** Heure actuelle du serveur (heure locale du Pi, ISO 8601). */
+  now: string
 }
 
 export interface AlarmUpsertRequest {

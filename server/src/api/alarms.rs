@@ -46,6 +46,10 @@ pub struct AlarmsResponse {
     pub ringing: Option<Ringing>,
     /// Minuterie d'endormissement (le cas échéant).
     pub sleep: Option<SleepState>,
+    /// Heure actuelle du serveur (heure locale du Pi, ISO 8601) : permet
+    /// de vérifier que son horloge est à l'heure (réveils fiables).
+    #[schema(value_type = String)]
+    pub now: chrono::DateTime<chrono::Local>,
 }
 
 #[utoipa::path(
@@ -75,6 +79,7 @@ pub(crate) async fn alarms_list(State(state): State<AppState>) -> Json<AlarmsRes
         next_trigger,
         ringing,
         sleep,
+        now: chrono::Local::now(),
     })
 }
 
