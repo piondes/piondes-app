@@ -305,7 +305,7 @@ pub fn fragment(
     let last_r = names_r.last().map(String::as_str).unwrap_or("preampR");
 
     let mut lines: Vec<String> = vec![
-        String::from("# Fragment généré par PiOndes (Réglages > DSP) — ne pas éditer."),
+        String::from("# Fragment généré par PiOndes (vue Égaliseur DSP) — ne pas éditer."),
         format!("# piondes dsp target: {target}"),
         String::from("context.modules = ["),
         String::from("  { name = libpipewire-module-filter-chain"),

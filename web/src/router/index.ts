@@ -46,6 +46,11 @@ const router = createRouter({
       component: () => import('../views/AlarmView.vue'),
     },
     {
+      path: '/dsp',
+      name: 'dsp',
+      component: () => import('../views/DspView.vue'),
+    },
+    {
       path: '/settings',
       name: 'settings',
       component: () => import('../views/SettingsView.vue'),
