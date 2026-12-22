@@ -52,6 +52,8 @@ async function load() {
 /** Heure du serveur affichée (mise à jour chaque seconde via le tick). */
 const serverOffsetMs = ref(0)
 const serverClock = ref('')
+/** Jour de la semaine côté serveur (dérive de date = réveil le mauvais jour). */
+const serverDay = ref('')
 /** Dérive notable (minutes) : au-delà de 90 s, on prévient. */
 const serverDriftMinutes = computed(() => {
   const minutes = Math.round(Math.abs(serverOffsetMs.value) / 60_000)
@@ -59,11 +61,13 @@ const serverDriftMinutes = computed(() => {
 })
 
 function tickServerClock() {
-  serverClock.value = new Date(Date.now() + serverOffsetMs.value).toLocaleTimeString(undefined, {
+  const now = new Date(Date.now() + serverOffsetMs.value)
+  serverClock.value = now.toLocaleTimeString(undefined, {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
   })
+  serverDay.value = now.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })
 }
 
 onMounted(async () => {
@@ -406,6 +410,7 @@ onUnmounted(() => {
       <div class="shrink-0 text-right">
         <p class="text-xs text-slate-500">{{ t('alarm.serverTime') }}</p>
         <p class="font-semibold tabular-nums text-slate-200">{{ serverClock }}</p>
+        <p class="text-xs capitalize text-slate-400">{{ serverDay }}</p>
       </div>
       <button
         type="button"
