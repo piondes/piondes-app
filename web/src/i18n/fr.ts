@@ -100,6 +100,9 @@ export default {
   },
   alarm: {
     title: 'Réveil',
+    serverTime: 'Heure du serveur',
+    clockDrift:
+      'Horloge du serveur décalée de {minutes} min par rapport à cet appareil — vérifiez la synchronisation NTP du Pi.',
     subtitle:
       'Réveillez-vous sur une station favorite (DAB+ ou radio internet), avec montée douce du volume.',
     new: 'Nouveau réveil',

@@ -101,6 +101,9 @@ export default {
   },
   alarm: {
     title: 'Alarm',
+    serverTime: 'Server time',
+    clockDrift:
+      'Server clock is {minutes} min off from this device — check the Pi NTP sync.',
     subtitle:
       'Wake up to a favorite station (DAB+ or internet radio), with a gentle volume fade-in.',
     new: 'New alarm',

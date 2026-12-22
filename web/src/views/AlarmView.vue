@@ -34,11 +34,36 @@ const radioFavorites = ref<RadioStation[]>([])
 
 async function load() {
   try {
-    data.value = await fetchAlarms()
+    const response = await fetchAlarms()
+    data.value = response
+    // Décalage horloge serveur/appareil : l'heure serveur avance en
+    // direct (tick local) et une dérive notable est signalée — un réveil
+    // programmé sur un Pi à la mauvaise heure ne sonnera pas au bon moment.
+    const serverNow = new Date(response.now).getTime()
+    if (Number.isFinite(serverNow)) {
+      serverOffsetMs.value = serverNow - Date.now()
+    }
     error.value = null
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
   }
+}
+
+/** Heure du serveur affichée (mise à jour chaque seconde via le tick). */
+const serverOffsetMs = ref(0)
+const serverClock = ref('')
+/** Dérive notable (minutes) : au-delà de 90 s, on prévient. */
+const serverDriftMinutes = computed(() => {
+  const minutes = Math.round(Math.abs(serverOffsetMs.value) / 60_000)
+  return minutes >= 1.5 ? minutes : 0
+})
+
+function tickServerClock() {
+  serverClock.value = new Date(Date.now() + serverOffsetMs.value).toLocaleTimeString(undefined, {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  })
 }
 
 onMounted(async () => {
@@ -286,6 +311,7 @@ const sleepMinutes = ref(30)
 const sleepCountdown = ref('')
 
 function tickSleepCountdown() {
+  tickServerClock()
   const sleep = data.value?.sleep
   if (!sleep) {
     sleepCountdown.value = ''
@@ -326,6 +352,7 @@ async function stopSleep() {
 // Compte à rebours rafraîchi chaque seconde à partir de l'état serveur.
 let countdownTimer: ReturnType<typeof setInterval> | null = null
 onMounted(() => {
+  tickServerClock()
   countdownTimer = setInterval(tickSleepCountdown, 1000)
 })
 onUnmounted(() => {
@@ -376,6 +403,10 @@ onUnmounted(() => {
         <h2 class="text-base font-medium">{{ t('alarm.title') }}</h2>
         <p class="mt-1 text-sm text-slate-400">{{ t('alarm.subtitle') }}</p>
       </div>
+      <div class="shrink-0 text-right">
+        <p class="text-xs text-slate-500">{{ t('alarm.serverTime') }}</p>
+        <p class="font-semibold tabular-nums text-slate-200">{{ serverClock }}</p>
+      </div>
       <button
         type="button"
         class="shrink-0 rounded bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white transition hover:bg-emerald-500 disabled:opacity-50"
@@ -388,6 +419,9 @@ onUnmounted(() => {
 
     <p v-if="stationMissing" class="rounded border border-amber-500/50 bg-amber-500/10 p-3 text-xs text-amber-300">
       {{ t('alarm.noFavorites') }}
+    </p>
+    <p v-if="serverDriftMinutes" class="rounded border border-amber-500/50 bg-amber-500/10 p-3 text-xs text-amber-300">
+      {{ t('alarm.clockDrift', { minutes: serverDriftMinutes }) }}
     </p>
 
     <!-- Formulaire de création/modification -->
