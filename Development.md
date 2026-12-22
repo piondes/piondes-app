@@ -21,7 +21,8 @@ preceded by a build of `web/`.
 | `skills/piondes/` | `/piondes` agent skill driving the MCP servers |
 | `piondes.github.io/` | Sources of the project website (separate git repository) |
 | `MCP_INTEGRATION.md` | Setting up the MCP servers + skill in Claude Code, pi, Vibe, Hermes |
-| `CLAUDE.md`, `*_PLAN.md` | Internal notes / feature plans |
+| `plans/` | Internal notes / feature plans (`DSP_PLAN.md`, `AIRPLAY_PLAN.md`, …) |
+| `CLAUDE.md` | Internal notes for coding agents (architecture, conventions) |
 
 Key backend modules:
 
