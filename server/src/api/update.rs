@@ -303,6 +303,10 @@ pub(crate) async fn update_download() -> Result<Json<UpdateDownload>, ApiError> 
     tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|err| ApiError::Unavailable(format!("création de {} : {err}", dir.display())))?;
+    // Nettoie les téléchargements partiels d'exécutions précédentes
+    // (UPDATE-02) : un téléchargement interrompu — processus tué, réseau
+    // coupé — laisse un `piondes.download-*` qui n'est jamais repris.
+    sweep_partial_downloads(&dir);
     let path = dir.join("piondes");
     // Nom temporaire unique puis rename (UPDATE-02) : un `piondes`
     // pré-posé en lien symbolique dans /tmp ne serait pas suivi à
@@ -332,25 +336,14 @@ pub(crate) async fn update_download() -> Result<Json<UpdateDownload>, ApiError> 
     let mut file = tokio::fs::File::create(&tmp)
         .await
         .map_err(|err| ApiError::Unavailable(format!("écriture : {err}")))?;
-    let mut size: u64 = 0;
-    let mut stream = response.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk =
-            chunk.map_err(|err| ApiError::Unavailable(format!("téléchargement : {err}")))?;
-        size += chunk.len() as u64;
-        if size > MAX_DOWNLOAD_BYTES {
+    let streamed = stream_body_to_file(response, &mut file).await;
+    let size = match streamed {
+        Ok(size) => size,
+        Err(err) => {
             let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(ApiError::Unavailable(String::from(
-                "téléchargement abandonné : taille inattendue",
-            )));
+            return Err(err);
         }
-        file.write_all(&chunk)
-            .await
-            .map_err(|err| ApiError::Unavailable(format!("écriture : {err}")))?;
-    }
-    file.flush()
-        .await
-        .map_err(|err| ApiError::Unavailable(format!("écriture : {err}")))?;
+    };
 
     // Intégrité (UPDATE-02) : le binaire téléchargé doit correspondre à
     // SHA256SUMS — sinon rien n'est posé, l'ancienne version reste.
@@ -378,6 +371,62 @@ pub(crate) async fn update_download() -> Result<Json<UpdateDownload>, ApiError> 
 
 /// Compteur de téléchargements : nom temporaire unique.
 static DOWNLOAD_COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Copie le corps d'une réponse HTTP vers un fichier, avec borne de
+/// taille. Toute erreur (réseau coupé, disque plein, taille inattendue)
+/// est propagée : l'appelant retire le partiel — jamais de
+/// `.download-*` traînant (UPDATE-02).
+async fn stream_body_to_file(
+    response: reqwest::Response,
+    file: &mut tokio::fs::File,
+) -> Result<u64, ApiError> {
+    let mut size: u64 = 0;
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk =
+            chunk.map_err(|err| ApiError::Unavailable(format!("téléchargement : {err}")))?;
+        size += chunk.len() as u64;
+        if size > MAX_DOWNLOAD_BYTES {
+            return Err(ApiError::Unavailable(String::from(
+                "téléchargement abandonné : taille inattendue",
+            )));
+        }
+        file.write_all(&chunk)
+            .await
+            .map_err(|err| ApiError::Unavailable(format!("écriture : {err}")))?;
+    }
+    file.flush()
+        .await
+        .map_err(|err| ApiError::Unavailable(format!("écriture : {err}")))?;
+    Ok(size)
+}
+
+/// Retire les téléchargements partiels des exécutions précédentes
+/// (UPDATE-02) : un téléchargement interrompu — processus tué, réseau
+/// coupé — laisse un `piondes.download-<pid>-<n>` qui n'est jamais
+/// repris. Seuls les fichiers d'un autre pid sont retirés : ceux du pid
+/// courant peuvent appartenir à un téléchargement actif.
+fn sweep_partial_downloads(dir: &std::path::Path) {
+    let own_pid = std::process::id().to_string();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(rest) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix("piondes.download-"))
+        else {
+            continue;
+        };
+        if rest.split('-').next().unwrap_or("") == own_pid {
+            continue;
+        }
+        if let Err(err) = std::fs::remove_file(entry.path()) {
+            tracing::warn!(path = %entry.path().display(), error = %err, "partiel invétéré");
+        }
+    }
+}
 
 /// Auto-vérification post-mise à jour (UPDATE-02) : après une mise à
 /// jour, le service marque la nouvelle version « vérifiée » s'il
@@ -583,7 +632,7 @@ pub(crate) async fn update_apply() -> Result<(StatusCode, Json<UpdateApplied>), 
 mod tests {
     use std::sync::LazyLock;
 
-    use super::{expected_checksum, verify_checksum};
+    use super::{expected_checksum, stream_body_to_file, sweep_partial_downloads, verify_checksum};
     use crate::api::tests::OneShotExt;
 
     /// Les surcharges d'environnement sont globales : les tests de ce
@@ -797,6 +846,68 @@ mod tests {
         assert!(dir.join("rollback-fait").exists());
 
         drop(guard);
+    }
+
+    #[test]
+    fn sweep_removes_partials_of_other_processes_only() {
+        let dir = unique_dir("sweep");
+        let other = dir.join(format!("piondes.download-{}-0", std::process::id() + 1));
+        let own = dir.join(format!("piondes.download-{}-0", std::process::id()));
+        std::fs::write(&other, b"partiel").expect("partiel d'un autre pid");
+        std::fs::write(&own, b"partiel").expect("partiel du pid courant");
+        sweep_partial_downloads(&dir);
+        assert!(!other.exists(), "le partiel d'un autre pid est retiré");
+        assert!(own.exists(), "le partiel du pid courant est conservé");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn interrupted_stream_reports_error_for_caller_cleanup() {
+        // Le serveur coupe le flux en cours de corps : le flux doit
+        // rapporter l'erreur pour que l'appelant retire le partiel —
+        // jamais de `.download-*` traînant (UPDATE-02).
+        let dir = unique_dir("coupe");
+        let partial = dir.join("partiel");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("port libre");
+        let addr = listener.local_addr().expect("adresse");
+        // Premier morceau après 150 ms (les en-têtes partent seuls, la
+        // requête résout), puis le flux meurt : reqwest ne voit l'erreur
+        // qu'au fil du corps — le chemin où le partiel existe déjà.
+        use futures_util::StreamExt as _;
+        let mock = axum::Router::new().route(
+            "/binaire",
+            axum::routing::get(|| async {
+                let first = futures_util::stream::once(async {
+                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                    Ok::<Vec<u8>, std::io::Error>(b"debut-du-binaire".to_vec())
+                });
+                let abort = futures_util::stream::once(async {
+                    Err::<Vec<u8>, std::io::Error>(std::io::Error::new(
+                        std::io::ErrorKind::ConnectionReset,
+                        "connexion coupée",
+                    ))
+                });
+                axum::body::Body::from_stream(first.chain(abort))
+            }),
+        );
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, mock).await;
+        });
+
+        let response = reqwest::get(format!("http://{addr}/binaire"))
+            .await
+            .expect("réponse");
+        let mut file = tokio::fs::File::create(&partial)
+            .await
+            .expect("fichier partiel");
+        let result = stream_body_to_file(response, &mut file).await;
+        assert!(result.is_err(), "le flux coupé doit échouer");
+        // Contrat du cleanup appelant : l'erreur propagée, le partiel
+        // retiré par l'appelant (update_download).
+        let _ = tokio::fs::remove_file(&partial).await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
