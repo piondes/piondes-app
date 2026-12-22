@@ -50,7 +50,11 @@ pub struct AirplayManager {
     events: broadcast::Sender<crate::api::ws::Event>,
     /// Dernière erreur de lancement (exposée dans les logs).
     last_error: RwLock<Option<String>>,
-    child: Mutex<Option<tokio::process::Child>>,
+    /// shairport-sync : supervisé — groupe de processus dédié, arrêt
+    /// gracieux, relance automatique sur crash (backoff borné : un
+    /// binaire cassé ne ressuscite pas en boucle, le watcher de la
+    /// source reste le filet de sécurité de plus haut niveau).
+    child: crate::process::ProcessSupervisor,
     /// Déclenché quand une session AirPlay passe en lecture : coupe
     /// les autres sources. Câblé par main.rs.
     streaming_started_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -67,7 +71,13 @@ impl AirplayManager {
             config_path,
             events,
             last_error: RwLock::new(None),
-            child: Mutex::new(None),
+            child: crate::process::ProcessSupervisor::new("shairport-sync")
+                .with_restart_policy(crate::process::RestartPolicy::OnCrash {
+                    initial_backoff: std::time::Duration::from_secs(1),
+                    max_backoff: std::time::Duration::from_secs(8),
+                    max_restarts: 5,
+                })
+                .with_stderr_trace(),
             streaming_started_hook: Mutex::new(None),
         }
     }
@@ -108,54 +118,43 @@ impl AirplayManager {
             return;
         }
         let name = self.announced_name().await;
-        let mut command = Command::new(&binary);
-        command
-            .arg("-a")
-            .arg(&name)
-            .arg("-o")
-            .arg("pipewire")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        match command.spawn() {
-            Ok(child) => {
-                tracing::info!(%name, "AirPlay : shairport-sync lancé");
-                *self.last_error.write().await = None;
-                *self.child.lock().await = Some(child);
-                let _ = self.events.send(crate::api::ws::Event::SourceChanged);
-            }
-            Err(err) => {
-                tracing::warn!(error = %err, "AirPlay : lancement impossible");
-                *self.last_error.write().await = Some(err.to_string());
-            }
+        let spawn_name = name.clone();
+        let spawn_binary = binary.clone();
+        if let Err(err) = self
+            .child
+            .spawn(move || {
+                let mut command = Command::new(&spawn_binary);
+                command
+                    .arg("-a")
+                    .arg(&spawn_name)
+                    .arg("-o")
+                    .arg("pipewire")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null());
+                command
+            })
+            .await
+        {
+            tracing::warn!(error = %err, "AirPlay : lancement impossible");
+            *self.last_error.write().await = Some(err.to_string());
+            return;
         }
+        tracing::info!(%name, "AirPlay : shairport-sync lancé");
+        *self.last_error.write().await = None;
+        let _ = self.events.send(crate::api::ws::Event::SourceChanged);
     }
 
-    /// Tue le processus (et donc toute session AirPlay en cours).
+    /// Tue le processus (et donc toute session AirPlay en cours) —
+    /// arrêt gracieux par le superviseur, relances annulées.
     async fn stop_process(&self) {
-        let mut child = self.child.lock().await;
-        if let Some(mut process) = child.take() {
-            let _ = process.start_kill();
-        }
+        self.child.stop().await;
     }
 
-    /// Le processus vit-il encore ? `try_wait` récolte aussi le statut
-    /// de sortie — sans lui, un enfant tué de l'extérieur (kill -9)
-    /// resterait zombie dans le slot et le watcher ne le relancerait
-    /// jamais.
+    /// Le processus vit-il encore ? Le superviseur récolte le statut
+    /// de sortie au passage : un enfant tué de l'extérieur ne reste
+    /// pas zombie.
     async fn child_alive(&self) -> bool {
-        let mut child = self.child.lock().await;
-        match child.as_mut() {
-            None => false,
-            Some(process) => match process.try_wait() {
-                Ok(None) => true,
-                // Sorti (ou tué) : on libère le slot et le zombie.
-                Ok(Some(_)) | Err(_) => {
-                    *child = None;
-                    false
-                }
-            },
-        }
+        self.child.running().await
     }
 
     /// Applique la configuration : redémarre le processus pour
@@ -242,6 +241,16 @@ impl AirplayManager {
             Some(format!("binaire introuvable : {binary}"))
         } else if streaming {
             Some(String::from("un appareil streame"))
+        } else if !running {
+            // Le superviseur connaît la raison (crash, relances
+            // épuisées) : l'IHM peut la montrer.
+            Some(
+                self.child
+                    .last_exit()
+                    .await
+                    .map(|exit| exit.detail)
+                    .unwrap_or_else(|| String::from("processus arrêté")),
+            )
         } else {
             Some(String::from("en attente d'un appareil"))
         };
@@ -276,6 +285,7 @@ impl AirplayManager {
                     .into_iter()
                     .collect(),
             ),
+            phase: None,
         }
     }
 }

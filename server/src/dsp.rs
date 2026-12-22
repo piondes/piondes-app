@@ -8,7 +8,7 @@
 //! fragment puis redémarre la session PipeWire (~3 s de coupure audio).
 //!
 //! Le restart casse les flux en cours ; les remises en route validées en
-//! conditions réelles (cf. DSP_PLAN.md, phase 0) sont orchestrées ici :
+//! conditions réelles (cf. plans/DSP_PLAN.md, phase 0) sont orchestrées ici :
 //! mpv et A2DP se ré-enrégistrent seuls, snapclient est relancé par le
 //! manager multiroom, le partage doit être réactivé, et le processus
 //! Soloist doit être relancé (stop + start, puis play si lecture en cours).

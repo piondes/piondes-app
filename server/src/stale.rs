@@ -93,6 +93,11 @@ fn is_stale_child(argv: &[String], config: &Config) -> bool {
     if snap_binary_matches(argv0, &config.snapserver_path) {
         return true;
     }
+    // shairport-sync (AirPlay) : binaire configuré — un orphelin garde
+    // l'annonce mDNS et le nom de l'enceinte, il faut le tuer.
+    if argv0 == &config.airplay_binary {
+        return true;
+    }
     // Lecteur (mpv) : binaire configuré ET arguments exacts de piondes
     // (--no-video --really-quiet), pour ne jamais tuer le lecteur d'une
     // autre utilisation de la machine.
@@ -208,6 +213,17 @@ mod tests {
             &[String::from("/opt/other/snapserver")],
             &configured
         ));
+    }
+
+    #[test]
+    fn matches_shairport_by_binary() {
+        let config = config();
+        let argv = [
+            String::from("shairport-sync"),
+            String::from("-a"),
+            String::from("PiOndes"),
+        ];
+        assert!(is_stale_child(&argv, &config));
     }
 
     #[test]

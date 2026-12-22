@@ -50,8 +50,14 @@ pub(crate) async fn spotify_status(State(state): State<AppState>) -> Json<Spotif
 pub(crate) async fn spotify_start(
     State(state): State<AppState>,
 ) -> Result<Json<SpotifyState>, ApiError> {
-    super::stop_other_sources(&state, crate::sources::SourceKind::Spotify).await;
-    Ok(Json(state.spotify.start().await?))
+    let result =
+        super::play_source(&state, crate::sources::coordinator::SourceOp::SpotifyStart).await?;
+    match result {
+        crate::sources::coordinator::SourceResult::Spotify(status) => Ok(Json(status)),
+        _ => Err(ApiError::Unavailable(
+            "réponse inattendue du coordinateur de sources".to_string(),
+        )),
+    }
 }
 
 #[utoipa::path(
@@ -61,7 +67,17 @@ pub(crate) async fn spotify_start(
     responses((status = 200, description = "Soloist arrêté", body = Object))
 )]
 pub(crate) async fn spotify_stop(State(state): State<AppState>) -> Json<SpotifyState> {
-    Json(state.spotify.stop().await)
+    // Arrêt local (pas d'exclusivité), mais sérialisé par le coordinateur.
+    match state
+        .coordinator
+        .transition(crate::sources::coordinator::SourceOp::Stop(
+            crate::sources::SourceKind::Spotify,
+        ))
+        .await
+    {
+        Ok((_, crate::sources::coordinator::SourceResult::Spotify(status))) => Json(status),
+        _ => Json(state.spotify.stop().await),
+    }
 }
 
 /// Reprise de lecture ou démarrage d'un URI Spotify (morceau, album, playlist).
@@ -80,9 +96,17 @@ pub(crate) async fn spotify_play(
     State(state): State<AppState>,
     Json(request): Json<SpotifyPlayRequest>,
 ) -> Result<Json<SpotifyState>, ApiError> {
-    super::stop_other_sources(&state, crate::sources::SourceKind::Spotify).await;
-    let fields = request.uri.map(|uri| serde_json::json!({ "uri": uri }));
-    Ok(Json(state.spotify.command("play", fields).await?))
+    let result = super::play_source(
+        &state,
+        crate::sources::coordinator::SourceOp::SpotifyPlay { uri: request.uri },
+    )
+    .await?;
+    match result {
+        crate::sources::coordinator::SourceResult::Spotify(status) => Ok(Json(status)),
+        _ => Err(ApiError::Unavailable(
+            "réponse inattendue du coordinateur de sources".to_string(),
+        )),
+    }
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]

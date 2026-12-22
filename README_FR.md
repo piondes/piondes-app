@@ -19,7 +19,7 @@ Dépôt : <https://github.com/piondes/piondes-app>
 - **Pilotage par agent IA (MCP)** — piondes embarque un serveur MCP (Model Context Protocol) sur `POST /mcp` : un assistant IA peut lire le morceau en cours, régler le volume, changer de source, jouer une radio (DAB+ ou internet), passer à la chanson suivante et piloter Snapcast. Désactivé par défaut, activé depuis Réglages (persisté) ; le lieu du Pi dans la maison (`device_location`, ex. « Cuisine ») permet à l'agent de cibler la bonne pièce, et le skill `/piondes` (`skills/`) gère la sélection parmi plusieurs Pi. Guide d'intégration pour Claude Code, pi, Vibe et Hermes : [MCP_INTEGRATION.md](MCP_INTEGRATION.md).
 - **Réveils et minuterie d'endormissement** — réveil sur une station favorite (DAB+ ou radio internet uniquement, choisie parmi les favoris) : programmation en heure locale, répétition sur les jours choisis ou ponctuel, montée douce du volume (60 s) vers la cible, report de 9 minutes, volume d'avant-réveil restauré à l'arrêt ; une minuterie d'endormissement coupe la lecture après un délai. Vue dédiée dans l'interface, et outils MCP (`set_alarm`, `list_alarms`, `cancel_alarm`, `set_sleep_timer`) pour qu'un agent gère « réveille-moi à 7h avec FIP dans la cuisine ».
 
-- **Égaliseur paramétrique et impulse (DSP)** — un sink virtuel `piondes_dsp` bâti sur le `module-filter-chain` natif de PipeWire (biquads `bq_*` et `convolver` intégrés, aucun plugin externe) : préampli, bandes cloche/rampes/passe-bas/passe-haut avec courbe de réponse en direct, presets nommés (9 intégrés par type d'écoute : Neutre, Parole & débats, Musique classique, Variété & pop, Nuit, Bas débit, Petits haut-parleurs, Boost basses, Archives & vieux flux), import APO/AutoEQ et convolution d'impulse optionnelle (WAV). Désactivé par défaut ; l'activation redémarre PipeWire (~3 s de coupure), puis le partage multiroom et Spotify (Soloist) sont relancés automatiquement. Notes de conception : [DSP_PLAN.md](DSP_PLAN.md).
+- **Égaliseur paramétrique et impulse (DSP)** — un sink virtuel `piondes_dsp` bâti sur le `module-filter-chain` natif de PipeWire (biquads `bq_*` et `convolver` intégrés, aucun plugin externe) : préampli, bandes cloche/rampes/passe-bas/passe-haut avec courbe de réponse en direct, presets nommés (9 intégrés par type d'écoute : Neutre, Parole & débats, Musique classique, Variété & pop, Nuit, Bas débit, Petits haut-parleurs, Boost basses, Archives & vieux flux), import APO/AutoEQ et convolution d'impulse optionnelle (WAV). Désactivé par défaut ; l'activation redémarre PipeWire (~3 s de coupure), puis le partage multiroom et Spotify (Soloist) sont relancés automatiquement. Notes de conception : [DSP_PLAN.md](plans/DSP_PLAN.md).
 
 L'état est **persisté côté serveur** (et non dans le navigateur) : favoris, stations, réglages et volume survivent aux redémarrages du Pi.
 
@@ -77,12 +77,17 @@ Deux étapes : flasher l'image, laisser Ansible installer le reste.
 Le guide complet (variables, inventaire, vérification, DAC, pilotage
 UNDOK/MCP, mise à jour, dépannage) se trouve dans
 [INSTALL_FR.md](INSTALL_FR.md) (version anglaise :
-[INSTALL.md](INSTALL.md)).
+[INSTALL.md](INSTALL.md)). Pour contribuer — compilation, tests,
+cross-compilation, accès à l'OpenAPI/Swagger UI, processus de release —
+voir [Development.md](Development.md) (en anglais).
 
 1. Flashez **Raspberry Pi OS Lite (Debian 13 Trixie)** avec
    [Raspberry Pi Imager](https://www.raspberrypi.com/software/) —
-   **64 bits** pour un Pi 3/4/5, **32 bits** pour un Pi 1/2 — en
-   configurant le SSH, le nom d'hôte et l'utilisateur.
+   **64 bits** pour un Pi 3/4/5, **32 bits** pour un Pi 1/2 — et dans
+   la personnalisation de l'OS de l'Imager, mettez en place
+   l'**utilisateur et son mot de passe**, le **SSH avec votre clé
+   publique** et le **Wi-Fi** (détails dans
+   [INSTALL_FR.md](INSTALL_FR.md)).
 
 2. Depuis la racine du dépôt, sur votre PC, lancez le playbook
    correspondant :

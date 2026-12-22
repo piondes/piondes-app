@@ -5,6 +5,7 @@
 
 pub mod airplay;
 pub mod bluetooth;
+pub mod coordinator;
 pub mod dab;
 pub mod radio;
 pub mod snapcast;
@@ -51,7 +52,7 @@ pub fn binary_available(program: &str) -> bool {
 }
 
 /// Source « logique » active dans l'UI. Une seule à la fois.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SourceKind {
     Dab,
@@ -82,6 +83,10 @@ pub struct SourceStatus {
     /// Paramètres du code d'état (ex. label, host), déjà formatés en texte.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub params: Option<std::collections::BTreeMap<String, String>>,
+    /// Phase vue par le coordinateur des sources (stopped, starting,
+    /// playing, paused, stopping, error) — l'orchestration, pas le détail.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase: Option<&'static str>,
 }
 
 impl SourceStatus {
@@ -104,6 +109,7 @@ impl SourceStatus {
                     .map(|(key, value)| (key.to_string(), value.clone()))
                     .collect(),
             ),
+            phase: None,
         }
     }
 }

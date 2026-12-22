@@ -6,6 +6,7 @@ mod config;
 mod discovery;
 mod dsp;
 mod fsapi;
+mod process;
 mod sources;
 mod stale;
 
@@ -15,6 +16,7 @@ use tokio::sync::{broadcast, RwLock};
 use tracing_subscriber::EnvFilter;
 
 use crate::api::AppState;
+use crate::sources::SourceKind;
 
 #[tokio::main]
 async fn main() {
@@ -91,15 +93,23 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         multiroom.clone(),
     ));
     // Réveils et sleep timer : l'ordonnanceur vit dans le manager.
+    // Orchestrateur des sources : sérialise tous les changements de
+    // source (REST, MCP, réveils, hooks push Bluetooth/AirPlay/Spotify/
+    // multiroom) et applique l'exclusivité en un seul endroit.
+    let coordinator = sources::coordinator::SourceCoordinator::new(
+        dab.clone(),
+        spotify.clone(),
+        radio.clone(),
+        bluetooth.clone(),
+        airplay.clone(),
+        multiroom.clone(),
+        event_tx.clone(),
+    );
     let alarm = Arc::new(alarm::AlarmManager::new(
         config_path.clone(),
         config.clone(),
         event_tx.clone(),
-        dab.clone(),
-        radio.clone(),
-        spotify.clone(),
-        bluetooth.clone(),
-        airplay.clone(),
+        coordinator.clone(),
         multiroom.clone(),
     ));
     // Les stations trouvées par le dernier scan sont conservées entre deux
@@ -134,26 +144,18 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         discovery: std::sync::Arc::new(discovery::DiscoveryCache::new()),
         airplay,
         alarm,
+        coordinator,
     };
 
     // Exclusivité des sources, côté Bluetooth : quand un téléphone démarre
     // un streaming A2DP (transport « active »), les autres sources sont
-    // coupées. Symétrique du hook Spotify.
+    // coupées — via le coordinateur (ordre sérialisé avec le reste).
     {
-        let spotify = state.spotify.clone();
-        let dab = state.dab.clone();
-        let radio = state.radio.clone();
+        let coordinator = state.coordinator.clone();
         state
             .bluetooth
             .set_streaming_started_hook(Arc::new(move || {
-                let spotify = spotify.clone();
-                let dab = dab.clone();
-                let radio = radio.clone();
-                tokio::spawn(async move {
-                    spotify.pause_if_playing().await;
-                    dab.stop_playback().await;
-                    radio.stop_playback().await;
-                });
+                coordinator.notify_active(SourceKind::Bluetooth);
             }))
             .await;
     }
@@ -177,27 +179,34 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    // Mise à jour récente (UPDATE-02) : marque la nouvelle version
+    // « vérifiée » après 45 s de survie sans crash.
+    api::update::startup_verification().await;
+
+    // Réconciliation souhaité/réel (CONF-03) : recoud périodiquement les
+    // phases du coordinateur avec l'état réel des sources (kill externe,
+    // flux démarré hors orchestration). Purement observationnelle —
+    // ne redémarre jamais ce qui joue.
+    {
+        let coordinator = state.coordinator.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
+            loop {
+                interval.tick().await;
+                coordinator.reconcile();
+            }
+        });
+    }
+
     // Exclusivité des sources, côté AirPlay : quand un appareil streame
     // (session shairport active détectée par le watcher), les autres
-    // sources sont coupées. Symétrique des hooks Spotify/Bluetooth.
+    // sources sont coupées — via le coordinateur.
     {
-        let spotify = state.spotify.clone();
-        let dab = state.dab.clone();
-        let radio = state.radio.clone();
-        let bluetooth = state.bluetooth.clone();
+        let coordinator = state.coordinator.clone();
         state
             .airplay
             .set_streaming_started_hook(Arc::new(move || {
-                let spotify = spotify.clone();
-                let dab = dab.clone();
-                let radio = radio.clone();
-                let bluetooth = bluetooth.clone();
-                tokio::spawn(async move {
-                    spotify.pause_if_playing().await;
-                    dab.stop_playback().await;
-                    radio.stop_playback().await;
-                    bluetooth.stop_playback().await;
-                });
+                coordinator.notify_active(SourceKind::Airplay);
             }))
             .await;
     }
@@ -207,17 +216,11 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     // notre API — les radios (DAB+ et internet) sont coupées. À enregistrer
     // avant l'autostart : le listener d'événements l'appelle.
     {
-        let dab = state.dab.clone();
-        let radio = state.radio.clone();
+        let coordinator = state.coordinator.clone();
         state
             .spotify
             .set_playback_started_hook(Arc::new(move || {
-                let dab = dab.clone();
-                let radio = radio.clone();
-                tokio::spawn(async move {
-                    dab.stop_playback().await;
-                    radio.stop_playback().await;
-                });
+                coordinator.notify_active(SourceKind::Spotify);
             }))
             .await;
     }
@@ -228,23 +231,11 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     // arrêtés. Symétrique des hooks Spotify/Bluetooth. À enregistrer avant
     // l'autostart : le watcher de logs l'appelle.
     {
-        let spotify = state.spotify.clone();
-        let dab = state.dab.clone();
-        let radio = state.radio.clone();
-        let bluetooth = state.bluetooth.clone();
+        let coordinator = state.coordinator.clone();
         state
             .multiroom
             .set_stream_started_hook(Arc::new(move || {
-                let spotify = spotify.clone();
-                let dab = dab.clone();
-                let radio = radio.clone();
-                let bluetooth = bluetooth.clone();
-                tokio::spawn(async move {
-                    spotify.pause_if_playing().await;
-                    dab.stop_playback().await;
-                    radio.stop_playback().await;
-                    bluetooth.stop_playback().await;
-                });
+                coordinator.notify_active(SourceKind::Multiroom);
             }))
             .await;
     }

@@ -1,6 +1,6 @@
 [package]
 name = "piondes"
-version = "0.6.1"
+version = "0.7.0"
 edition = "2021"
 description = "Serveur web audio multi-sources pour Raspberry Pi (DAB+, Spotify Soloist, Bluetooth A2DP, Snapcast)"
 license = "MIT"
@@ -10,6 +10,7 @@ axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 thiserror = "2"
 toml = "0.8"
 tracing = "0.1"

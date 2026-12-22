@@ -21,6 +21,7 @@ use axum::routing::get;
 use axum::Router;
 
 use crate::api::AppState;
+use crate::sources::coordinator::SourceOp;
 use crate::sources::SourceKind;
 
 /// Valeur typée d'un nœud FSAPI (l'élément XML porte le type, ex. u8).
@@ -1155,13 +1156,11 @@ async fn select_preset(state: &FsapiState, key: &str) {
                 config.dab_favorites.get(key).cloned()
             };
             if let Some(favorite) = favorite {
-                crate::api::stop_other_sources(&state.app, SourceKind::Dab).await;
-                if let Err(err) = state
-                    .app
-                    .dab
-                    .play(Some(&favorite.channel), &favorite.sid)
-                    .await
-                {
+                let op = SourceOp::DabPlay {
+                    channel: Some(favorite.channel.clone()),
+                    sid: favorite.sid.clone(),
+                };
+                if let Err(err) = state.app.coordinator.transition(op).await {
                     tracing::warn!(error = %err, "FSAPI : preset DAB non joué");
                 } else {
                     tracing::info!(label = %favorite.label, "FSAPI : preset DAB joué");
@@ -1179,8 +1178,10 @@ async fn select_preset(state: &FsapiState, key: &str) {
                     .cloned()
             };
             if let Some(station) = station {
-                crate::api::stop_other_sources(&state.app, SourceKind::Radio).await;
-                if let Err(err) = state.app.radio.play(&station.url).await {
+                let op = SourceOp::RadioPlay {
+                    url: station.url.clone(),
+                };
+                if let Err(err) = state.app.coordinator.transition(op).await {
                     tracing::warn!(error = %err, "FSAPI : preset radio non joué");
                 } else {
                     tracing::info!(name = %station.name, "FSAPI : preset radio joué");
@@ -1216,8 +1217,8 @@ async fn select_nav_item(state: &FsapiState, value: &str) {
     let playable = playable.clone();
     match &playable {
         NavPlayable::Station { name, url } => {
-            crate::api::stop_other_sources(&state.app, SourceKind::Radio).await;
-            if let Err(err) = state.app.radio.play(url).await {
+            let op = SourceOp::RadioPlay { url: url.clone() };
+            if let Err(err) = state.app.coordinator.transition(op).await {
                 tracing::warn!(error = %err, "FSAPI : station radio non jouée");
             } else {
                 tracing::info!(name = %name, "FSAPI : station jouée (navigation)");
@@ -1226,8 +1227,11 @@ async fn select_nav_item(state: &FsapiState, value: &str) {
         NavPlayable::Service { name, channel, sid } => {
             // Comme pour les presets : la lecture (re)lance la réception
             // sur le canal du service si nécessaire.
-            crate::api::stop_other_sources(&state.app, SourceKind::Dab).await;
-            if let Err(err) = state.app.dab.play(Some(channel), sid).await {
+            let op = SourceOp::DabPlay {
+                channel: Some(channel.clone()),
+                sid: sid.clone(),
+            };
+            if let Err(err) = state.app.coordinator.transition(op).await {
                 tracing::warn!(error = %err, "FSAPI : service DAB non joué");
             } else {
                 tracing::info!(name = %name, "FSAPI : service DAB joué (navigation)");
