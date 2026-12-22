@@ -44,6 +44,8 @@ pub struct AppState {
     pub bluetooth: Arc<BluetoothManager>,
     pub multiroom: Arc<MultiroomManager>,
     pub dsp: Arc<DspManager>,
+    /// Découverte des autres piondes du réseau local (switcher du front).
+    pub discovery: Arc<crate::discovery::DiscoveryCache>,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -51,6 +53,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/health", get(health))
         .route("/api/tools", get(get_tools))
         .route("/api/config", get(get_config).put(put_config))
+        .route("/api/devices", get(list_devices))
         .route("/api/sources", get(list_sources))
         .route("/api/ws", get(ws::handler))
         .merge(bluetooth::routes())
@@ -79,6 +82,21 @@ pub fn router(state: AppState) -> Router {
 )]
 pub(crate) async fn health() -> Json<serde_json::Value> {
     Json(json!({ "status": "ok" }))
+}
+
+/// Autres piondes du réseau local (découverte SSDP, cf. `discovery`).
+/// Ce Pi est exclu (par dmruuid) ; le résultat est mis en cache 30 s.
+#[utoipa::path(
+    get,
+    path = "/api/devices",
+    tag = "système",
+    responses((status = 200, description = "Piondes découverts sur le réseau local", body = [crate::discovery::DiscoveredDevice]))
+)]
+pub(crate) async fn list_devices(
+    State(state): State<AppState>,
+) -> Json<Vec<crate::discovery::DiscoveredDevice>> {
+    let self_uuid = state.config.read().await.fsapi_dmruuid.clone();
+    Json(state.discovery.devices(&self_uuid).await)
 }
 
 /// Outil externe piloté par piondes, tel qu'affiché par les réglages.
@@ -432,6 +450,7 @@ pub mod tests {
             bluetooth,
             multiroom,
             dsp,
+            discovery: Arc::new(crate::discovery::DiscoveryCache::new()),
         }
     }
 

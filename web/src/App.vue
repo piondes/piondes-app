@@ -5,7 +5,7 @@ import { useI18n } from 'vue-i18n'
 
 import { connectRealtime } from '@/composables/useEvents'
 import { LOCALES, LOCALE_FLAGS, persistLocale, type Locale } from '@/i18n'
-import { fetchPoweroff, requestPoweroff, type PoweroffStatus } from '@/api/client'
+import { fetchDevices, fetchPoweroff, requestPoweroff, type DiscoveredDevice, type PoweroffStatus } from '@/api/client'
 import { useSourcesStore } from '@/stores/sources'
 
 const store = useSourcesStore()
@@ -40,6 +40,40 @@ function localeLabel(option: Locale) {
 const draggingVolume = ref(false)
 const draggedVolume = ref(50)
 let volumeSendTimer: ReturnType<typeof setTimeout> | null = null
+
+// Switcher multi-Pi : le titre ouvre la liste des autres piondes
+// découverts sur le réseau (SSDP, ~2 s). Les résultats sont gardés
+// tant que le menu reste fermé, la découverte ne repart pas de zéro
+// à chaque ouverture.
+const switcherOpen = ref(false)
+const devices = ref<DiscoveredDevice[]>([])
+const discovering = ref(false)
+const discoverError = ref<string | null>(null)
+
+async function openSwitcher() {
+  if (switcherOpen.value) {
+    switcherOpen.value = false
+    return
+  }
+  switcherOpen.value = true
+  discovering.value = true
+  discoverError.value = null
+  try {
+    devices.value = await fetchDevices()
+  } catch (err) {
+    discoverError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    discovering.value = false
+  }
+}
+
+/** Bascule vers un autre piondes : navigation vers son interface web. */
+function switchToDevice(device: DiscoveredDevice) {
+  window.location.assign(`http://${device.ip}:${device.web_port}/`)
+}
+
+/** Lieu de ce Pi, affiché à côté du titre s'il est configuré. */
+const roomLabel = computed(() => store.config?.device_location?.trim() || null)
 
 const volume = computed({
   get: () => (draggingVolume.value ? draggedVolume.value : store.config?.volume ?? 50),
@@ -119,7 +153,56 @@ onUnmounted(() => {
           >
             {{ t('app.menu') }}
           </RouterLink>
-          <h1 class="text-lg font-semibold tracking-wide">PiOndes</h1>
+          <div class="relative">
+            <!-- Ferme le menu au clic extérieur (sous le panneau, z-40). -->
+            <div
+              v-if="switcherOpen"
+              class="fixed inset-0 z-40"
+              aria-hidden="true"
+              @click="switcherOpen = false"
+            ></div>
+            <button
+              type="button"
+              class="flex items-center gap-1.5 text-lg font-semibold tracking-wide transition hover:text-emerald-400"
+              :aria-label="t('app.switchDevice')"
+              :aria-expanded="switcherOpen"
+              @click="openSwitcher"
+            >
+              PiOndes<template v-if="roomLabel"> · {{ roomLabel }}</template>
+              <svg viewBox="0 0 24 24" class="h-3.5 w-3.5 text-slate-500" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
+            <div
+              v-if="switcherOpen"
+              class="absolute left-0 top-full z-50 mt-2 w-64 rounded-lg border border-slate-700 bg-slate-900 py-1.5 shadow-xl"
+              role="menu"
+              :aria-label="t('app.otherDevices')"
+            >
+              <p class="px-3.5 pb-1 pt-1 text-xs font-medium uppercase tracking-wide text-slate-500">
+                {{ t('app.otherDevices') }}
+              </p>
+              <p v-if="discovering" class="px-3.5 py-2 text-sm text-slate-400">
+                {{ t('app.discovering') }}
+              </p>
+              <p v-else-if="discoverError" class="px-3.5 py-2 text-sm text-red-400" :title="discoverError">
+                {{ t('app.discoveryFailed') }}
+              </p>
+              <p v-else-if="devices.length === 0" class="px-3.5 py-2 text-sm text-slate-400">
+                {{ t('app.noOtherDevices') }}
+              </p>
+              <button
+                v-for="device in devices"
+                :key="device.uuid"
+                type="button"
+                class="block w-full px-3.5 py-2 text-left text-sm text-slate-200 transition hover:bg-slate-800"
+                role="menuitem"
+                @click="switchToDevice(device)"
+              >
+                <span class="font-medium">{{ device.room || device.name }}</span>
+                <span v-if="device.room" class="text-slate-500"> · {{ device.name }}</span>
+                <span class="block text-xs text-slate-500">{{ device.ip }}</span>
+              </button>
+            </div>
+          </div>
         </div>
         <div class="flex items-center gap-3">
           <select
