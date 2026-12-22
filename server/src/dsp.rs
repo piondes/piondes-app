@@ -376,6 +376,10 @@ pub fn fragment(
     lines.push(String::from("      playback.props = {"));
     lines.push(String::from("        node.name = \"piondes_dsp_out\""));
     lines.push(format!("        node.target = \"{target}\""));
+    // Lien passif : la chaîne ne maintient pas le DAC en running par
+    // elle-même — il ne tourne que lorsqu'un vrai flux la traverse,
+    // et peut repasser en idle/suspend quand rien ne joue.
+    lines.push(String::from("        node.passive = true"));
     lines.push(String::from("        stream.dont-remix = true"));
     lines.push(String::from("      }"));
     lines.push(String::from("    }"));
@@ -1183,6 +1187,7 @@ mod tests {
         assert!(text.contains("name = libpipewire-module-filter-chain"));
         assert!(text.contains(&format!("node.name = \"{SINK_NAME}\"")));
         assert!(text.contains("node.target = \"alsa_dac\""));
+        assert!(text.contains("node.passive = true"));
         assert!(text.contains("label = bq_peaking"));
         assert!(text.contains("\"Freq\" = 440"));
         assert!(text.contains("\"Gain\" = -20"));
