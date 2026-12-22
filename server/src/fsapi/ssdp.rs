@@ -10,6 +10,9 @@ use std::net::Ipv4Addr;
 const FSAPI_ST: &str = "urn:schemas-frontier-silicon-com:undok:fsapi:1";
 const LEGACY_ST: &str = "urn:schemas-frontier-silicon-com:invalid:fsapi:1";
 
+/// ST du M-SEARCH émis par la découverte multi-Pi (cf. `discovery`).
+pub(crate) const DISCOVERY_ST: &str = FSAPI_ST;
+
 /// « Connecte » un UDP vers une adresse publique : révèle l'IP source
 /// locale sans émettre de paquet réel.
 pub fn detect_lan_ip() -> Ipv4Addr {
@@ -49,7 +52,18 @@ fn msearch_st(msg: &str) -> Option<String> {
 /// M-SEARCH pour les URN UNDOK et émet des NOTIFY alive périodiques.
 /// Best-effort : en cas d'échec (multicast filtré, port occupé), le
 /// serveur FSAPI reste joignable par IP manuelle dans l'app.
-pub async fn spawn(name: String, ip: Ipv4Addr, port: u16, uuid: String) {
+///
+/// `room` et `web_port` alimentent les headers propriétaires
+/// `PIODES-LOCATION` / `PIODES-WEBPORT` : ignorés par UNDOK, lus par la
+/// découverte multi-Pi (`discovery`) pour peupler le switcher du front.
+pub async fn spawn(
+    name: String,
+    ip: Ipv4Addr,
+    port: u16,
+    uuid: String,
+    room: String,
+    web_port: u16,
+) {
     let std_socket = match std::net::UdpSocket::bind("0.0.0.0:1900") {
         Ok(s) => s,
         Err(err) => {
@@ -79,7 +93,7 @@ pub async fn spawn(name: String, ip: Ipv4Addr, port: u16, uuid: String) {
     // installation, sinon UNDOK fusionne plusieurs piondes en une
     // seule SmartRadio.
     let alive = format!(
-        "NOTIFY * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nCACHE-CONTROL: max-age=1800\r\nLOCATION: {location}\r\nNT: {FSAPI_ST}\r\nNTS: ssdp:alive\r\nUSN: uuid:{uuid}::{FSAPI_ST}\r\nSPEAKER-NAME: {name}\r\n\r\n"
+        "NOTIFY * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nCACHE-CONTROL: max-age=1800\r\nLOCATION: {location}\r\nNT: {FSAPI_ST}\r\nNTS: ssdp:alive\r\nUSN: uuid:{uuid}::{FSAPI_ST}\r\nSPEAKER-NAME: {name}\r\nPIODES-LOCATION: {room}\r\nPIODES-WEBPORT: {web_port}\r\n\r\n"
     );
     tracing::info!(%ip, port, %name, "SSDP : annonce UNDOK active");
 
@@ -103,7 +117,7 @@ pub async fn spawn(name: String, ip: Ipv4Addr, port: u16, uuid: String) {
                     continue;
                 }
                 let response = format!(
-                    "HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=1800\r\nEXT:\r\nLOCATION: {location}\r\nSERVER: piondes/{} UPnP/1.0\r\nST: {st}\r\nUSN: uuid:{uuid}::{st}\r\nSPEAKER-NAME: {name}\r\n\r\n",
+                    "HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=1800\r\nEXT:\r\nLOCATION: {location}\r\nSERVER: piondes/{} UPnP/1.0\r\nST: {st}\r\nUSN: uuid:{uuid}::{st}\r\nSPEAKER-NAME: {name}\r\nPIODES-LOCATION: {room}\r\nPIODES-WEBPORT: {web_port}\r\n\r\n",
                     env!("CARGO_PKG_VERSION")
                 );
                 let _ = socket.send_to(response.as_bytes(), peer).await;
