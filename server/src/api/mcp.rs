@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 
 use super::AppState;
 use crate::alarm::AlarmSource;
+use crate::sources::coordinator::SourceOp;
 use crate::sources::SourceKind;
 
 /// Version du protocole MCP annoncée à l'initialisation.
@@ -516,10 +517,12 @@ async fn play_dab(state: &AppState, args: &Value) -> Result<Value, (i64, String)
         let config = state.config.read().await;
         resolve_dab(&config, station, args.get("channel"), args.get("sid"))?
     };
-    super::stop_other_sources(state, SourceKind::Dab).await;
     state
-        .dab
-        .play(Some(&channel), &sid)
+        .coordinator
+        .transition(SourceOp::DabPlay {
+            channel: Some(channel.clone()),
+            sid: sid.clone(),
+        })
         .await
         .map_err(|err| tool_error(err.to_string()))?;
     set_active_source(state, SourceKind::Dab).await;
@@ -584,10 +587,9 @@ async fn play_radio(state: &AppState, args: &Value) -> Result<Value, (i64, Strin
         let config = state.config.read().await;
         resolve_radio(&config, args.get("station"), args.get("url"))?
     };
-    super::stop_other_sources(state, SourceKind::Radio).await;
     state
-        .radio
-        .play(&url)
+        .coordinator
+        .transition(SourceOp::RadioPlay { url: url.clone() })
         .await
         .map_err(|err| tool_error(err.to_string()))?;
     set_active_source(state, SourceKind::Radio).await;

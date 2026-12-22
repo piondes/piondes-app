@@ -61,7 +61,19 @@ pub(crate) async fn dab_start(
     State(state): State<AppState>,
     Json(request): Json<DabStartRequest>,
 ) -> Result<Json<DabStatus>, ApiError> {
-    Ok(Json(state.dab.start(request.channel).await?))
+    let result = super::play_source(
+        &state,
+        crate::sources::coordinator::SourceOp::DabStart {
+            channel: request.channel,
+        },
+    )
+    .await?;
+    match result {
+        crate::sources::coordinator::SourceResult::Dab(status) => Ok(Json(status)),
+        _ => Err(ApiError::Unavailable(
+            "réponse inattendue du coordinateur de sources".to_string(),
+        )),
+    }
 }
 
 #[utoipa::path(
@@ -113,13 +125,20 @@ pub(crate) async fn dab_play(
     State(state): State<AppState>,
     Json(request): Json<DabPlayRequest>,
 ) -> Result<Json<DabStatus>, ApiError> {
-    super::stop_other_sources(&state, crate::sources::SourceKind::Dab).await;
-    Ok(Json(
-        state
-            .dab
-            .play(request.channel.as_deref(), &request.sid)
-            .await?,
-    ))
+    let result = super::play_source(
+        &state,
+        crate::sources::coordinator::SourceOp::DabPlay {
+            channel: request.channel,
+            sid: request.sid,
+        },
+    )
+    .await?;
+    match result {
+        crate::sources::coordinator::SourceResult::Dab(status) => Ok(Json(status)),
+        _ => Err(ApiError::Unavailable(
+            "réponse inattendue du coordinateur de sources".to_string(),
+        )),
+    }
 }
 
 #[utoipa::path(
@@ -129,7 +148,17 @@ pub(crate) async fn dab_play(
     responses((status = 200, description = "Lecture arrêtée (la réception reste accordée)", body = Object))
 )]
 pub(crate) async fn dab_stop_playback(State(state): State<AppState>) -> Json<DabStatus> {
-    Json(state.dab.stop_playback().await)
+    // Arrêt local (pas d'exclusivité), mais sérialisé par le coordinateur.
+    match state
+        .coordinator
+        .transition(crate::sources::coordinator::SourceOp::Stop(
+            crate::sources::SourceKind::Dab,
+        ))
+        .await
+    {
+        Ok((_, crate::sources::coordinator::SourceResult::Dab(status))) => Json(status),
+        _ => Json(state.dab.stop_playback().await),
+    }
 }
 
 // --- Scan des canaux ---

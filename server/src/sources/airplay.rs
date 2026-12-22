@@ -276,6 +276,7 @@ impl AirplayManager {
                     .into_iter()
                     .collect(),
             ),
+            phase: None,
         }
     }
 }

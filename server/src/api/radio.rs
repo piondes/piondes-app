@@ -139,8 +139,17 @@ pub(crate) async fn radio_play(
     State(state): State<AppState>,
     Json(request): Json<RadioUrlRequest>,
 ) -> Result<Json<RadioStatus>, ApiError> {
-    super::stop_other_sources(&state, crate::sources::SourceKind::Radio).await;
-    Ok(Json(state.radio.play(&request.url).await?))
+    let result = super::play_source(
+        &state,
+        crate::sources::coordinator::SourceOp::RadioPlay { url: request.url },
+    )
+    .await?;
+    match result {
+        crate::sources::coordinator::SourceResult::Radio(status) => Ok(Json(status)),
+        _ => Err(ApiError::Unavailable(
+            "réponse inattendue du coordinateur de sources".to_string(),
+        )),
+    }
 }
 
 #[utoipa::path(
@@ -150,7 +159,17 @@ pub(crate) async fn radio_play(
     responses((status = 200, description = "Lecture arrêtée", body = Object))
 )]
 pub(crate) async fn radio_stop_playback(State(state): State<AppState>) -> Json<RadioStatus> {
-    Json(state.radio.stop_playback().await)
+    // Arrêt local (pas d'exclusivité), mais sérialisé par le coordinateur.
+    match state
+        .coordinator
+        .transition(crate::sources::coordinator::SourceOp::Stop(
+            crate::sources::SourceKind::Radio,
+        ))
+        .await
+    {
+        Ok((_, crate::sources::coordinator::SourceResult::Radio(status))) => Json(status),
+        _ => Json(state.radio.stop_playback().await),
+    }
 }
 
 impl From<RadioError> for ApiError {
