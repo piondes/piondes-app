@@ -7,6 +7,7 @@ pub mod airplay;
 pub mod bluetooth;
 pub mod coordinator;
 pub mod dab;
+pub mod podcast;
 pub mod radio;
 pub mod snapcast;
 pub mod spotify;

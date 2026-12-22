@@ -130,6 +130,30 @@ pub struct Config {
     /// Réveils programmés (cf. module `alarm`).
     #[serde(default)]
     pub alarms: Vec<Alarm>,
+    /// Podcasts : actualisation automatique des flux actifs, en
+    /// minutes (défaut 360 = 6 h ; 0 = désactivée).
+    #[serde(default = "default_podcast_refresh_minutes")]
+    pub podcast_refresh_minutes: u32,
+    /// Podcasts : répertoire des épisodes téléchargés (None = défaut
+    /// ~/.local/share/piondes/podcasts).
+    #[serde(default)]
+    pub podcast_storage_dir: Option<String>,
+    /// Podcasts : taille maximum du stockage en Mo (0 = illimité).
+    #[serde(default)]
+    pub podcast_storage_limit_mb: u64,
+    /// Podcasts : nombre maximum d'épisodes téléchargés conservés
+    /// (0 = illimité).
+    #[serde(default)]
+    pub podcast_storage_max_episodes: u32,
+    /// Podcasts : préférence de lecture — fichier local s'il existe
+    /// (auto), flux distant prioritaire, ou local uniquement.
+    #[serde(default)]
+    pub podcast_playback_mode: crate::sources::podcast::models::PlaybackPreference,
+}
+
+/// Défaut serde de `podcast_refresh_minutes` (6 h).
+fn default_podcast_refresh_minutes() -> u32 {
+    360
 }
 
 impl Default for Config {
@@ -181,6 +205,11 @@ impl Default for Config {
             dsp_ir_enabled: false,
             dsp_ir_path: None,
             alarms: Vec::new(),
+            podcast_refresh_minutes: 360,
+            podcast_storage_dir: None,
+            podcast_storage_limit_mb: 0,
+            podcast_storage_max_episodes: 0,
+            podcast_playback_mode: crate::sources::podcast::models::PlaybackPreference::Auto,
         }
     }
 }
