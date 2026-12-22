@@ -33,10 +33,23 @@ With [Raspberry Pi Imager](https://www.raspberrypi.com/software/):
 - **Pi 3, 4, 5**: Raspberry Pi OS **Lite (Debian 13 Trixie) 64-bit**;
 - **Pi 1, 2**: Raspberry Pi OS **Lite (Debian 13 Trixie) 32-bit**.
 
-In the Imager settings, configure **SSH**, the **hostname** and the
-**user** (it becomes the piondes service user), plus Wi-Fi if needed.
+In the Imager, after choosing the image, click **Customise the OS**
+(gear icon / *EDIT SETTINGS*) and configure:
+
+- **General**: the **hostname** (e.g. `piondes-livingroom`), the
+  **username and its password** — this user becomes the piondes
+  service user —, locale and time zone;
+- **Services**: **SSH enabled**, preferably with your **public SSH
+  key** (paste the contents of `~/.ssh/id_ed25519.pub` or
+  `~/.ssh/id_rsa.pub`); without a key, enable password authentication
+  (the username/password from the General tab);
+- **Options**: the **Wi-Fi** if the Pi is not on Ethernet — SSID,
+  password and **country** (e.g. FR) — otherwise the Pi will be
+  unreachable on first boot.
+
 On first boot, note the Pi's IP address (router or
-`ping <hostname>.local`).
+`ping <hostname>.local`). The public key configured here lets Ansible
+connect without `-k` (SSH password).
 
 ### 2.2 Provision with Ansible
 

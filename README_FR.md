@@ -83,8 +83,11 @@ voir [Development.md](Development.md) (en anglais).
 
 1. Flashez **Raspberry Pi OS Lite (Debian 13 Trixie)** avec
    [Raspberry Pi Imager](https://www.raspberrypi.com/software/) —
-   **64 bits** pour un Pi 3/4/5, **32 bits** pour un Pi 1/2 — en
-   configurant le SSH, le nom d'hôte et l'utilisateur.
+   **64 bits** pour un Pi 3/4/5, **32 bits** pour un Pi 1/2 — et dans
+   la personnalisation de l'OS de l'Imager, mettez en place
+   l'**utilisateur et son mot de passe**, le **SSH avec votre clé
+   publique** et le **Wi-Fi** (détails dans
+   [INSTALL_FR.md](INSTALL_FR.md)).
 
 2. Depuis la racine du dépôt, sur votre PC, lancez le playbook
    correspondant :
