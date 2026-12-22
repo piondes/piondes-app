@@ -143,7 +143,7 @@ onUnmounted(() => {
 <template>
   <div class="min-h-screen bg-slate-950 text-slate-100">
     <header class="border-b border-slate-800">
-      <div class="mx-auto flex max-w-3xl items-center justify-between gap-4 p-4">
+      <div class="mx-auto flex max-w-3xl flex-wrap items-center gap-x-4 gap-y-2 p-4">
         <div class="flex items-center gap-4">
           <RouterLink
             v-if="route.path !== '/'"
@@ -204,7 +204,7 @@ onUnmounted(() => {
             </div>
           </div>
         </div>
-        <div class="flex items-center gap-3">
+        <div class="ml-auto flex items-center gap-3">
           <select
             :value="locale"
             :aria-label="t('app.language')"
@@ -240,38 +240,6 @@ onUnmounted(() => {
               <path d="M18.4 6.6a9 9 0 1 1-12.8 0" />
             </svg>
           </button>
-          <div
-            v-if="store.config"
-            class="flex w-44 items-center gap-1"
-            :aria-label="t('app.volume')"
-          >
-            <button
-              type="button"
-              class="h-7 w-7 shrink-0 rounded border border-slate-700 bg-slate-900 text-sm text-slate-300 transition hover:text-emerald-400 active:scale-95"
-              :aria-label="t('app.volumeDown')"
-              @click="nudgeVolume(-VOLUME_STEP)"
-            >−</button>
-            <input
-              id="global-volume"
-              v-model.number="volume"
-              type="range"
-              min="0"
-              max="100"
-              class="w-full accent-emerald-500"
-              :aria-label="t('app.volume')"
-              @pointerdown="draggingVolume = true"
-              @pointerup="draggingVolume = false"
-              @pointercancel="draggingVolume = false"
-              @change="draggingVolume = false"
-            >
-            <button
-              type="button"
-              class="h-7 w-7 shrink-0 rounded border border-slate-700 bg-slate-900 text-sm text-slate-300 transition hover:text-emerald-400 active:scale-95"
-              :aria-label="t('app.volumeUp')"
-              @click="nudgeVolume(VOLUME_STEP)"
-            >+</button>
-            <span class="w-8 shrink-0 text-right text-xs tabular-nums text-slate-400">{{ volume }}</span>
-          </div>
           <span
             v-if="store.loading"
             class="text-sm text-slate-400"
@@ -285,6 +253,38 @@ onUnmounted(() => {
             v-else
             class="text-sm text-emerald-400"
           >{{ t('common.online') }}</span>
+        </div>
+        <div
+          v-if="store.config"
+          class="order-last flex w-full items-center gap-1 sm:order-none sm:w-auto"
+          :aria-label="t('app.volume')"
+        >
+          <button
+            type="button"
+            class="h-7 w-7 shrink-0 rounded border border-slate-700 bg-slate-900 text-sm text-slate-300 transition hover:text-emerald-400 active:scale-95"
+            :aria-label="t('app.volumeDown')"
+            @click="nudgeVolume(-VOLUME_STEP)"
+          >−</button>
+          <input
+            id="global-volume"
+            v-model.number="volume"
+            type="range"
+            min="0"
+            max="100"
+            class="min-w-0 flex-1 accent-emerald-500 sm:w-44 sm:flex-none"
+            :aria-label="t('app.volume')"
+            @pointerdown="draggingVolume = true"
+            @pointerup="draggingVolume = false"
+            @pointercancel="draggingVolume = false"
+            @change="draggingVolume = false"
+          >
+          <button
+            type="button"
+            class="h-7 w-7 shrink-0 rounded border border-slate-700 bg-slate-900 text-sm text-slate-300 transition hover:text-emerald-400 active:scale-95"
+            :aria-label="t('app.volumeUp')"
+            @click="nudgeVolume(VOLUME_STEP)"
+          >+</button>
+          <span class="w-8 shrink-0 text-right text-xs tabular-nums text-slate-400">{{ volume }}</span>
         </div>
       </div>
     </header>
