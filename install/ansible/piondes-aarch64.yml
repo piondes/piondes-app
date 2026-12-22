@@ -17,7 +17,7 @@
 #   piondes_user    utilisateur du service piondes (défaut : user SSH)
 #   piondes_binary  binaire serveur cross-compilé sur le PC — prioritaire
 #                   sur la release GitHub s'il est fourni
-#   piondes_release release GitHub à télécharger (défaut : v0.4.3 ; mettre à
+#   piondes_release release GitHub à télécharger (défaut : v0.5.0 ; mettre à
 #                   jour à chaque release, ou vider pour compiler sur le Pi)
 #   piondes_release_sha256  somme de contrôle du binaire (SHA256SUMS de la
 #                   release) — optionnelle
@@ -47,8 +47,8 @@
     # Release GitHub du serveur à télécharger (cf. page Releases du dépôt).
     # Priorité : piondes_binary (fichier local) > piondes_release > compilation
     # sur le Pi (piondes_release vide). Mettre à jour à chaque nouvelle
-    # release, ou surcharger par -e piondes_release=v0.4.4.
-    piondes_release: "v0.4.3"
+    # release, ou surcharger par -e piondes_release=v0.5.1.
+    piondes_release: "v0.5.0"
     # Somme de contrôle optionnelle (SHA256SUMS de la release) ; vide = pas
     # de vérification.
     piondes_release_sha256: ""
@@ -88,6 +88,8 @@
     piondes_dest: /home/{{ piondes_user }}/piondes-app
     welle_dir: /usr/local/src/welle.io
     welle_version: v2.7
+    shairport_dir: /usr/local/src/shairport-sync
+    shairport_version: "5.9"
 
   tasks:
     # Sans become : identifie l'utilisateur de la connexion SSH, avant que
@@ -134,6 +136,18 @@
           - libairspy-dev
           - libmp3lame-dev
           - xxd
+          # shairport-sync (AirPlay) : dépendances de compilation
+          - autoconf
+          - automake
+          - libtool
+          - libssl-dev
+          - libpopt-dev
+          - libdaemon-dev
+          - libavahi-client-dev
+          - libconfig-dev
+          - libsndfile-dev
+          - libpipewire-0.3-dev
+          - avahi-daemon
           - plocate
 
     # --- Snapcast : paquets .deb de la release GitHub (avec PipeWire) -------
@@ -222,6 +236,51 @@
         dest: /usr/local/bin/welle-cli
         mode: "0755"
         remote_src: true
+
+
+    # --- shairport-sync (AirPlay) : backend PipeWire natif, on compile ------
+    # Le paquet Debian n'inclut pas le backend PipeWire (choix du
+    # mainteneur) : même version 5.x compilée avec --with-pipewire.
+    # Le décodeur Hammerton est retenu (léger, adapté aux Pi 1/2) ;
+    # FFmpeg, devenu le défaut en 5.x, est explicitement écarté.
+    - name: shairport-sync — cloner les sources
+      ansible.builtin.git:
+        repo: https://github.com/mikebrady/shairport-sync.git
+        dest: "{{ shairport_dir }}"
+        version: "{{ shairport_version }}"
+
+    - name: shairport-sync — autoreconf
+      ansible.builtin.command: autoreconf -fi
+      args:
+        chdir: "{{ shairport_dir }}"
+        creates: "{{ shairport_dir }}/configure"
+
+    - name: shairport-sync — configurer (backend PipeWire)
+      ansible.builtin.command: >-
+        ./configure --without-ffmpeg --with-pipewire --with-avahi --with-ssl=openssl
+        --with-hammerton --without-configfiles
+      args:
+        chdir: "{{ shairport_dir }}"
+        creates: "{{ shairport_dir }}/Makefile"
+
+    - name: shairport-sync — compiler
+      ansible.builtin.command: make -j{{ ansible_processor_vcpus | default(2) }}
+      args:
+        chdir: "{{ shairport_dir }}"
+        creates: "{{ shairport_dir }}/shairport-sync"
+
+    - name: shairport-sync — installer dans /usr/local/bin
+      ansible.builtin.copy:
+        src: "{{ shairport_dir }}/shairport-sync"
+        dest: /usr/local/bin/shairport-sync
+        mode: "0755"
+        remote_src: true
+
+    - name: shairport-sync — désactiver l'unité du paquet éventuel
+      # piondes pilote le processus : l'unité du paquet Debian (si
+      # installé) ne doit pas lancer un second shairport (mDNS doublé).
+      ansible.builtin.shell: systemctl disable --now shairport-sync 2>/dev/null || true
+      changed_when: false
 
     # --- PiOndes : dépôt, binaire, install.sh --------------------------------
     - name: PiOndes — cloner le dépôt

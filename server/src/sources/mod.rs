@@ -3,6 +3,7 @@
 //! Chaque source (DAB+, Spotify, Bluetooth, multiroom) vit dans son module.
 //! Une future source (webradio IP, fichiers) s'ajoute ici sans toucher au reste.
 
+pub mod airplay;
 pub mod bluetooth;
 pub mod dab;
 pub mod radio;
@@ -11,6 +12,7 @@ pub mod spotify;
 
 use serde::{Deserialize, Serialize};
 
+use airplay::AirplayManager;
 use bluetooth::BluetoothManager;
 use dab::DabManager;
 use radio::RadioManager;
@@ -57,6 +59,7 @@ pub enum SourceKind {
     Bluetooth,
     Multiroom,
     Radio,
+    Airplay,
 }
 
 impl SourceKind {}
@@ -112,6 +115,7 @@ pub async fn all_statuses(
     bluetooth: &BluetoothManager,
     multiroom: &MultiroomManager,
     radio: &RadioManager,
+    airplay: &AirplayManager,
 ) -> Vec<SourceStatus> {
     vec![
         dab.source_status().await,
@@ -119,6 +123,7 @@ pub async fn all_statuses(
         bluetooth.source_status().await,
         multiroom.source_status().await,
         radio.source_status().await,
+        airplay.source_status().await,
     ]
 }
 
@@ -143,6 +148,7 @@ mod tests {
             SourceKind::Bluetooth,
             SourceKind::Multiroom,
             SourceKind::Radio,
+            SourceKind::Airplay,
         ];
         for kind in kinds {
             let json = serde_json::to_string(&kind).expect("sérialisation");
@@ -159,6 +165,7 @@ mod tests {
             SourceKind::Bluetooth,
             SourceKind::Multiroom,
             SourceKind::Radio,
+            SourceKind::Airplay,
         ];
         let (events, _rx) = tokio::sync::broadcast::channel(16);
         let dab = DabManager::new(
@@ -185,7 +192,12 @@ mod tests {
             std::env::temp_dir().join("piondes-multiroom-sources-test.toml"),
             events.clone(),
         );
-        let statuses = all_statuses(&dab, &spotify, &bluetooth, &multiroom, &radio).await;
+        let airplay = AirplayManager::new(
+            std::sync::Arc::new(tokio::sync::RwLock::new(crate::api::tests::test_config())),
+            std::env::temp_dir().join("piondes-airplay-sources-test.toml"),
+            events.clone(),
+        );
+        let statuses = all_statuses(&dab, &spotify, &bluetooth, &multiroom, &radio, &airplay).await;
         assert_eq!(statuses.len(), kinds.len());
         for (status, kind) in statuses.iter().zip(kinds) {
             assert_eq!(status.kind, kind);

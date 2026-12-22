@@ -78,6 +78,11 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         config_path.clone(),
         event_tx.clone(),
     );
+    let airplay = Arc::new(sources::airplay::AirplayManager::new(
+        config.clone(),
+        config_path.clone(),
+        event_tx.clone(),
+    ));
     let dsp = Arc::new(dsp::DspManager::new(
         config.clone(),
         event_tx.clone(),
@@ -114,6 +119,7 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         multiroom,
         dsp,
         discovery: std::sync::Arc::new(discovery::DiscoveryCache::new()),
+        airplay,
     };
 
     // Exclusivité des sources, côté Bluetooth : quand un téléphone démarre
@@ -133,6 +139,41 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     spotify.pause_if_playing().await;
                     dab.stop_playback().await;
                     radio.stop_playback().await;
+                });
+            }))
+            .await;
+    }
+
+    // AirPlay : le watcher maintient shairport-sync vivant tant que la
+    // source est activée (relance sur crash) et détecte les sessions
+    // (sink-input PipeWire) pour l'exclusivité et l'état affiché.
+    {
+        let airplay = state.airplay.clone();
+        tokio::spawn(async move {
+            airplay.watch().await;
+        });
+    }
+
+    // Exclusivité des sources, côté AirPlay : quand un appareil streame
+    // (session shairport active détectée par le watcher), les autres
+    // sources sont coupées. Symétrique des hooks Spotify/Bluetooth.
+    {
+        let spotify = state.spotify.clone();
+        let dab = state.dab.clone();
+        let radio = state.radio.clone();
+        let bluetooth = state.bluetooth.clone();
+        state
+            .airplay
+            .set_streaming_started_hook(Arc::new(move || {
+                let spotify = spotify.clone();
+                let dab = dab.clone();
+                let radio = radio.clone();
+                let bluetooth = bluetooth.clone();
+                tokio::spawn(async move {
+                    spotify.pause_if_playing().await;
+                    dab.stop_playback().await;
+                    radio.stop_playback().await;
+                    bluetooth.stop_playback().await;
                 });
             }))
             .await;
