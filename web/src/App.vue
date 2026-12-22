@@ -143,15 +143,16 @@ onUnmounted(() => {
 <template>
   <div class="min-h-screen bg-slate-950 text-slate-100">
     <header class="border-b border-slate-800">
-      <div class="mx-auto flex max-w-3xl items-center justify-between gap-4 p-4">
-        <div class="flex items-center gap-4">
+      <div class="mx-auto flex max-w-3xl flex-wrap items-center gap-x-2 gap-y-2 p-4 sm:gap-x-4">
+        <div class="flex min-w-0 items-center gap-2 sm:gap-4">
           <RouterLink
             v-if="route.path !== '/'"
             to="/"
-            class="text-sm text-slate-400 transition hover:text-slate-100"
+            class="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-slate-700 bg-slate-900 text-slate-300 transition hover:border-emerald-500/60 hover:text-emerald-400 active:scale-95"
             :aria-label="t('app.menu')"
+            :title="t('app.menu')"
           >
-            {{ t('app.menu') }}
+            <svg viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
           </RouterLink>
           <div class="relative">
             <!-- Ferme le menu au clic extérieur (sous le panneau, z-40). -->
@@ -163,13 +164,13 @@ onUnmounted(() => {
             ></div>
             <button
               type="button"
-              class="flex items-center gap-1.5 text-lg font-semibold tracking-wide transition hover:text-emerald-400"
+              class="flex min-w-0 items-center gap-1.5 text-base font-semibold transition hover:text-emerald-400 sm:text-lg sm:tracking-wide"
               :aria-label="t('app.switchDevice')"
               :aria-expanded="switcherOpen"
               @click="openSwitcher"
             >
-              PiOndes<template v-if="roomLabel"> · {{ roomLabel }}</template>
-              <svg viewBox="0 0 24 24" class="h-3.5 w-3.5 text-slate-500" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+              <span class="min-w-0 max-w-36 truncate sm:max-w-none">PiOndes<template v-if="roomLabel"> · {{ roomLabel }}</template></span>
+              <svg viewBox="0 0 24 24" class="h-3.5 w-3.5 shrink-0 text-slate-500" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
             </button>
             <div
               v-if="switcherOpen"
@@ -204,7 +205,7 @@ onUnmounted(() => {
             </div>
           </div>
         </div>
-        <div class="flex items-center gap-3">
+        <div class="ml-auto flex items-center gap-2 sm:gap-3">
           <select
             :value="locale"
             :aria-label="t('app.language')"
@@ -240,51 +241,50 @@ onUnmounted(() => {
               <path d="M18.4 6.6a9 9 0 1 1-12.8 0" />
             </svg>
           </button>
-          <div
-            v-if="store.config"
-            class="flex w-44 items-center gap-1"
+          <template v-if="store.loading">
+            <span class="hidden text-sm text-slate-400 sm:inline">{{ t('common.loading') }}</span>
+            <span class="h-2 w-2 shrink-0 rounded-full bg-slate-400 sm:hidden" :title="t('common.loading')"></span>
+          </template>
+          <template v-else-if="store.error">
+            <span class="hidden text-sm text-red-400 sm:inline" :title="store.error">{{ t('common.offline') }}</span>
+            <span class="h-2 w-2 shrink-0 rounded-full bg-red-400 sm:hidden" :title="t('common.offline')"></span>
+          </template>
+          <template v-else>
+            <span class="hidden text-sm text-emerald-400 sm:inline">{{ t('common.online') }}</span>
+            <span class="h-2 w-2 shrink-0 rounded-full bg-emerald-400 sm:hidden" :title="t('common.online')"></span>
+          </template>
+        </div>
+        <div
+          v-if="store.config"
+          class="order-last flex w-full items-center gap-1 sm:order-none sm:w-auto"
+          :aria-label="t('app.volume')"
+        >
+          <button
+            type="button"
+            class="h-7 w-7 shrink-0 rounded border border-slate-700 bg-slate-900 text-sm text-slate-300 transition hover:text-emerald-400 active:scale-95"
+            :aria-label="t('app.volumeDown')"
+            @click="nudgeVolume(-VOLUME_STEP)"
+          >−</button>
+          <input
+            id="global-volume"
+            v-model.number="volume"
+            type="range"
+            min="0"
+            max="100"
+            class="min-w-0 flex-1 accent-emerald-500 sm:w-44 sm:flex-none"
             :aria-label="t('app.volume')"
+            @pointerdown="draggingVolume = true"
+            @pointerup="draggingVolume = false"
+            @pointercancel="draggingVolume = false"
+            @change="draggingVolume = false"
           >
-            <button
-              type="button"
-              class="h-7 w-7 shrink-0 rounded border border-slate-700 bg-slate-900 text-sm text-slate-300 transition hover:text-emerald-400 active:scale-95"
-              :aria-label="t('app.volumeDown')"
-              @click="nudgeVolume(-VOLUME_STEP)"
-            >−</button>
-            <input
-              id="global-volume"
-              v-model.number="volume"
-              type="range"
-              min="0"
-              max="100"
-              class="w-full accent-emerald-500"
-              :aria-label="t('app.volume')"
-              @pointerdown="draggingVolume = true"
-              @pointerup="draggingVolume = false"
-              @pointercancel="draggingVolume = false"
-              @change="draggingVolume = false"
-            >
-            <button
-              type="button"
-              class="h-7 w-7 shrink-0 rounded border border-slate-700 bg-slate-900 text-sm text-slate-300 transition hover:text-emerald-400 active:scale-95"
-              :aria-label="t('app.volumeUp')"
-              @click="nudgeVolume(VOLUME_STEP)"
-            >+</button>
-            <span class="w-8 shrink-0 text-right text-xs tabular-nums text-slate-400">{{ volume }}</span>
-          </div>
-          <span
-            v-if="store.loading"
-            class="text-sm text-slate-400"
-          >{{ t('common.loading') }}</span>
-          <span
-            v-else-if="store.error"
-            class="text-sm text-red-400"
-            :title="store.error"
-          >{{ t('common.offline') }}</span>
-          <span
-            v-else
-            class="text-sm text-emerald-400"
-          >{{ t('common.online') }}</span>
+          <button
+            type="button"
+            class="h-7 w-7 shrink-0 rounded border border-slate-700 bg-slate-900 text-sm text-slate-300 transition hover:text-emerald-400 active:scale-95"
+            :aria-label="t('app.volumeUp')"
+            @click="nudgeVolume(VOLUME_STEP)"
+          >+</button>
+          <span class="w-8 shrink-0 text-right text-xs tabular-nums text-slate-400">{{ volume }}</span>
         </div>
       </div>
     </header>
