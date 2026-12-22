@@ -11,6 +11,7 @@ Repository: <https://github.com/piondes/piondes-app>
 - **DAB+ radio** — reception through an RTL-SDR dongle (RTL2832U) and `welle-cli`. Full band III scan (channels 5A–13F) with progress, stations remembered across reboots, persistent favourites. The DAB+ channel is never exposed in the interface: switching between stations is transparent.
 - **Spotify Connect** — via **Soloist**, Spotify's official headless client. Starts automatically with the server; all parameters (binary path, device name, API key, cache...) are configured in the interface and persisted.
 - **Bluetooth speaker** — the Pi behaves as an A2DP speaker: phones connect without confirmation (auto-pairing). Visible name, discoverability and pairing are managed from the interface; high-quality codecs (SBC, AAC, aptX, LDAC depending on hardware) negotiated by PipeWire/WirePlumber.
+- **AirPlay** — the Pi shows up as an AirPlay speaker for iPhone/iPad/Mac through shairport-sync, compiled with its native PipeWire backend and piloted by the server: enabled from the interface, announced name configurable, source exclusivity both ways (an incoming AirPlay stream cuts the radios; starting a radio drops the AirPlay session). Also selectable as a source in the UNDOK app.
 - **Internet radio** — import VLC playlists (XSPF) or M3U from a URL or by file upload. Stations and favourites persisted, streams played by mpv.
 - **Source exclusivity** — only one source plays at a time, enforced by the backend in both directions: starting Spotify stops the radios, starting a radio pauses Spotify and disconnects Bluetooth, an incoming Bluetooth stream (triggered from the Spotify app or the phone) cuts the other sources.
 - **Snapcast multiroom** — three independent modes: *client* (the Pi joins a snapserver and plays the multiroom on its DAC), *sharing* (the Pi's local sources are routed to a virtual sink and pushed as PCM to the snapserver, for whole-house playback) and *local server* (piondes runs the Pi's snapserver, other rooms connect to it). Snapserver address and latency are configured in the interface, along with automatic start at boot (configured server or mDNS discovery of a snapserver on the network); when a stream arrives from the snapserver, the other sources are cut.
@@ -31,7 +32,7 @@ PiOndes does not pursue the same goal as "audiophile" players: it targets **live
 | **DAB+ radio** (RTL-SDR dongle) | **yes** | — | — | — |
 | Spotify Connect | yes (Soloist) | yes (Soloist) | yes (plugin) | yes (librespot) |
 | Bluetooth speaker (A2DP sink) | **yes** | yes (Bluetooth rendering) | — | yes |
-| AirPlay / UPnP | — | yes / yes | yes / yes | yes / yes |
+| AirPlay / UPnP | **yes** (shairport-sync) / — | yes / yes | yes / yes | yes / yes |
 | Multiroom | Snapcast | built-in synchronisation | Premium (6 rooms) | Snapcast |
 | Mobile app | installable PWA + **UNDOK** | REST API (third-party clients) | dedicated Volumio app | — |
 | **AI agent control (MCP)** | **yes** | — (REST + home-automation MQTT) | — (REST) | — |

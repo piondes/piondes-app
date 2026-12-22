@@ -152,10 +152,18 @@ d'activation/désactivation (phase 3).
     valider à l'usage) ; nom de l'appareil streamant à l'IHM
     (exigerait le support metadata → FFmpeg au build, écarté pour
     l'instant).
-- **Phase 3 — finitions** : install.sh + playbooks Ansible (fait :
-  paquets, build, unité), README/site web (ligne AirPlay du tableau
-  comparatif passe à « oui »), MCP tool optionnel, doc
-  NQPTP/AirPlay 2 en option, release 0.5.0.
+- **Phase 3 — finitions : FAITE (23/12)** :
+  - **UNDOK** : AirPlay est un mode à part entière (clé 4, id
+    « AirPlay », modetype 1) dans `validModes` — l'app liste cinq
+    sources et le sélectionner bascule `active_source` (round-trip
+    SET/GET validé sur moodesalon). La veille coupe aussi une
+    session AirPlay. Le mode MP reste le port du Bluetooth.
+  - **Doc** : bullet AirPlay dans les Features (README EN/FR), ligne
+    du tableau comparatif (« oui (shairport-sync) / — »), carte
+    AirPlay + tableau sur le site web.
+  - **Playbooks** : validés par l'utilisateur sur un Pi réel.
+  - Reste : release **0.5.0** (après merge de la PR), MCP tool
+    optionnel et doc NQPTP/AirPlay 2 en suspens.
 
 ## Risques / inconnues
 

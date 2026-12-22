@@ -696,7 +696,8 @@ fn mode_key(kind: SourceKind) -> u32 {
         SourceKind::Radio => 0,
         SourceKind::Spotify => 1,
         SourceKind::Dab => 2,
-        SourceKind::Bluetooth | SourceKind::Multiroom | SourceKind::Airplay => 3,
+        SourceKind::Bluetooth | SourceKind::Multiroom => 3,
+        SourceKind::Airplay => 4,
     }
 }
 
@@ -706,6 +707,7 @@ fn mode_kind(key: u32) -> Option<SourceKind> {
         1 => Some(SourceKind::Spotify),
         2 => Some(SourceKind::Dab),
         3 => Some(SourceKind::Bluetooth),
+        4 => Some(SourceKind::Airplay),
         _ => None,
     }
 }
@@ -1026,6 +1028,7 @@ async fn set_node(state: &FsapiState, node: &str, value: Option<&str>) -> SetRes
                 state.app.radio.stop_playback().await;
                 state.app.spotify.pause_if_playing().await;
                 state.app.bluetooth.stop_playback().await;
+                state.app.airplay.stop_playback().await;
                 state.app.multiroom.stop().await;
                 let _ = state.app.events.send(crate::api::ws::Event::SourceChanged);
             }
@@ -1293,6 +1296,19 @@ async fn list_items(state: &FsapiState, node: &str) -> Option<Vec<String>> {
                     ("modetype", NodeValue::U8(1)),
                 ],
             ),
+            item(
+                4,
+                &[
+                    // AirPlay : piondes annonce son propre mode (les
+                    // radios Frontier n'en ont pas) — le libellé vient
+                    // de nous, UNDOK l'affiche tel quel.
+                    ("id", NodeValue::C8(String::from("AirPlay"))),
+                    ("selectable", NodeValue::U8(1)),
+                    ("label", NodeValue::C8(String::from("AirPlay"))),
+                    ("streamable", NodeValue::U8(1)),
+                    ("modetype", NodeValue::U8(1)),
+                ],
+            ),
         ]),
         "netRemote.sys.caps.eqPresets" => Some(
             ["Normal", "Flat", "Jazz", "Rock", "Classique"]
@@ -1400,6 +1416,7 @@ mod tests {
             SourceKind::Spotify,
             SourceKind::Dab,
             SourceKind::Bluetooth,
+            SourceKind::Airplay,
         ] {
             let key = mode_key(kind);
             assert_eq!(mode_kind(key), Some(kind));
