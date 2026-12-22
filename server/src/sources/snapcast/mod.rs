@@ -350,22 +350,30 @@ impl MultiroomManager {
                 config.snapclient_player.trim().to_string(),
             )
         };
-        // Cible matérielle : le multiroom doit toujours sortir sur le DAC.
-        // Jamais sur le sink virtuel du mode partage (l'audio multiroom y
-        // serait re-capturé et rebouclerait vers le snapserver), et jamais
-        // en « follow default » qui suivrait le sink virtuel.
-        let target = {
+        // Cible matérielle : le multiroom doit toujours sortir sur le
+        // DAC — jamais sur un sink virtuel (partage ou DSP, cf.
+        // `hardware_sink`) et jamais le marqueur « @DEFAULT_SINK@ » que
+        // pactl renvoie juste après un restart PipeWire.
+        let previous = {
             let state = self.state.lock().await;
             state.share_prev_sink.clone()
         };
-        let target = match target {
-            Some(target) => Some(target),
-            None => match pactl(&["get-default-sink"]).await {
-                // Partage actif : le défaut EST le sink virtuel.
-                Ok(current) if current != SINK_NAME => Some(current),
-                _ => None,
-            },
-        };
+        // Le watcher relance le client juste après un restart PipeWire
+        // (activation du DSP…) : pactl peut ne pas répondre tout de
+        // suite. Sans cible résolue, le flux suivrait le défaut — un
+        // sink virtuel — on retente donc quelques secondes avant
+        // d'abandonner.
+        let mut target = hardware_sink(previous).await;
+        if target.is_none() {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                target = hardware_sink(None).await;
+                if target.is_some() || tokio::time::Instant::now() >= deadline {
+                    break;
+                }
+            }
+        }
 
         let mut command = Command::new(&path);
         command.arg(format!("tcp://{host}:{port}"));
@@ -489,17 +497,11 @@ impl MultiroomManager {
     /// pièces. Le slider vise ainsi toujours le DAC : chaque pièce règle
     /// son propre volume, le PCM reste à pleine échelle.
     pub async fn output_sink(&self) -> Option<String> {
-        let prev = {
+        let previous = {
             let state = self.state.lock().await;
             state.share_prev_sink.clone()
         };
-        if let Some(target) = prev {
-            return Some(target);
-        }
-        match pactl(&["get-default-sink"]).await {
-            Ok(current) if current != SINK_NAME => Some(current),
-            _ => None,
-        }
+        hardware_sink(previous).await
     }
 
     /// Quitte le multiroom : arrête snapclient et toute recherche mDNS.
@@ -1031,6 +1033,44 @@ fn discover_snapserver() -> Option<(String, u16)> {
     found
 }
 
+/// Un sink « matériel » (DAC/HDMI/Bluetooth) : jamais un sink virtuel
+/// piondes (partage ou DSP), et jamais le marqueur littéral
+/// « @DEFAULT_SINK@ » que `pactl get-default-sink` peut renvoyer juste
+/// après un redémarrage de PipeWire (avant qu'un défaut soit épinglé).
+pub fn is_hardware_sink(name: &str) -> bool {
+    name.starts_with("alsa_output") || name.starts_with("bluez_output")
+}
+
+/// Résout le sink matériel de sortie (DAC) : le mémorisé du mode partage
+/// s'il est matériel, sinon le sink par défaut s'il est matériel, sinon
+/// le premier sink matériel de la session. None si aucun trouvé — le
+/// flux suivra alors le défaut (comportement PipeWire).
+///
+/// Le multiroom doit TOUJOURS sortir sur un sink matériel : le défaut
+/// peut être un sink virtuel — `piondes_multiroom` en mode partage (le
+/// PCM y serait re-capturé et rebouclerait vers le snapserver) ou
+/// `piondes_dsp` quand l'égaliseur est actif (l'audio multiroom
+/// repasserait dans la chaîne de filtrage, et en mode partage
+/// rebouclerait aussi vers le snapserver).
+async fn hardware_sink(previous: Option<String>) -> Option<String> {
+    if let Some(previous) = previous {
+        if is_hardware_sink(&previous) {
+            return Some(previous);
+        }
+    }
+    if let Ok(current) = pactl(&["get-default-sink"]).await {
+        if is_hardware_sink(&current) {
+            return Some(current);
+        }
+    }
+    let sinks = pactl(&["list", "short", "sinks"]).await.ok()?;
+    sinks
+        .lines()
+        .filter_map(|line| line.split('\t').nth(1))
+        .find(|name| is_hardware_sink(name))
+        .map(String::from)
+}
+
 /// Exécute pactl et retourne sa sortie standard trimée.
 async fn pactl(args: &[&str]) -> Result<String, MultiroomError> {
     let output = tokio::process::Command::new("pactl")
@@ -1120,5 +1160,20 @@ mod tests {
         assert!(content.contains("mode=server"));
         let _ = manager.stop_server().await;
         let _ = std::fs::remove_file(&conf_path);
+    }
+
+    #[test]
+    fn sinks_materiels_vs_virtuels() {
+        assert!(is_hardware_sink(
+            "alsa_output.platform-soc_sound.stereo-fallback"
+        ));
+        assert!(is_hardware_sink("bluez_output.00_11_22_33_44_55"));
+        // Sinks virtuels piondes : jamais une cible multiroom.
+        assert!(!is_hardware_sink("piondes_multiroom"));
+        assert!(!is_hardware_sink("piondes_dsp"));
+        // Marqueur littéral renvoyé par pactl juste après un restart.
+        assert!(!is_hardware_sink("@DEFAULT_SINK@"));
+        assert!(!is_hardware_sink(""));
+        assert!(!is_hardware_sink("auto"));
     }
 }
