@@ -49,6 +49,11 @@ export default {
     volumeDown: 'Diminuer le volume',
     volumeUp: 'Augmenter le volume',
     language: 'Langue',
+    switchDevice: 'Changer de piondes',
+    otherDevices: 'Autres piondes sur le réseau',
+    discovering: 'Découverte du réseau…',
+    discoveryFailed: 'Découverte impossible',
+    noOtherDevices: 'Aucun autre piondes découvert',
     powerLabel: 'Éteindre le Pi proprement',
     powerConfirmTitle: 'Éteindre le Pi ?',
     powerConfirmText:

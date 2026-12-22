@@ -2,6 +2,7 @@ mod api;
 mod audio;
 mod boot_config;
 mod config;
+mod discovery;
 mod dsp;
 mod fsapi;
 mod sources;
@@ -112,6 +113,7 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         bluetooth,
         multiroom,
         dsp,
+        discovery: std::sync::Arc::new(discovery::DiscoveryCache::new()),
     };
 
     // Exclusivité des sources, côté Bluetooth : quand un téléphone démarre
@@ -193,9 +195,14 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     // serveur ne doit pas tomber si le port est indisponible (ex. le
     // sysctl d'install.sh pas encore appliqué) : l'UI web reste active.
     {
-        let (fsapi_enabled, fsapi_port) = {
+        let (fsapi_enabled, fsapi_port, room, web_port) = {
             let config = state.config.read().await;
-            (config.fsapi_enabled, config.fsapi_port)
+            (
+                config.fsapi_enabled,
+                config.fsapi_port,
+                config.device_location.clone(),
+                config.http_port,
+            )
         };
         if fsapi_enabled {
             let fsapi_state = fsapi::FsapiState {
@@ -212,7 +219,9 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     // dmruuid unique par installation (sinon UNDOK
                     // fusionne plusieurs piondes en une SmartRadio).
                     let dmruuid = fsapi::ensure_unique_dmruuid(&state).await;
-                    tokio::spawn(fsapi::ssdp::spawn(name, lan_ip, fsapi_port, dmruuid));
+                    tokio::spawn(fsapi::ssdp::spawn(
+                        name, lan_ip, fsapi_port, dmruuid, room, web_port,
+                    ));
                     let fsapi_router = fsapi::router(fsapi_state);
                     tracing::info!(port = fsapi_port, "serveur FSAPI (UNDOK) en écoute");
                     tokio::spawn(async move {

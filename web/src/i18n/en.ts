@@ -51,6 +51,11 @@ export default {
     volumeDown: 'Volume down',
     volumeUp: 'Volume up',
     language: 'Language',
+    switchDevice: 'Switch piondes device',
+    otherDevices: 'Other piondes on the network',
+    discovering: 'Scanning the network…',
+    discoveryFailed: 'Discovery failed',
+    noOtherDevices: 'No other piondes found',
     powerLabel: 'Shut the Pi down cleanly',
     powerConfirmTitle: 'Shut down the Pi?',
     powerConfirmText:

@@ -122,6 +122,20 @@ export function fetchConfig(): Promise<AppConfig> {
   return requestJson<AppConfig>('/api/config')
 }
 
+/** Autre piondes découvert sur le réseau local (ce Pi exclu). */
+export interface DiscoveredDevice {
+  name: string
+  room: string
+  ip: string
+  web_port: number
+  uuid: string
+}
+
+/** Découverte des autres piondes (SSDP, mise en cache ~30 s serveur). */
+export function fetchDevices(): Promise<DiscoveredDevice[]> {
+  return requestJson<DiscoveredDevice[]>('/api/devices')
+}
+
 /**
  * Modification partielle de la configuration : n'envoie QUE les champs à
  * changer — le serveur fusionne avec l'état courant. Ne jamais envoyer une
