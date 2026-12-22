@@ -148,6 +148,11 @@ pub(crate) async fn get_tools(State(state): State<AppState>) -> Json<Vec<ToolSta
             "mpv (lecteur, radios internet et DAB+)",
             config.media_player_path.clone(),
         ),
+        (
+            "shairport_sync",
+            "shairport-sync (AirPlay)",
+            config.airplay_binary.clone(),
+        ),
     ];
     Json(
         tools
@@ -545,7 +550,7 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn tools_report_all_five_with_availability() {
+    async fn tools_report_all_six_with_availability() {
         let app = router(test_state());
         let response = app.oneshot_get("/api/tools").await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -554,7 +559,7 @@ pub mod tests {
             .expect("corps de réponse");
         let tools: serde_json::Value = serde_json::from_slice(&body).expect("JSON valide");
         let tools = tools.as_array().expect("liste d'outils");
-        assert_eq!(tools.len(), 5);
+        assert_eq!(tools.len(), 6);
         // Le welle-cli de la configuration de test n'existe pas :
         // l'outil est correctement signalé introuvable.
         let welle = tools

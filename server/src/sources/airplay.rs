@@ -139,6 +139,25 @@ impl AirplayManager {
         }
     }
 
+    /// Le processus vit-il encore ? `try_wait` récolte aussi le statut
+    /// de sortie — sans lui, un enfant tué de l'extérieur (kill -9)
+    /// resterait zombie dans le slot et le watcher ne le relancerait
+    /// jamais.
+    async fn child_alive(&self) -> bool {
+        let mut child = self.child.lock().await;
+        match child.as_mut() {
+            None => false,
+            Some(process) => match process.try_wait() {
+                Ok(None) => true,
+                // Sorti (ou tué) : on libère le slot et le zombie.
+                Ok(Some(_)) | Err(_) => {
+                    *child = None;
+                    false
+                }
+            },
+        }
+    }
+
     /// Applique la configuration : redémarre le processus pour
     /// prendre en compte activation, désactivation ou renommage
     /// (le nom n'est lisible qu'au lancement).
@@ -181,7 +200,7 @@ impl AirplayManager {
 
             // Maintien : relance le processus s'il est mort (backoff
             // 5 s pour ne pas ressusciter en boucle sur un crash).
-            let child_alive = self.child.lock().await.is_some();
+            let child_alive = self.child_alive().await;
             if !enabled {
                 if child_alive {
                     self.stop_process().await;
@@ -214,7 +233,7 @@ impl AirplayManager {
         let binary = config.airplay_binary.clone();
         drop(config);
         let available = binary_available(&binary);
-        let running = self.child.lock().await.is_some();
+        let running = self.child_alive().await;
         let streaming = Self::detect_streaming().await;
         let device_name = self.announced_name().await;
         let detail = if !enabled {

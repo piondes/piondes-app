@@ -130,14 +130,32 @@ d'activation/désactivation (phase 3).
   tests serveur, clippy 0, front type-check/lint/build OK. Note :
   un Pi bi-interface (eth+wifi) annonce ses deux IP sous le même nom
   — sans effet fonctionnel pour l'instant, à surveiller.
-- **Phase 2 — robustesse** : crash/restart du sous-processus (backoff),
-  AirPlay pendant lecture Spotify (exclusivité inverse), état «
-  disponible » dans `/api/tools` (chemin du binaire), retour d'état
-  client (nom du périphérique iPhone) à l'IHM.
-- **Phase 3 — finitions** : install.sh + playbooks Ansible (paquet,
-  désactivation de l'unité, avahi), README/site web (ligne AirPlay du
-  tableau comparatif passe à « oui »), MCP tool optionnel, doc
-  NQPTP/AirPlay 2 en option.
+- **Phase 2 — robustesse : FAITE (23/12)** :
+  - **Relance sur crash réparée** : le watcher testait la présence
+    du handle dans le slot, pas la vie du processus — un `kill -9`
+    externe laissait un zombie et aucune relance. `child_alive()`
+    fait maintenant un `try_wait()` (qui récolte aussi le zombie) et
+    vide le slot à la mort. Validé en réel : kill -9 → processus
+    relancé (PID neuf, état propre), `running` honnête.
+  - **`/api/tools`** : shairport-sync listé avec les autres outils
+    (chemin configuré, disponibilité) — 6 outils.
+  - **Front périmé corrigé** : les libellés `home.labels.airplay` de
+    la phase 1 n'étaient pas dans le front embarqué des binaires de
+    test (build antérieur) — rebuildez (front puis serveur) si une
+    clé i18n s'affiche brute ; la PWA peut aussi servir l'ancien
+    shell en cache (rafraîchir une à deux fois).
+  - **Validation client réel** : faite par l'utilisateur avec un
+    appareil Apple — le pipeline complet est confirmé en conditions
+    réelles.
+  - Restent au fil de l'eau : exclusivité AirPlay↔Spotify en lecture
+    (mécanisme partagé avec Bluetooth via `pause_if_playing`, à
+    valider à l'usage) ; nom de l'appareil streamant à l'IHM
+    (exigerait le support metadata → FFmpeg au build, écarté pour
+    l'instant).
+- **Phase 3 — finitions** : install.sh + playbooks Ansible (fait :
+  paquets, build, unité), README/site web (ligne AirPlay du tableau
+  comparatif passe à « oui »), MCP tool optionnel, doc
+  NQPTP/AirPlay 2 en option, release 0.5.0.
 
 ## Risques / inconnues
 
