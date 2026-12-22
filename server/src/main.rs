@@ -110,7 +110,7 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     // peut ne pas être prête au démarrage, et WirePlumber peut restaurer
     // son propre volume de carte juste après — le serveur surveille et
     // réapplique au besoin).
-    audio::apply_configured_volume_at_startup(config.clone(), dsp.clone()).await;
+    audio::apply_configured_volume_at_startup(config.clone(), dsp.clone(), multiroom.clone()).await;
     // DSP : le fragment persiste dans pipewire.conf.d et PipeWire le
     // charge au boot ; on attend le sink, on le prend par défaut et on
     // réapplique le volume. Tâche détachée : la session PipeWire d'un
