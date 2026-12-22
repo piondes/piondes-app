@@ -698,7 +698,7 @@ fn mode_key(kind: SourceKind) -> u32 {
         SourceKind::Spotify => 1,
         SourceKind::Dab => 2,
         SourceKind::Bluetooth | SourceKind::Multiroom => 3,
-        SourceKind::Airplay => 4,
+        SourceKind::Airplay | SourceKind::Podcast => 4,
     }
 }
 
@@ -738,6 +738,9 @@ async fn play_status(state: &FsapiState) -> u8 {
         }
         SourceKind::Multiroom => u8::from(state.app.multiroom.status().await.receiving) * 2,
         SourceKind::Airplay => u8::from(state.app.airplay.status().await.streaming) * 2,
+        SourceKind::Podcast => {
+            u8::from(state.app.podcasts.playback_status().await.episode.is_some()) * 2
+        }
     }
 }
 
@@ -881,6 +884,13 @@ async fn node_value(state: &FsapiState, node: &str) -> Option<NodeValue> {
                     .await
                     .streaming
                     .then(|| String::from("AirPlay")),
+                SourceKind::Podcast => state
+                    .app
+                    .podcasts
+                    .playback_status()
+                    .await
+                    .episode
+                    .map(|episode| episode.episode.title),
             };
             Some(NodeValue::C8(value.unwrap_or_default()))
         }

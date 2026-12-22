@@ -130,6 +130,59 @@ pub struct Config {
     /// Réveils programmés (cf. module `alarm`).
     #[serde(default)]
     pub alarms: Vec<Alarm>,
+    /// Podcasts : actualisation automatique des flux actifs, en
+    /// minutes (défaut 360 = 6 h ; 0 = désactivée).
+    #[serde(default = "default_podcast_refresh_minutes")]
+    pub podcast_refresh_minutes: u32,
+    /// Podcasts : répertoire des épisodes téléchargés (None = défaut
+    /// ~/.local/share/piondes/podcasts).
+    #[serde(default)]
+    pub podcast_storage_dir: Option<String>,
+    /// Podcasts : taille maximum du stockage en Mo (0 = illimité).
+    #[serde(default)]
+    pub podcast_storage_limit_mb: u64,
+    /// Podcasts : nombre maximum d'épisodes téléchargés conservés
+    /// (0 = illimité).
+    #[serde(default)]
+    pub podcast_storage_max_episodes: u32,
+    /// Podcasts : préférence de lecture — fichier local s'il existe
+    /// (auto), flux distant prioritaire, ou local uniquement.
+    #[serde(default)]
+    pub podcast_playback_mode: crate::sources::podcast::models::PlaybackPreference,
+    /// Podcasts : vitesse de lecture des épisodes (POD-08).
+    #[serde(default = "default_podcast_speed")]
+    pub podcast_speed: f32,
+    /// Podcasts : durée du saut avant/arrière, en secondes (POD-08).
+    #[serde(default = "default_podcast_skip_seconds")]
+    pub podcast_skip_seconds: u32,
+    /// Podcasts : à la fin d'un épisode, enchaîner sur le prochain de
+    /// la file (POD-08).
+    #[serde(default = "default_true_fn")]
+    pub podcast_auto_advance: bool,
+    /// Podcasts : ordre d'entrée en file des nouveaux épisodes en
+    /// mode automatique (POD-04).
+    #[serde(default)]
+    pub podcast_auto_queue_order: crate::sources::podcast::queue::AutoQueueOrder,
+}
+
+/// Défaut serde de `podcast_speed` (1x).
+fn default_podcast_speed() -> f32 {
+    1.0
+}
+
+/// Défaut serde de `podcast_skip_seconds`.
+fn default_podcast_skip_seconds() -> u32 {
+    15
+}
+
+/// Défaut serde booléen vrai.
+fn default_true_fn() -> bool {
+    true
+}
+
+/// Défaut serde de `podcast_refresh_minutes` (6 h).
+fn default_podcast_refresh_minutes() -> u32 {
+    360
 }
 
 impl Default for Config {
@@ -181,6 +234,15 @@ impl Default for Config {
             dsp_ir_enabled: false,
             dsp_ir_path: None,
             alarms: Vec::new(),
+            podcast_refresh_minutes: 360,
+            podcast_storage_dir: None,
+            podcast_storage_limit_mb: 0,
+            podcast_storage_max_episodes: 0,
+            podcast_playback_mode: crate::sources::podcast::models::PlaybackPreference::Auto,
+            podcast_speed: 1.0,
+            podcast_skip_seconds: 15,
+            podcast_auto_advance: true,
+            podcast_auto_queue_order: crate::sources::podcast::queue::AutoQueueOrder::NewestFirst,
         }
     }
 }

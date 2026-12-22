@@ -92,6 +92,36 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         spotify.clone(),
         multiroom.clone(),
     ));
+    // Bibliothèque de podcasts : abonnements RSS/Atom persistés dans le
+    // répertoire de configuration (podcasts.json + progression + file).
+    let podcasts = Arc::new(sources::podcast::PodcastManager::new(
+        config.clone(),
+        config_path.clone(),
+        event_tx.clone(),
+    ));
+    // Actualisation périodique des flux actifs (0 = désactivée). Un
+    // démarrage à froid attend un peu : le réseau du Pi peut arriver
+    // après le service.
+    {
+        let podcasts = podcasts.clone();
+        let config = config.clone();
+        tokio::spawn(async move {
+            let mut first = true;
+            loop {
+                let minutes = config.read().await.podcast_refresh_minutes;
+                if minutes == 0 {
+                    tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+                    continue;
+                }
+                let wait =
+                    std::time::Duration::from_secs(if first { 120 } else { minutes as u64 * 60 });
+                tokio::time::sleep(wait).await;
+                first = false;
+                podcasts.refresh_all().await;
+            }
+        });
+    }
+
     // Réveils et sleep timer : l'ordonnanceur vit dans le manager.
     // Orchestrateur des sources : sérialise tous les changements de
     // source (REST, MCP, réveils, hooks push Bluetooth/AirPlay/Spotify/
@@ -103,6 +133,7 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         bluetooth.clone(),
         airplay.clone(),
         multiroom.clone(),
+        podcasts.clone(),
         event_tx.clone(),
     );
     let alarm = Arc::new(alarm::AlarmManager::new(
@@ -145,6 +176,7 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         airplay,
         alarm,
         coordinator,
+        podcasts,
     };
 
     // Exclusivité des sources, côté Bluetooth : quand un téléphone démarre

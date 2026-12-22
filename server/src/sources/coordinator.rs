@@ -45,8 +45,8 @@ use tokio::time::error::Elapsed;
 
 use crate::api::ws::Event;
 use crate::sources::{
-    airplay::AirplayManager, bluetooth::BluetoothManager, dab::DabManager, radio::RadioManager,
-    snapcast::MultiroomManager, spotify::SpotifyManager, SourceKind,
+    airplay::AirplayManager, bluetooth::BluetoothManager, dab::DabManager, podcast::PodcastManager,
+    radio::RadioManager, snapcast::MultiroomManager, spotify::SpotifyManager, SourceKind,
 };
 
 use super::dab::DabError;
@@ -61,6 +61,7 @@ fn op_timeout(op: &SourceOp) -> Duration {
         SourceOp::DabStart { .. } | SourceOp::DabPlay { .. } => Duration::from_secs(30),
         SourceOp::RadioPlay { .. } => Duration::from_secs(15),
         SourceOp::SpotifyStart | SourceOp::SpotifyPlay { .. } => Duration::from_secs(20),
+        SourceOp::PodcastPlay { .. } => Duration::from_secs(15),
         SourceOp::Stop(_) | SourceOp::SpotifyPause => Duration::from_secs(10),
         #[cfg(test)]
         SourceOp::TestHang => Duration::from_millis(200),
@@ -93,6 +94,8 @@ pub enum SourceOp {
     Stop(SourceKind),
     /// Pause Spotify (reprenable), sans tuer Soloist — fin de sleep timer.
     SpotifyPause,
+    /// Lecture d'un épisode de podcast (`POST /api/podcasts/play`).
+    PodcastPlay { episode_id: String },
     /// Variant de test : bloque jusqu'au délai de l'opération.
     #[cfg(test)]
     #[allow(dead_code)]
@@ -108,6 +111,7 @@ impl SourceOp {
             SourceOp::SpotifyStart | SourceOp::SpotifyPlay { .. } | SourceOp::SpotifyPause => {
                 SourceKind::Spotify
             }
+            SourceOp::PodcastPlay { .. } => SourceKind::Podcast,
             SourceOp::Stop(kind) => *kind,
             #[cfg(test)]
             SourceOp::TestHang => SourceKind::Dab,
@@ -135,6 +139,8 @@ pub enum SourceError {
     Radio(#[from] RadioError),
     #[error("{0}")]
     Spotify(#[from] SpotifyError),
+    #[error("{0}")]
+    Podcast(#[from] super::podcast::PodcastError),
     #[error("délai dépassé : {0}")]
     Timeout(String),
     #[error("{0}")]
@@ -199,6 +205,7 @@ impl Shared {
                 SourceKind::Multiroom,
                 SourceKind::Radio,
                 SourceKind::Airplay,
+                SourceKind::Podcast,
             ]
             .into_iter()
             .map(|kind| (kind, Phase::Stopped))
@@ -248,6 +255,7 @@ struct Managers {
     bluetooth: Arc<BluetoothManager>,
     airplay: Arc<AirplayManager>,
     multiroom: Arc<MultiroomManager>,
+    podcast: Arc<PodcastManager>,
 }
 
 /// Orchestrateur : bout d'envoi vers l'acteur + état partagé en lecture.
@@ -258,6 +266,7 @@ pub struct SourceCoordinator {
 
 impl SourceCoordinator {
     /// Crée le coordinateur et démarre son acteur (tâche Tokio dédiée).
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         dab: Arc<DabManager>,
         spotify: Arc<SpotifyManager>,
@@ -265,6 +274,7 @@ impl SourceCoordinator {
         bluetooth: Arc<BluetoothManager>,
         airplay: Arc<AirplayManager>,
         multiroom: Arc<MultiroomManager>,
+        podcast: Arc<PodcastManager>,
         events: tokio::sync::broadcast::Sender<Event>,
     ) -> Arc<Self> {
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -276,6 +286,7 @@ impl SourceCoordinator {
             bluetooth,
             airplay,
             multiroom,
+            podcast,
         };
         tokio::spawn({
             let shared = Arc::clone(&shared);
@@ -346,6 +357,9 @@ async fn stop_others(managers: &Managers, active: SourceKind) {
     if active != SourceKind::Airplay {
         managers.airplay.stop_playback().await;
     }
+    if active != SourceKind::Podcast {
+        managers.podcast.stop_playback().await;
+    }
     // Multiroom : un flux snapcast reçu coupe les sources locales, mais
     // on ne « coupe » pas le snapclient lui-même.
 }
@@ -399,12 +413,20 @@ async fn execute_op(managers: &Managers, op: &SourceOp) -> Result<SourceResult, 
             managers.spotify.pause_if_playing().await;
             Ok(SourceResult::Ack)
         }
+        SourceOp::PodcastPlay { episode_id } => {
+            managers.podcast.play(episode_id).await?;
+            Ok(SourceResult::Ack)
+        }
         SourceOp::Stop(SourceKind::Bluetooth) => {
             managers.bluetooth.stop_playback().await;
             Ok(SourceResult::Ack)
         }
         SourceOp::Stop(SourceKind::Airplay) => {
             managers.airplay.stop_playback().await;
+            Ok(SourceResult::Ack)
+        }
+        SourceOp::Stop(SourceKind::Podcast) => {
+            managers.podcast.stop_playback().await;
             Ok(SourceResult::Ack)
         }
         // Multiroom : pas d'arrêt générique (flux piloté côté snapclient).
@@ -562,6 +584,13 @@ async fn actual_state(managers: &Managers, kind: SourceKind) -> Actual {
                 Actual::Idle
             }
         }
+        SourceKind::Podcast => {
+            if managers.podcast.playback_status().await.episode.is_some() {
+                Actual::Playing
+            } else {
+                Actual::Idle
+            }
+        }
     }
 }
 
@@ -692,9 +721,15 @@ mod tests {
             path("airplay"),
             events.clone(),
         ));
-        let multiroom = MultiroomManager::new(config, path("multiroom"), events.clone());
-        let coordinator =
-            SourceCoordinator::new(dab, spotify, radio, bluetooth, airplay, multiroom, events);
+        let multiroom = MultiroomManager::new(config.clone(), path("multiroom"), events.clone());
+        let podcast = Arc::new(crate::sources::podcast::PodcastManager::new(
+            config,
+            path("podcast"),
+            events.clone(),
+        ));
+        let coordinator = SourceCoordinator::new(
+            dab, spotify, radio, bluetooth, airplay, multiroom, podcast, events,
+        );
         (coordinator, rx)
     }
 

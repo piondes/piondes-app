@@ -26,6 +26,15 @@ pub enum Event {
     /// Réveils ou minuterie d'endormissement : programmation modifiée,
     /// réveil déclenché, arrêté ou reporté.
     AlarmChanged,
+    /// Podcasts : bibliothèque modifiée (abonnements, épisodes).
+    PodcastLibraryChanged,
+    /// Podcasts : file de lecture modifiée.
+    PodcastQueueChanged,
+    /// Podcasts : lecture en cours modifiée (épisode, pause, position).
+    PodcastPlaybackChanged,
+    /// Podcasts : téléchargements (progression, fin, annulation,
+    /// erreur) — le front rafraîchit l'état des téléchargements.
+    PodcastDownloadChanged,
 }
 
 pub async fn handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {
@@ -46,6 +55,7 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
                 &state.multiroom,
                 &state.radio,
                 &state.airplay,
+                &state.podcasts,
             )
             .await,
         })

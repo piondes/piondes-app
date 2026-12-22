@@ -7,6 +7,7 @@ pub mod docs;
 pub mod dsp;
 pub mod mcp;
 pub mod multiroom;
+pub mod podcasts;
 pub mod radio;
 pub mod spotify;
 pub mod system;
@@ -54,6 +55,8 @@ pub struct AppState {
     pub alarm: Arc<crate::alarm::AlarmManager>,
     /// Orchestration sérialisée des changements de source.
     pub coordinator: Arc<sources::coordinator::SourceCoordinator>,
+    /// Bibliothèque de podcasts (abonnements, épisodes, progression).
+    pub podcasts: Arc<sources::podcast::PodcastManager>,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -65,6 +68,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/sources", get(list_sources))
         .route("/api/ws", get(ws::handler))
         .merge(alarms::routes())
+        .merge(podcasts::routes())
         .merge(airplay::routes())
         .merge(bluetooth::routes())
         .merge(boot::routes())
@@ -326,6 +330,7 @@ pub(crate) async fn list_sources(
         &state.multiroom,
         &state.radio,
         &state.airplay,
+        &state.podcasts,
     )
     .await;
     // Phase orchestrée par le coordinateur : ce que le système fait
@@ -358,6 +363,7 @@ impl From<sources::coordinator::SourceError> for ApiError {
             sources::coordinator::SourceError::Dab(inner) => inner.into(),
             sources::coordinator::SourceError::Radio(inner) => inner.into(),
             sources::coordinator::SourceError::Spotify(inner) => inner.into(),
+            sources::coordinator::SourceError::Podcast(inner) => inner.into(),
             sources::coordinator::SourceError::Timeout(_)
             | sources::coordinator::SourceError::Unavailable(_) => {
                 ApiError::Unavailable(err.to_string())
@@ -477,6 +483,11 @@ pub mod tests {
             config_path.clone(),
             events.clone(),
         ));
+        let podcasts = Arc::new(sources::podcast::PodcastManager::new(
+            config.clone(),
+            config_path.clone(),
+            events.clone(),
+        ));
         let coordinator = sources::coordinator::SourceCoordinator::new(
             dab.clone(),
             spotify.clone(),
@@ -484,6 +495,7 @@ pub mod tests {
             bluetooth.clone(),
             airplay.clone(),
             multiroom.clone(),
+            podcasts.clone(),
             events.clone(),
         );
         let alarm = Arc::new(crate::alarm::AlarmManager::new(
@@ -507,6 +519,7 @@ pub mod tests {
             airplay,
             alarm,
             coordinator,
+            podcasts,
         }
     }
 
@@ -623,7 +636,7 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn sources_lists_six_kinds() {
+    async fn sources_lists_every_kind() {
         let app = router(test_state());
         let response = app.oneshot_get("/api/sources").await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -631,7 +644,7 @@ pub mod tests {
             .await
             .expect("corps de réponse");
         let statuses: serde_json::Value = serde_json::from_slice(&body).expect("JSON valide");
-        assert_eq!(statuses.as_array().map(Vec::len), Some(6));
+        assert_eq!(statuses.as_array().map(Vec::len), Some(7));
         // Chaque source expose un code d'état stable pour l'i18n du front
         // (la page d'accueil traduit le détail via ce code).
         for status in statuses.as_array().expect("liste de statuts") {
