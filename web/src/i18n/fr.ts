@@ -292,6 +292,10 @@ export default {
       queueOrder: 'Ordre d’entrée en file automatique',
       orderNewest: 'Le plus récent d’abord',
       orderOldest: 'Le plus ancien d’abord',
+      episodeOrder: 'Ordre des épisodes d’un podcast',
+      episodeOrderNewest: 'Plus récent en premier',
+      episodeOrderOldest: 'Plus ancien en premier',
+      episodeOrderHint: 'Le plus récent publié est affiché en premier par défaut.',
       saved: 'Enregistré',
     },
     nowPlaying: 'Épisode en lecture',
@@ -346,7 +350,6 @@ export default {
     hostPlaceholder: '192.168.1.10 ou homeserver.local',
     port: 'Port',
     latency: 'Latence (ms)',
-    player: 'Lecteur',
     saveAndJoin: 'Enregistrer et rejoindre',
     manualNote:
       'Latence 0 = défaut du serveur ; augmentez-la si le son sature sur le réseau Wi-Fi. Sans démarrage automatique (ci-dessous), le client se lance uniquement depuis cette page.',

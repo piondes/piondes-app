@@ -23,7 +23,6 @@ export interface AppConfig {
   snapserver_host: string | null
   snapserver_port: number
   snapclient_path: string
-  snapclient_player: string
   snapclient_latency: number
   snapserver_share_port: number
   snapserver_path: string

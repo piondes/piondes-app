@@ -31,7 +31,6 @@ export const useMultiroomStore = defineStore('multiroom', () => {
     snapserver_host: string | null
     snapserver_port: number
     snapclient_latency: number
-    snapclient_player?: string
   }) {
     loading.value = true
     error.value = null

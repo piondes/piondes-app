@@ -17,7 +17,7 @@
 #   piondes_user    utilisateur du service piondes (défaut : user SSH)
 #   piondes_binary  binaire serveur cross-compilé sur le PC — prioritaire
 #                   sur la release GitHub s'il est fourni
-#   piondes_release release GitHub à télécharger (défaut : v0.7.6 ; mettre à
+#   piondes_release release GitHub à télécharger (défaut : v0.7.7 ; mettre à
 #                   jour à chaque release, ou vider pour compiler sur le Pi)
 #   piondes_release_sha256  somme de contrôle du binaire (SHA256SUMS de la
 #                   release) — optionnelle
@@ -51,8 +51,8 @@
     # Release GitHub du serveur à télécharger (cf. page Releases du dépôt).
     # Priorité : piondes_binary (fichier local) > piondes_release > compilation
     # sur le Pi (piondes_release vide). Mettre à jour à chaque nouvelle
-    # release, ou surcharger par -e piondes_release=v0.7.6.
-    piondes_release: "v0.7.6"
+    # release, ou surcharger par -e piondes_release=v0.7.7.
+    piondes_release: "v0.7.7"
     # Somme de contrôle optionnelle (SHA256SUMS de la release) ; vide = pas
     # de vérification.
     piondes_release_sha256: ""

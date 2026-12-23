@@ -293,6 +293,10 @@ export default {
       queueOrder: 'Automatic queue order for new episodes',
       orderNewest: 'Newest first',
       orderOldest: 'Oldest first',
+      episodeOrder: 'Episode order within a podcast',
+      episodeOrderNewest: 'Newest first',
+      episodeOrderOldest: 'Oldest first',
+      episodeOrderHint: 'The most recently published episode is listed first by default.',
       saved: 'Saved',
     },
     nowPlaying: 'Episode playing',
@@ -346,7 +350,6 @@ export default {
     hostPlaceholder: '192.168.1.10 or homeserver.local',
     port: 'Port',
     latency: 'Latency (ms)',
-    player: 'Player',
     saveAndJoin: 'Save and join',
     manualNote:
       'Latency 0 = server default; raise it if the sound breaks up on Wi-Fi. Without automatic startup (below), the client only starts from this page.',
