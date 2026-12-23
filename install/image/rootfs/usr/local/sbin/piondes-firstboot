@@ -11,6 +11,13 @@
 
 set -eu
 
+# Journal de bord persistant : au premier boot, le journal systemd
+# reste en volatile (machine-id non encore commis) — sans ce fichier,
+# rien à diagnostiquer sur la carte SD après un échec.
+mkdir -p /var/lib/piondes
+exec >>/var/lib/piondes/firstboot.log 2>&1
+echo "===== $(date '+%Y-%m-%d %H:%M:%S') piondes-firstboot ====="
+
 MARKER=/var/lib/piondes/firstboot-done
 
 if [ -f "$MARKER" ]; then
