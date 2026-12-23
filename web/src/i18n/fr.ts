@@ -118,6 +118,10 @@ export default {
   app: {
     menu: '← Menu',
     settings: 'Réglages',
+    updateBanner: 'Nouvelle version {version} disponible.',
+    updateBannerShort: 'v{version} disponible.',
+    updateBannerAction: 'Mettre à jour',
+    updateBannerDismiss: 'Masquer le bandeau',
     volume: 'Vol.',
     volumeDown: 'Diminuer le volume',
     volumeUp: 'Augmenter le volume',

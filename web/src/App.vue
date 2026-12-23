@@ -5,7 +5,7 @@ import { useI18n } from 'vue-i18n'
 
 import { connectRealtime } from '@/composables/useEvents'
 import { LOCALES, LOCALE_FLAGS, persistLocale, type Locale } from '@/i18n'
-import { fetchAlarms, fetchDevices, fetchPoweroff, requestPoweroff, snoozeRingingAlarm, stopRingingAlarm, type AlarmRinging, type DiscoveredDevice, type PoweroffStatus } from '@/api/client'
+import { fetchAlarms, fetchDevices, fetchPoweroff, fetchUpdateCheck, requestPoweroff, snoozeRingingAlarm, stopRingingAlarm, type AlarmRinging, type DiscoveredDevice, type PoweroffStatus } from '@/api/client'
 import { useSourcesStore } from '@/stores/sources'
 
 const store = useSourcesStore()
@@ -160,12 +160,28 @@ async function snoozeRinging() {
   }
 }
 
+// Bandeau de mise à jour : une seule vérification silencieuse au
+// chargement — en échec réseau il ne s'affiche pas (le bloc Mise à
+// jour des Réglages reste la référence complète, avec rafraîchissement).
+const updateVersion = ref<string | null>(null)
+const updateBannerDismissed = ref(false)
+
+async function checkUpdateBanner() {
+  try {
+    const status = await fetchUpdateCheck()
+    if (status.available && status.latest) updateVersion.value = status.latest
+  } catch {
+    // Pas de bandeau si la vérification échoue.
+  }
+}
+
 onMounted(async () => {
   await store.load()
   fetchPoweroff()
     .then((status) => (poweroff.value = status))
     .catch(() => (poweroff.value = null))
   void refreshRinging()
+  void checkUpdateBanner()
   realtime = connectRealtime({
     onInit: (config, sources) => store.applySnapshot(config, sources),
     onEvent: (event) => {
@@ -184,6 +200,28 @@ onUnmounted(() => {
 
 <template>
   <div class="min-h-screen bg-slate-950 text-slate-100">
+    <!-- Bandeau de mise à jour : discret, masqué sur les Réglages (la
+         section Mise à jour y est déjà) et refermable manuellement. -->
+    <div
+      v-if="updateVersion && route.path !== '/settings' && !updateBannerDismissed"
+      class="flex items-center justify-center gap-2 border-b border-emerald-500/30 bg-emerald-600/15 px-4 py-1.5 text-xs text-emerald-300"
+      role="status"
+    >
+      <span class="hidden sm:inline">{{ t('app.updateBanner', { version: updateVersion }) }}</span>
+      <span class="sm:hidden">{{ t('app.updateBannerShort', { version: updateVersion }) }}</span>
+      <RouterLink
+        :to="{ path: '/settings', hash: '#update' }"
+        class="font-medium text-emerald-200 underline decoration-emerald-400/50 underline-offset-2 hover:text-emerald-100"
+      >
+        {{ t('app.updateBannerAction') }}
+      </RouterLink>
+      <button
+        type="button"
+        class="px-1 text-slate-500 hover:text-slate-300"
+        :aria-label="t('app.updateBannerDismiss')"
+        @click="updateBannerDismissed = true"
+      >×</button>
+    </div>
     <header class="border-b border-slate-800">
       <div class="mx-auto flex max-w-3xl flex-wrap items-center gap-x-2 gap-y-2 p-4 sm:gap-x-4">
         <div class="flex min-w-0 items-center gap-2 sm:gap-4">
