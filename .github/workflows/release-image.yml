@@ -75,23 +75,30 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             qemu-user-static binfmt-support rsync xz-utils e2fsprogs
-          # Handler binfmt qemu-arm : parfois absent des nouveaux
-          # runners — le chroot armhf échoue alors en « Exec format
-          # error » dès le premier apt-get (le shell est invoqué
-          # explicitement via qemu, mais ses enfants passent par
-          # binfmt). Enregistrement explicite si manquant.
+          # Handler binfmt qemu-arm : indispensable au chroot armhf
+          # (le shell est invoqué explicitement via qemu, mais ses
+          # enfants — apt, make — passent par le binfmt noyau).
+          # Le paquet Ubuntu arm64 ne fournit NI définition
+          # update-binfmts NI snippet systemd-binfmt pour qemu-arm
+          # (seulement armeb) : enregistrement manuel si manquant.
           if [ "${{ matrix.arch }}" = "armhf" ]; then
             if [ ! -e /proc/sys/fs/binfmt_misc/qemu-arm ]; then
               mount | grep -q binfmt_misc || \
                 sudo mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc || true
-              sudo update-binfmts --enable qemu-arm || true
+              sudo update-binfmts --enable qemu-arm 2>/dev/null || true
             fi
             if [ ! -e /proc/sys/fs/binfmt_misc/qemu-arm ]; then
-              echo "::error::handler binfmt qemu-arm introuvable après update-binfmts"
+              INTERP=/usr/libexec/qemu-binfmt/arm-binfmt-P
+              [ -e "$INTERP" ] || INTERP=/usr/bin/qemu-arm-static
+              echo ':qemu-arm:M::\x7fELF\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x28\x00:\xff\xff\xff\xff\xff\xff\xff\x00\xff\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff:'"$INTERP"':OPF' \
+                | sudo tee /proc/sys/fs/binfmt_misc/register >/dev/null
+            fi
+            if [ ! -e /proc/sys/fs/binfmt_misc/qemu-arm ]; then
+              echo "::error::handler binfmt qemu-arm introuvable après enregistrement manuel"
               ls /proc/sys/fs/binfmt_misc/ || true
               exit 1
             fi
-            echo "binfmt qemu-arm : $(cat /proc/sys/fs/binfmt_misc/qemu-arm | head -1)"
+            echo "binfmt qemu-arm : $(head -1 /proc/sys/fs/binfmt_misc/qemu-arm)"
           fi
 
       - name: Construire l'image ${{ matrix.arch }}
