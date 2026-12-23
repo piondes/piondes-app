@@ -63,6 +63,11 @@ if [ ! -f "${CONFIG_DIR}/config.toml" ]; then
         "${CONFIG_DIR}/config.toml"
 fi
 chown -R "$USER_NAME:$USER_NAME" "$CONFIG_DIR"
+# ~/.config doit appartenir à l'utilisateur : systemctl --user enable
+# y crée systemd/user/default.target.wants — créé par root ci-dessus,
+# il interdisait l'activation (« Failed to enable unit », constaté au
+# flash réel du .38).
+chown "$USER_NAME:$USER_NAME" "${USER_HOME}/.config"
 
 # --- Session utilisateur au boot, sans login (même logique que
 #     install.sh : PipeWire et piondes vivent dans la session).
