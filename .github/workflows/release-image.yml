@@ -1,0 +1,73 @@
+# PiOndes — images SD prêtes à flasher (rpi-imager).
+#
+# NE SE DÉCLENCHE QUE SUR LA BRANCHE `release-image` (choix validé) :
+# pousser cette branche construit les deux images et les publie en
+# artefacts. workflow_dispatch permet de tester manuellement depuis
+# une branche de travail sans publier.
+#
+# aarch64 : runner ARM natif (pas d'émulation, compilation rapide).
+# armhf   : runner x86 + qemu-user-static (binfmt), compilation
+#           émulée — plus lente, c'est le prix des Pi 1/2.
+#
+# Le workflow de release binaire existant (.github/workflows/
+# release.yml) n'est PAS modifié : les images sont un canal séparé.
+
+name: release-image
+
+on:
+  push:
+    branches: [release-image]
+  workflow_dispatch:
+    inputs:
+      piondes_version:
+        description: "Version de piondes à embarquer (ex. 0.7.7 ; vide = dernière release)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Image ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+          - arch: armhf
+            runner: ubuntu-latest
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v4
+
+      - name: Dépendances (montage, qemu pour armhf, compression)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-user-static binfmt-support rsync xz-utils e2fsprogs
+
+      - name: Construire l'image ${{ matrix.arch }}
+        env:
+          PINDES_VERSION: ${{ inputs.piondes_version }}
+        run: |
+          args=(--arch "${{ matrix.arch }}" --workdir "$RUNNER_TEMP/image-build")
+          if [ -n "$PINDES_VERSION" ]; then
+            args+=(--piondes-version "$PINDES_VERSION")
+          fi
+          sudo install/image/build-image.sh "${args[@]}"
+          sudo mv "$RUNNER_TEMP/image-build"/piondes-*.img.xz "$RUNNER_TEMP/" 2>/dev/null || true
+          sudo mv "$RUNNER_TEMP/image-build"/*.sha256 "$RUNNER_TEMP/" 2>/dev/null || true
+
+      - name: Publier les artefacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: piondes-image-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/piondes-*.img.xz
+            ${{ runner.temp }}/piondes-*.img.xz.sha256
+          retention-days: 14
+          if-no-files-found: error

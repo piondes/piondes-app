@@ -1,0 +1,21 @@
+[Unit]
+Description=PiOndes - serveur audio multi-sources
+# Le backend doit tourner dans la même session utilisateur que PipeWire :
+# unité systemd --user, jamais en service système sous root.
+#
+# Unité GLOBALE (/etc/systemd/user/) de l'image préinstallée : l'image
+# ne connaît pas l'utilisateur au moment du build — le first-boot
+# l'active pour l'utilisateur créé au flashage. Le chemin de
+# configuration n'est pas fixé par PIONDES_CONFIG_PATH : le serveur
+# résout ~/.config/piondes/config.toml par défaut (cf. main.rs).
+After=pipewire.service wireplumber.service
+Wants=pipewire.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/piondes
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
