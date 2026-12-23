@@ -1,9 +1,11 @@
 ---
 # PiOndes — provisionnement Ansible, Raspberry Pi OS Trixie (Debian 13) 64 bits.
 #
-# Automatise la doc INSTALL_FR.md (sections 2 à 4) : paquets système, Snapcast
-# (paquets .deb arm64 avec PipeWire), Soloist, welle-cli, puis exécution de
-# install/install.sh (règle udev RTL-SDR, BlueZ, WirePlumber headless,
+# Méthode avancée — l'image préconstruite embarque déjà tout (cf. install/image) :
+# ce playbook sert aux cartes tierces et aux installations personnalisées.
+# Automatise ce que INSTALL.md documente (§2.2 et §4.1-4.3) : paquets système,
+# Snapcast (paquets .deb arm64 avec PipeWire), Soloist, welle-cli, puis exécution
+# de install/install.sh (règle udev RTL-SDR, BlueZ, WirePlumber headless,
 # service utilisateur, sudoers config.txt).
 #
 # Usage :
@@ -17,7 +19,7 @@
 #   piondes_user    utilisateur du service piondes (défaut : user SSH)
 #   piondes_binary  binaire serveur cross-compilé sur le PC — prioritaire
 #                   sur la release GitHub s'il est fourni
-#   piondes_release release GitHub à télécharger (défaut : v0.7.5 ; mettre à
+#   piondes_release release GitHub à télécharger (défaut : v0.7.11 ; mettre à
 #                   jour à chaque release, ou vider pour compiler sur le Pi)
 #   piondes_release_sha256  somme de contrôle du binaire (SHA256SUMS de la
 #                   release) — optionnelle
@@ -47,8 +49,8 @@
     # Release GitHub du serveur à télécharger (cf. page Releases du dépôt).
     # Priorité : piondes_binary (fichier local) > piondes_release > compilation
     # sur le Pi (piondes_release vide). Mettre à jour à chaque nouvelle
-    # release, ou surcharger par -e piondes_release=v0.7.5.
-    piondes_release: "v0.7.5"
+    # release, ou surcharger par -e piondes_release=v0.7.10.
+    piondes_release: "v0.7.11"
     # Somme de contrôle optionnelle (SHA256SUMS de la release) ; vide = pas
     # de vérification.
     piondes_release_sha256: ""
