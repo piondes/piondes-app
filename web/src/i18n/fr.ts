@@ -450,6 +450,14 @@ export default {
     updateNoAsset: 'Aucun binaire publié pour cette architecture — mettez à jour manuellement.',
     updateUnavailable:
       'Installation impossible depuis l’interface : le helper sudo piondes-update n’est pas installé — relancez install/install.sh.',
+    updateAdvanced: 'Options avancées',
+    updateAdvancedHint:
+      'Déployer une version précise depuis les releases GitHub — y compris une version antérieure (retour arrière volontaire).',
+    updateVersionPick: 'Version à déployer :',
+    updateCurrentTag: 'installée',
+    updateDeployButton: 'Déployer cette version',
+    updateReleasesLoading: 'Chargement…',
+    updateReleasesFailed: 'Liste des releases indisponible',
     updateConfirmTitle: 'Mettre à jour piondes',
     updateConfirmText:
       'La version {version} sera téléchargée et installée, puis le serveur redémarrera.',

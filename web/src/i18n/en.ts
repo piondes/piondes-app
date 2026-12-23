@@ -448,6 +448,14 @@ export default {
     updateNoAsset: 'No binary published for this architecture — update manually.',
     updateUnavailable:
       'Self-update unavailable: the piondes-update sudo helper is not installed — run install/install.sh again.',
+    updateAdvanced: 'Advanced options',
+    updateAdvancedHint:
+      'Deploy a specific version from the GitHub releases — including an older one (deliberate rollback).',
+    updateVersionPick: 'Version to deploy:',
+    updateCurrentTag: 'installed',
+    updateDeployButton: 'Deploy this version',
+    updateReleasesLoading: 'Loading…',
+    updateReleasesFailed: 'Release list unavailable',
     updateConfirmTitle: 'Update piondes',
     updateConfirmText:
       'Version {version} will be downloaded and installed, then the server will restart.',
