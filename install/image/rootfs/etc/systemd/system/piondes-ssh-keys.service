@@ -1,0 +1,18 @@
+[Unit]
+Description=PiOndes - régénération des clés SSH de l'hôte au premier boot
+# Le build retire les clés d'hôte (/etc/ssh/ssh_host_*) pour que
+# chaque Pi flashé soit unique — mais sshd refuse de démarrer sans
+# clés (sshd -t : « no hostkeys available »), ce qui tuait tout
+# accès SSH au premier démarrage. Cette unité recrée les clés
+# manquantes avant tout démarrage de sshd.
+ConditionPathExists=!/etc/ssh/ssh_host_ed25519_key
+Before=ssh.service sshd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/ssh-keygen -A
+# sshd a pu échouer avant les clés : le relancer proprement.
+ExecStartPost=systemctl try-restart ssh.service
+
+[Install]
+WantedBy=multi-user.target

@@ -72,13 +72,18 @@ Spécificités image (différences avec l'installation Ansible) :
   serveur résout `~/.config/piondes/config.toml` par défaut, aucun
   `PIONDES_CONFIG_PATH` à figer.
 - **First-boot** (`piondes-firstboot.service`) : attend l'utilisateur
-  créé par la personnalisation rpi-imager, pose les sudoers NOPASSWD
+  créé par la personnalisation rpi-imager (clou : ordonné après
+  cloud-init, jamais `After=multi-user.target` avec
+  `WantedBy=multi-user.target` — cycle qui ferait supprimer le job
+  par systemd), pose les sudoers NOPASSWD
   des helpers, crée la configuration initiale, active le linger
   (session PipeWire au boot sans login) et démarre le service. Se
   désactive après un passage ; réessaie au boot suivant si aucun
   utilisateur n'existe encore.
 - **Unicité** : clés SSH supprimées et `machine-id` vidé au build —
-  chaque Pi régénère les siennes au premier démarrage.
+  régénérés au premier démarrage. Les clés SSH sont recréées par
+  `piondes-ssh-keys.service` (`ssh-keygen -A`) **avant** sshd : sans
+  cela, sshd refuse de démarrer et le Pi est inaccessible en SSH.
 
 ## Flasher
 

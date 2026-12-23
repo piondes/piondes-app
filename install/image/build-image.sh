@@ -307,7 +307,8 @@ apt-get clean
 rm -rf /var/lib/apt/lists/*
 
 echo "--> chroot : unicité de chaque Pi flashé"
-# Clés SSH régénérées par sshd au premier démarrage (ssh-keygen -A).
+# Clés SSH régénérées au premier boot par piondes-ssh-keys.service
+# (sshd refuse de démarrer sans clés d'hôte).
 rm -f /etc/ssh/ssh_host_*
 # machine-id vide : systemd en génère un nouveau au boot.
 truncate -s 0 /etc/machine-id
@@ -317,6 +318,9 @@ echo "--> chroot : journal persistant (logs conservés après reboot)"
 mkdir -p /var/log/journal
 
 echo "--> chroot : services"
+# Régénération des clés SSH (le build les retire pour l'unicité,
+# sshd refuse de démarrer sans elles).
+systemctl enable piondes-ssh-keys.service
 # First-boot : lie l'image à l'utilisateur créé au flashage.
 systemctl enable piondes-firstboot.service
 EOF
