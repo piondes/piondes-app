@@ -170,6 +170,34 @@ cd server && cargo build --release --target aarch64-unknown-linux-gnu
 
 Piège glibc : un binaire cross-compilé peut refuser de démarrer sur le Pi si la glibc du PC est plus récente que celle du Trixie (« version `GLIBC_2.xx' not found ») — repli : l'outil `cross` (Docker).
 
+## Releases
+
+Deux chaînes indépendantes : les **binaires** (branche `release`) et les **images SD** (branche `release-image`).
+
+### Release logicielle `vX.Y.Z`
+
+Les bumps de version vivent sur la branche `release` — `main` garde l'ancienne version, ce n'est pas un oubli.
+
+1. Partir de `main` à jour : `git checkout -b release-0.X.Y origin/main`.
+2. Bumper : `version` de `server/Cargo.toml` (+ `server/Cargo.lock`, `cargo update -w` ou build), et `piondes_release` dans les **deux** playbooks (`install/ansible/piondes-aarch64.yml` et `piondes-armhf.yml`).
+3. Commit : `chore(release): v0.X.Y — version par défaut des playbooks ansible`.
+4. Merger `origin/release` dans la branche (la branche release accumule l'historique des releases précédentes).
+5. PR vers la branche `release` → merge. Le workflow `.github/workflows/release.yml` (déclenché par le push sur `release`) construit le front, cross-compile aarch64 + armv7 et publie la GitHub Release `v0.X.Y` (binaires + `SHA256SUMS`) ; le tag est créé sur le commit fusionné. **Incrémenter la version avant chaque release** : une release existante est mise à jour, jamais remplacée.
+6. Les Pi déjà installés voient la nouvelle release dans l'IHM (indicateur de mise à jour, helper `piondes-update`).
+
+### Images SD (`release-image`)
+
+Le build d'images embarque **la dernière release `vX.Y.Z` publiée** (résolution via l'API GitHub, les tags `image-v*`/`images-latest` sont ignorés) — faire la release logicielle **avant**.
+
+1. Resynchroniser la branche : `git push origin main:release-image` (fast-forward : `release-image` doit rester un ancêtre de `main`).
+2. Le workflow `.github/workflows/release-image.yml` construit les deux images (aarch64 natif, armhf sous qemu ~2 h), puis le job `publish` :
+   - crée la release permanente `image-vX.Y.Z` : `.img.xz` + `.sha256` + `os_list.json` (assets remplacés si re-push de la même version) ;
+   - met à jour `os_list.json` de la release à tag fixe `images-latest` — URL stable pour la communauté : `rpi-imager --repo https://github.com/piondes/piondes-app/releases/download/images-latest/os_list.json`.
+3. Tester sans publier : `workflow_dispatch` depuis une branche de travail (version explicite en input ; le job `publish` ne s'exécute que sur push de `release-image`).
+4. Vérifications : `gh release view image-v0.X.Y` (assets ~850/950 Mio), puis flash test via rpi-imager (device + personnalisation utilisateur/WiFi/SSH, le service first-boot s'y lie).
+
+Détails du contenu des images et de leur maintenance : `install/image/README.md`.
+
 ## Hors périmètre (pour l'instant)
 
 - Pas de streaming vers des enceintes AirPlay/Chromecast.
