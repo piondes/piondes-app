@@ -60,6 +60,78 @@ DESCRIPTION = (
     "internet radio and podcasts, preinstalled"
 )
 
+# L'écran « CHOOSE DEVICE » de rpi-imager est alimenté par l'objet
+# top-level « imager » du même fichier (HWListModel) : sans lui, la
+# liste des appareils est vide. Reprend la liste officielle (tags et
+# icônes) ; Pi 1 / Zero restent proposés — l'image armhf (binaire
+# armv7) ne les matche pas, leur sélection affiche simplement aucun
+# OS. « No filtering » montre tout.
+IMAGER_DEVICES = [
+    {
+        "name": "Raspberry Pi 5",
+        "tags": ["pi5-64bit", "pi5-32bit"],
+        "icon": "https://downloads.raspberrypi.com/imager/icons/RPi_5.png",
+        "description": "Raspberry Pi 5, 500 / 500+, and Compute Module 5",
+        "matching_type": "exclusive",
+        "capabilities": [],
+    },
+    {
+        "name": "Raspberry Pi 4",
+        "tags": ["pi4-64bit", "pi4-32bit"],
+        "icon": "https://downloads.raspberrypi.com/imager/icons/RPi_4.png",
+        "description": "Raspberry Pi 4 Model B, 400, and Compute Module 4 / 4S",
+        "matching_type": "inclusive",
+        "capabilities": [],
+    },
+    {
+        "name": "Raspberry Pi 3",
+        "tags": ["pi3-64bit", "pi3-32bit"],
+        "icon": "https://downloads.raspberrypi.com/imager/icons/RPi_3.png",
+        "description": "Raspberry Pi 3 Model A+ / B / B+ and Compute Module 3 / 3+",
+        "matching_type": "inclusive",
+        "capabilities": [],
+    },
+    {
+        "name": "Raspberry Pi 2",
+        "tags": ["pi2-32bit"],
+        "icon": "https://downloads.raspberrypi.com/imager/icons/RPi_2.png",
+        "description": "Raspberry Pi 2 Model B",
+        "matching_type": "inclusive",
+        "capabilities": [],
+    },
+    {
+        "name": "Raspberry Pi 1",
+        "tags": ["pi1-32bit"],
+        "icon": "https://downloads.raspberrypi.com/imager/icons/RPi_1B+.png",
+        "description": "Raspberry Pi 1 Model A / A+ / B / B+ and Compute Module 1",
+        "matching_type": "inclusive",
+        "capabilities": [],
+    },
+    {
+        "name": "Raspberry Pi Zero 2 W",
+        "tags": ["pi3-64bit", "pi3-32bit"],
+        "icon": "https://downloads.raspberrypi.com/imager/icons/RPi_Zero_2_W.png",
+        "description": "Raspberry Pi Zero 2 W",
+        "matching_type": "inclusive",
+        "capabilities": [],
+    },
+    {
+        "name": "Raspberry Pi Zero",
+        "tags": ["pi1-32bit"],
+        "icon": "https://downloads.raspberrypi.com/imager/icons/RPi_Zero.png",
+        "description": "Raspberry Pi Zero, Zero W, and Zero WH",
+        "matching_type": "inclusive",
+        "capabilities": [],
+    },
+    {
+        "name": "No filtering",
+        "tags": [],
+        "description": "Show every possible image",
+        "matching_type": "inclusive",
+        "capabilities": [],
+    },
+]
+
 
 def file_sha256(path):
     """SHA-256 d'un fichier, lecture par morceaux."""
@@ -116,6 +188,8 @@ def main():
 
     download_base = f"https://github.com/{args.repo}/releases/download/{args.tag}"
     os_list = {
+        # Écran « CHOOSE DEVICE » — cf. IMAGER_DEVICES plus haut.
+        "imager": {"devices": IMAGER_DEVICES},
         "os_list": [
             {
                 "name": "PiOndes",

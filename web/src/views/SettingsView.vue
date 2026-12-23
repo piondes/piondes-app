@@ -10,12 +10,14 @@ import {
   fetchSystemInfo,
   fetchTools,
   fetchUpdateCheck,
+  fetchUpdateReleases,
   updateBootConfig,
   updateConfig,
   type AppConfig,
   type BootConfigStatus,
   type SystemInfo,
   type ToolStatus,
+  type UpdateRelease,
   type UpdateStatus,
 } from '@/api/client'
 
@@ -63,6 +65,14 @@ const updateChecking = ref(false)
 const updateConfirming = ref(false)
 const updateStage = ref<'idle' | 'downloading' | 'applying' | 'waiting'>('idle')
 const updateError = ref<string | null>(null)
+/** Version visée par le déploiement en cours de confirmation : la
+ * dernière (suivi normal) ou une version choisie (section avancée). */
+const updateTargetVersion = ref<string | null>(null)
+/** Section avancée : déploiement d'une version spécifique. */
+const updateReleases = ref<UpdateRelease[]>([])
+const updateReleasesLoading = ref(false)
+const updateReleasesError = ref<string | null>(null)
+const updateChosenVersion = ref('')
 
 async function refreshUpdate() {
   updateChecking.value = true
@@ -76,17 +86,54 @@ async function refreshUpdate() {
   }
 }
 
+async function refreshUpdateReleases() {
+  updateReleasesLoading.value = true
+  updateReleasesError.value = null
+  try {
+    updateReleases.value = await fetchUpdateReleases()
+    if (updateChosenVersion.value && !updateReleases.value.some((release) => release.version === updateChosenVersion.value)) {
+      updateChosenVersion.value = ''
+    }
+  } catch (err) {
+    updateReleasesError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    updateReleasesLoading.value = false
+  }
+}
+
+/** Chargé à l'ouverture de la section avancée (toggle de <details>). */
+async function onAdvancedToggle(event: Event) {
+  if ((event.target as HTMLDetailsElement).open && !updateReleases.value.length) {
+    await refreshUpdateReleases()
+  }
+}
+
 function cancelUpdate() {
   updateConfirming.value = false
   updateStage.value = 'idle'
   updateError.value = null
+  updateTargetVersion.value = null
+}
+
+/** Confirmation du suivi normal : dernière release. */
+function confirmUpdate() {
+  updateTargetVersion.value = null
+  updateConfirming.value = true
+}
+
+/** Confirmation du déploiement d'une version choisie (avancé). */
+function confirmChosenUpdate() {
+  if (!updateChosenVersion.value) return
+  updateTargetVersion.value = updateChosenVersion.value
+  updateConfirming.value = true
 }
 
 async function doUpdate() {
   updateError.value = null
+  const version = updateTargetVersion.value
   try {
     updateStage.value = 'downloading'
-    await downloadUpdate()
+    await downloadUpdate(version ?? undefined)
     updateStage.value = 'applying'
     await applyUpdate()
     updateStage.value = 'waiting'
@@ -609,7 +656,7 @@ async function save() {
         type="button"
         class="rounded bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
         :disabled="!update.asset || !update.can_install || updateStage !== 'idle'"
-        @click="updateConfirming = true"
+        @click="confirmUpdate()"
       >
         {{ t('settings.updateButton') }}
       </button>
@@ -620,6 +667,42 @@ async function save() {
     <p v-else-if="update?.available && !update.can_install" class="mt-2 text-xs text-amber-400">
       {{ t('settings.updateUnavailable') }}
     </p>
+
+    <!-- Section avancée : déployer une version spécifique, y compris
+         plus ancienne (retour arrière volontaire). -->
+    <details class="mt-3 rounded border border-slate-800" @toggle="onAdvancedToggle">
+      <summary class="cursor-pointer select-none px-3 py-2 text-sm text-slate-400 hover:text-slate-300">
+        {{ t('settings.updateAdvanced') }}
+      </summary>
+      <div class="border-t border-slate-800 px-3 py-3">
+        <p class="text-xs text-slate-500">{{ t('settings.updateAdvancedHint') }}</p>
+        <div class="mt-2 flex flex-col gap-2 sm:flex-row sm:items-center">
+          <label class="text-sm text-slate-300" for="update-version">{{ t('settings.updateVersionPick') }}</label>
+          <select
+            id="update-version"
+            v-model="updateChosenVersion"
+            class="min-w-0 flex-1 rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+            :disabled="updateReleasesLoading || updateStage !== 'idle'"
+          >
+            <option v-if="updateReleasesLoading" value="" disabled>{{ t('settings.updateReleasesLoading') }}</option>
+            <option v-for="release in updateReleases" :key="release.version" :value="release.version">
+              {{ release.version }}{{ release.current ? ` (${t('settings.updateCurrentTag')})` : '' }}
+            </option>
+          </select>
+          <button
+            type="button"
+            class="rounded bg-slate-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-600 disabled:opacity-50"
+            :disabled="!updateChosenVersion || !update?.can_install || updateStage !== 'idle'"
+            @click="confirmChosenUpdate()"
+          >
+            {{ t('settings.updateDeployButton') }}
+          </button>
+        </div>
+        <p v-if="updateReleasesError" class="mt-2 text-xs text-amber-400">
+          {{ t('settings.updateReleasesFailed') }} : {{ updateReleasesError }}
+        </p>
+      </div>
+    </details>
 
     <!-- Confirmation, puis progression du téléchargement et du
          redémarrage : la page se recharge seule à la fin. -->
@@ -635,7 +718,7 @@ async function save() {
         </h2>
         <template v-if="updateStage === 'idle'">
           <p class="mt-2 text-sm text-slate-400">
-            {{ t('settings.updateConfirmText', { version: update?.latest ?? '?' }) }}
+            {{ t('settings.updateConfirmText', { version: updateTargetVersion ?? update?.latest ?? '?' }) }}
           </p>
           <p v-if="updateError" class="mt-2 text-sm text-red-400">{{ updateError }}</p>
           <div class="mt-4 flex justify-end gap-2">
