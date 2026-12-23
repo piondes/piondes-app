@@ -11,7 +11,8 @@
 //! l'API GitHub), `PIONDES_UPDATE_DIR` (répertoire de téléchargement),
 //! `PIONDES_UPDATE_HELPER` (chemin du helper), `PIONDES_UPDATE_SUDO`
 //! (vide : helper appelé directement, sans sudo) et
-//! `PIONDES_UPDATE_RESTART` (vide : pas de redémarrage).
+//! `PIONDES_UPDATE_RESTART` (vide : pas de redémarrage),
+//! `PIONDES_UPDATE_ARCH` (architecture des assets, ex. « aarch64 »).
 
 use std::{path::PathBuf, process::Stdio, sync::LazyLock};
 
@@ -35,6 +36,7 @@ fn http() -> &'static reqwest::Client {
 pub fn routes() -> Router<crate::api::AppState> {
     Router::new()
         .route("/api/system/update", get(update_status))
+        .route("/api/system/update/releases", get(update_releases))
         .route(
             "/api/system/update/download",
             axum::routing::post(update_download),
@@ -132,15 +134,15 @@ async fn verify_checksum(
     Ok(())
 }
 
-async fn latest_release() -> Result<GithubRelease, String> {
+async fn fetch_releases() -> Result<Vec<GithubRelease>, String> {
     let base = std::env::var("PIONDES_UPDATE_API")
         .unwrap_or_else(|_| String::from("https://api.github.com"));
     // Liste des releases, et non /releases/latest : GitHub choisit
     // « latest » par date de création, ce qui désigne une release
     // d'images SD (images-latest) dès qu'elle est plus récente que
-    // la dernière release logicielle. On retient la première release
-    // dont le tag est vX.Y.Z (ordre antichronologique).
-    let url = format!("{base}/repos/piondes/piondes-app/releases?per_page=10");
+    // la dernière release logicielle. La liste est ordonnée de la
+    // plus récente à la plus ancienne.
+    let url = format!("{base}/repos/piondes/piondes-app/releases?per_page=20");
     let response = http()
         .get(&url)
         .header(
@@ -162,9 +164,14 @@ async fn latest_release() -> Result<GithubRelease, String> {
         .text()
         .await
         .map_err(|err| format!("réponse GitHub illisible : {err}"))?;
-    let releases: Vec<GithubRelease> =
-        serde_json::from_str(&body).map_err(|err| format!("réponse GitHub illisible : {err}"))?;
-    releases
+    serde_json::from_str(&body).map_err(|err| format!("réponse GitHub illisible : {err}"))
+}
+
+/// Dernière release **logicielle** : la première release de la liste
+/// (antichronologique) dont le tag est vX.Y.Z.
+async fn latest_release() -> Result<GithubRelease, String> {
+    fetch_releases()
+        .await?
         .into_iter()
         .find(|release| is_software_release(&release.tag_name))
         .ok_or_else(|| String::from("aucune release vX.Y.Z publiée"))
@@ -174,6 +181,15 @@ async fn latest_release() -> Result<GithubRelease, String> {
 /// aarch64 pour les Pi 3-5, armv7 pour les Pi 1-2) ; aucune release
 /// publiée pour les machines de développement.
 fn arch_asset_suffix() -> Option<&'static str> {
+    // Surchargé par les tests (les machines de développement x86 n'ont
+    // pas de binaire de release).
+    if let Ok(arch) = std::env::var("PIONDES_UPDATE_ARCH") {
+        return match arch.as_str() {
+            "aarch64" => Some("aarch64"),
+            "arm" => Some("armv7"),
+            _ => None,
+        };
+    }
     match std::env::consts::ARCH {
         "aarch64" => Some("aarch64"),
         "arm" => Some("armv7"),
@@ -277,18 +293,82 @@ pub(crate) fn download_dir() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("/tmp/updatepiondes"))
 }
 
+/// Release logicielle proposée par le sélecteur avancé de l'IHM.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct UpdateRelease {
+    /// Version (« 0.7.8 »), sans le « v » du tag.
+    pub version: String,
+    /// C'est la version actuellement installée.
+    pub current: bool,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/system/update/releases",
+    tag = "système",
+    description = "Liste les releases logicielles (vX.Y.Z) disponibles, de la plus récente à la plus ancienne — pour le sélecteur avancé de déploiement.",
+    responses(
+        (status = 200, description = "Releases disponibles", body = [UpdateRelease]),
+        (status = 503, description = "Réseau indisponible")
+    )
+)]
+pub(crate) async fn update_releases() -> Result<Json<Vec<UpdateRelease>>, ApiError> {
+    let releases = fetch_releases().await.map_err(ApiError::Unavailable)?;
+    let current = env!("CARGO_PKG_VERSION");
+    let list = releases
+        .iter()
+        .filter(|release| is_software_release(&release.tag_name))
+        .map(|release| {
+            let version = release.tag_name.trim_start_matches('v').to_string();
+            UpdateRelease {
+                current: version == current,
+                version,
+            }
+        })
+        .collect();
+    Ok(Json(list))
+}
+
+/// Paramètres du téléchargement : version explicite (section avancée
+/// de l'IHM — un retour à une version antérieure est autorisé) ;
+/// vide : la dernière release logicielle.
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
+pub(crate) struct UpdateDownloadParams {
+    /// Version à déployer, ex. « 0.7.6 ».
+    version: Option<String>,
+}
+
 #[utoipa::path(
     post,
     path = "/api/system/update/download",
     tag = "système",
-    description = "Télécharge le binaire de la dernière release (si plus récente) vers /tmp/updatepiondes.",
+    description = "Télécharge le binaire de la dernière release (si plus récente), ou celui de la version demandée (?version=, rétro-passage autorisé), vers /tmp/updatepiondes.",
+    params(UpdateDownloadParams),
     responses(
         (status = 200, description = "Binaire téléchargé", body = UpdateDownload),
         (status = 503, description = "Réseau indisponible ou aucun binaire pour cette architecture")
     )
 )]
-pub(crate) async fn update_download() -> Result<Json<UpdateDownload>, ApiError> {
-    let release = latest_release().await.map_err(ApiError::Unavailable)?;
+pub(crate) async fn update_download(
+    axum::extract::Query(params): axum::extract::Query<UpdateDownloadParams>,
+) -> Result<Json<UpdateDownload>, ApiError> {
+    // Version explicite ? On la cherche dans la liste des releases —
+    // y compris plus ancienne que l'installée (retour arrière).
+    let explicit = params
+        .version
+        .as_deref()
+        .map(str::trim)
+        .filter(|version| !version.is_empty())
+        .map(|version| version.trim_start_matches('v').to_string());
+    let release = match &explicit {
+        Some(version) => fetch_releases()
+            .await
+            .map_err(ApiError::Unavailable)?
+            .into_iter()
+            .find(|release| release.tag_name.trim_start_matches('v') == version.as_str())
+            .ok_or_else(|| ApiError::Unavailable(format!("release « v{version} » introuvable")))?,
+        None => latest_release().await.map_err(ApiError::Unavailable)?,
+    };
     let latest = release.tag_name.trim_start_matches('v');
     let suffix = arch_asset_suffix().ok_or_else(|| {
         ApiError::Unavailable(String::from("aucun binaire pour cette architecture"))
@@ -322,7 +402,10 @@ pub(crate) async fn update_download() -> Result<Json<UpdateDownload>, ApiError> 
         Ok(response) if response.status().is_success() => response.text().await.unwrap_or_default(),
         _ => String::new(),
     };
-    if !version_newer(latest, env!("CARGO_PKG_VERSION")) {
+    // La garde « plus récente » ne s'applique qu'au suivi automatique
+    // de la dernière release : une version explicite peut être un
+    // retour arrière, c'est le choix de l'utilisateur.
+    if explicit.is_none() && !version_newer(latest, env!("CARGO_PKG_VERSION")) {
         return Err(ApiError::Unavailable(String::from(
             "la dernière release n'est pas plus récente que la version installée",
         )));
@@ -750,6 +833,140 @@ mod tests {
         );
 
         std::env::remove_var("PIONDES_UPDATE_API");
+        drop(guard);
+    }
+
+    #[tokio::test]
+    async fn update_releases_lists_software_releases_only() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("port libre");
+        let addr = listener.local_addr().expect("adresse");
+        let mock = axum::Router::new().route(
+            "/repos/piondes/piondes-app/releases",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!([
+                    { "tag_name": "images-latest", "assets": [] },
+                    { "tag_name": "v99.0.0", "assets": [] },
+                    { "tag_name": "v0.1.0", "assets": [] },
+                ]))
+            }),
+        );
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, mock).await;
+        });
+
+        let guard = ENV.lock().await;
+        std::env::set_var("PIONDES_UPDATE_API", format!("http://{addr}"));
+        let state = crate::api::tests::test_state();
+        let app = crate::api::router(state);
+
+        let response = app.oneshot_get("/api/system/update/releases").await;
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("corps de réponse");
+        let list: Vec<serde_json::Value> = serde_json::from_slice(&body).expect("JSON valide");
+        assert_eq!(list.len(), 2, "images-latest est exclue : {list:?}");
+        assert_eq!(list[0]["version"], "99.0.0", "ordre antichronologique");
+        assert_eq!(list[1]["version"], "0.1.0");
+        let current = env!("CARGO_PKG_VERSION");
+        assert_eq!(
+            list.iter()
+                .find(|release| release["current"] == serde_json::Value::Bool(true))
+                .map(|release| release["version"].as_str().unwrap_or("")),
+            list.iter()
+                .find(|release| release["version"] == current)
+                .map(|release| release["version"].as_str().unwrap_or("")),
+            "« current » marque la version installée (si elle figure dans la liste)"
+        );
+
+        std::env::remove_var("PIONDES_UPDATE_API");
+        drop(guard);
+    }
+
+    #[tokio::test]
+    async fn update_download_explicit_version_allows_downgrade() {
+        use sha2::{Digest, Sha256};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("port libre");
+        let addr = listener.local_addr().expect("adresse");
+        let content = b"binaire-0.1.0";
+        let hash = format!("{:x}", Sha256::digest(content));
+        let sums = format!("{hash}  piondes-0.1.0-aarch64\n");
+        let sums_url = format!("http://{addr}/sums");
+        let binary_url = format!("http://{addr}/binaire");
+        let mock = axum::Router::new()
+            .route(
+                "/repos/piondes/piondes-app/releases",
+                axum::routing::get(move || {
+                    let sums_url = sums_url.clone();
+                    let binary_url = binary_url.clone();
+                    async move {
+                        axum::Json(serde_json::json!([
+                            { "tag_name": "v99.0.0", "assets": [] },
+                            {
+                                "tag_name": "v0.1.0",
+                                "assets": [
+                                    { "name": "piondes-0.1.0-aarch64", "browser_download_url": binary_url },
+                                    { "name": "SHA256SUMS", "browser_download_url": sums_url },
+                                ]
+                            },
+                        ]))
+                    }
+                }),
+            )
+            .route("/binaire", axum::routing::get(|| async { content.as_slice() }))
+            .route("/sums", axum::routing::get(move || async move { sums.clone() }));
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, mock).await;
+        });
+
+        let guard = ENV.lock().await;
+        let dir = unique_dir("downgrade");
+        std::env::set_var("PIONDES_UPDATE_API", format!("http://{addr}"));
+        std::env::set_var("PIONDES_UPDATE_DIR", &dir);
+        std::env::set_var("PIONDES_UPDATE_ARCH", "aarch64");
+
+        let state = crate::api::tests::test_state();
+        let app = crate::api::router(state);
+        // 0.1.0 est plus ancienne que la version installée : le choix
+        // explicite doit passer (retour arrière volontaire).
+        let response = app
+            .clone()
+            .oneshot_json(
+                axum::http::Method::POST,
+                "/api/system/update/download?version=0.1.0",
+                &serde_json::json!({}),
+            )
+            .await;
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("corps de réponse");
+        let download: serde_json::Value = serde_json::from_slice(&body).expect("JSON valide");
+        assert!(download["path"].as_str().unwrap_or("").ends_with("piondes"));
+        assert_eq!(download["size"], content.len() as u64);
+
+        // Une version absente de la liste est refusée explicitement.
+        let response = app
+            .clone()
+            .oneshot_json(
+                axum::http::Method::POST,
+                "/api/system/update/download?version=42.42.42",
+                &serde_json::json!({}),
+            )
+            .await;
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        );
+
+        std::env::remove_var("PIONDES_UPDATE_API");
+        std::env::remove_var("PIONDES_UPDATE_DIR");
+        std::env::remove_var("PIONDES_UPDATE_ARCH");
         drop(guard);
     }
 

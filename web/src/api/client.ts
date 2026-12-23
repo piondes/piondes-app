@@ -347,9 +347,24 @@ export interface UpdateDownload {
   size: number
 }
 
-/** Télécharge le binaire de la release vers /tmp/updatepiondes. */
-export function downloadUpdate(): Promise<UpdateDownload> {
-  return postJson<UpdateDownload>('/api/system/update/download', {})
+/** Release logicielle proposée par la section avancée. */
+export interface UpdateRelease {
+  version: string
+  /** Version actuellement installée. */
+  current: boolean
+}
+
+/** Releases disponibles (vX.Y.Z, de la plus récente à la plus ancienne). */
+export function fetchUpdateReleases(): Promise<UpdateRelease[]> {
+  return requestJson<UpdateRelease[]>('/api/system/update/releases')
+}
+
+/** Télécharge le binaire de la release vers /tmp/updatepiondes.
+ * `version` explicite : déploiement d'une version précise (retour
+ * arrière autorisé) ; sinon la dernière release. */
+export function downloadUpdate(version?: string): Promise<UpdateDownload> {
+  const qs = version ? `?version=${encodeURIComponent(version)}` : ''
+  return postJson<UpdateDownload>(`/api/system/update/download${qs}`, {})
 }
 
 /** Installe le binaire téléchargé (helper sudo NOPASSWD) puis redémarre. */
