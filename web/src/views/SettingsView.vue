@@ -11,6 +11,7 @@ import {
   fetchTools,
   fetchUpdateCheck,
   fetchUpdateReleases,
+  requestReboot,
   updateBootConfig,
   updateConfig,
   type AppConfig,
@@ -262,6 +263,24 @@ const bootLeds = ref(true)
 const dacOverlay = ref('none')
 const dacCustom = ref('')
 const bootSaved = ref(false)
+/** Après application : proposer le redémarrage du Pi (les changements
+ * de config.txt ne prennent effet qu'au boot). */
+const bootRebootOffer = ref(false)
+const bootRebooting = ref(false)
+const bootRebootError = ref<string | null>(null)
+
+async function rebootAfterBoot() {
+  bootRebooting.value = true
+  bootRebootError.value = null
+  try {
+    await requestReboot()
+    await waitServerBack()
+    window.location.reload()
+  } catch (err) {
+    bootRebooting.value = false
+    bootRebootError.value = err instanceof Error ? err.message : String(err)
+  }
+}
 
 /** Sélection courante du bloc DAC, déduite de l'état géré par le serveur. */
 function applyBootToForm(status: BootConfigStatus) {
@@ -320,6 +339,8 @@ async function saveBoot() {
   loading.value = true
   bootError.value = null
   bootSaved.value = false
+  bootRebootOffer.value = false
+  bootRebootError.value = null
   try {
     applyBootToForm(
       await updateBootConfig({
@@ -332,6 +353,9 @@ async function saveBoot() {
       }),
     )
     bootSaved.value = true
+    // Les changements de config.txt ne prennent effet qu'au boot :
+    // proposer le redémarrage tout de suite (helper piondes-power).
+    bootRebootOffer.value = true
   } catch (err) {
     bootError.value = err instanceof Error ? err.message : String(err)
   } finally {
@@ -544,7 +568,7 @@ async function save() {
         <code class="rounded bg-slate-800 px-1">{{ boot.external_lines.join(' ; ') }}</code>
       </p>
 
-      <div class="flex items-center gap-3">
+      <div class="flex flex-wrap items-center gap-3">
         <button
           type="submit"
           class="rounded bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
@@ -552,9 +576,25 @@ async function save() {
         >
           {{ t('settings.apply') }}
         </button>
-        <span v-if="bootSaved" class="text-xs text-emerald-400">
+        <span v-if="bootSaved && !bootRebooting" class="text-xs text-emerald-400">
           {{ t('settings.rebootNote') }}
         </span>
+        <!-- Proposition de redémarrage après application : config.txt
+             ne prend effet qu'au boot. -->
+        <template v-if="bootRebootOffer">
+          <button
+            v-if="!bootRebooting"
+            type="button"
+            class="rounded bg-slate-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-600"
+            @click="rebootAfterBoot"
+          >
+            {{ t('settings.bootRebootNow') }}
+          </button>
+          <span v-else class="text-xs text-amber-300">
+            {{ t('settings.bootRebooting') }}
+          </span>
+        </template>
+        <p v-if="bootRebootError" class="w-full text-xs text-red-400">{{ bootRebootError }}</p>
       </div>
     </form>
   </section>

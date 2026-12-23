@@ -509,6 +509,8 @@ export default {
     externalLines:
       'Lines outside the piondes block (set manually, not managed here):',
     apply: 'Apply',
-    rebootNote: 'Saved — reboot the Pi to apply (sudo reboot)',
+    rebootNote: 'Saved — reboot the Pi to apply.',
+    bootRebootNow: 'Restart the Pi now',
+    bootRebooting: 'Pi is restarting…',
   },
 } as typeof fr
