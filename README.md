@@ -2,7 +2,7 @@
 
 French version: [README_FR.md](README_FR.md).
 
-Web application that turns a Raspberry Pi into a multi-source audio platform: DAB+ radio, Spotify Connect, Bluetooth speaker, internet radio and podcasts, driven from a browser, the UNDOK app or an AI agent. The interface is bilingual (French/English); the language choice is remembered by the browser.
+Web application that turns a Raspberry Pi into a multi-source radio and streaming platform: DAB+ radio, Spotify Connect, Bluetooth speaker, internet radio and podcasts, driven from a browser, the UNDOK app or an AI agent. The interface is bilingual (French/English); the language choice is remembered by the browser.
 
 Repository: <https://github.com/piondes/piondes-app>
 
