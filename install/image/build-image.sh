@@ -25,15 +25,21 @@
 #   - clés SSH et machine-id retirées : régénérées au premier boot
 #     (chaque Pi flashé est unique).
 #
+# Taille : la partition rootfs de l'image Lite de base est trop
+# petite pour les paquets et la compilation — elle est agrandie de
+# GROW_GIB avant le chroot, puis réduite au minimum après le build
+# (l'image flashée s'étend de toute façon à toute la carte SD au
+# premier boot, comportement standard de Raspberry Pi OS).
+#
 # Usage :
 #   sudo ./build-image.sh --arch aarch64|armhf [--piondes-version 0.7.7]
 #                        [--workdir /tmp/piondes-image] [--keep]
 #
 # Sortie : piondes-<version>-<arch>.img.xz + .sha256 dans le workdir.
 #
-# Prérequis hôte (cross-arch depuis x86_64 : qemu-user-static requis) :
-#   losetup, mount, rsync, xz, e2fsck, curl, qemu-user-static (binfmt
-#   configuré — sur Ubuntu : apt install qemu-user-static).
+# Prérequis hôte (cross-arch : qemu-user-static requis) :
+#   losetup, sfdisk, truncate, mount, rsync, xz, e2fsck, resize2fs,
+#   dumpe2fs, curl, qemu-user-static (binfmt configuré).
 
 set -euo pipefail
 
@@ -45,6 +51,10 @@ BASE_AARCH64_URL="https://downloads.raspberrypi.com/raspios_lite_arm64/images/ra
 BASE_AARCH64_SHA256="3b8aa46f9bbac4bbcf38aeda827e2856c610b293deb283e71a9ed07bcaf592dc"
 BASE_ARMHF_URL="https://downloads.raspberrypi.com/raspios_lite_armhf/images/raspios_lite_armhf-2026-12-22/2026-12-22-raspios-trixie-armhf-lite.img.xz"
 BASE_ARMHF_SHA256="d9ead21a4e8d4109a37811b0a84594fc3c0dc095805943cc6a958d0da79a6dee"
+
+# Marge ajoutée à la partition rootfs pour le build (paquets +
+# compilation de welle-cli et shairport-sync), rendue après.
+GROW_GIB=4
 
 # Binaires préconstruits — mêmes sources que les playbooks.
 SNAPCAST_BASE="https://github.com/snapcast/snapcast/releases/download/v0.35.0"
@@ -68,7 +78,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
 usage() {
-  sed -n '2,32p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,36p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit 1
 }
 
@@ -90,6 +100,10 @@ esac
 
 [ "$(id -u)" -eq 0 ] || { echo "erreur : root requis (mount en loop)" >&2; exit 1; }
 
+for tool in losetup sfdisk truncate rsync xz e2fsck resize2fs dumpe2fs curl; do
+  command -v "$tool" >/dev/null || { echo "erreur : $tool absent sur l'hôte" >&2; exit 1; }
+done
+
 # ---------------------------------------------------------------- profils
 
 case "$ARCH" in
@@ -99,7 +113,7 @@ case "$ARCH" in
     SNAPCLIENT_DEB="${SNAPCAST_BASE}/snapclient_0.35.0-1_arm64_trixie_with-pipewire.deb"
     SNAPSERVER_DEB="${SNAPCAST_BASE}/snapserver_0.35.0-1_arm64_trixie_with-pipewire.deb"
     SOLOIST_URL="$SOLOIST_AARCH64"
-    HOST_QEMU="/usr/bin/qemu-aarch64-static"
+    EMULATED_BIN="/usr/bin/qemu-aarch64-static"
     ;;
   armhf)
     BASE_URL="$BASE_ARMHF_URL"; BASE_SHA256="$BASE_ARMHF_SHA256"
@@ -107,14 +121,14 @@ case "$ARCH" in
     SNAPCLIENT_DEB="${SNAPCAST_BASE}/snapclient_0.35.0-1_armhf_trixie_with-pipewire.deb"
     SNAPSERVER_DEB="${SNAPCAST_BASE}/snapserver_0.35.0-1_armhf_trixie_with-pipewire.deb"
     SOLOIST_URL="$SOLOIST_ARMHF"
-    HOST_QEMU="/usr/bin/qemu-arm-static"
+    EMULATED_BIN="/usr/bin/qemu-arm-static"
     ;;
 esac
 
 # qemu nécessaire sauf si l'hôte est de la même architecture.
 QEMU_BIN=""
 if [ "$(uname -m)" != "$ARCH" ]; then
-  QEMU_BIN="$HOST_QEMU"
+  QEMU_BIN="$EMULATED_BIN"
   [ -x "$QEMU_BIN" ] || { echo "erreur : $QEMU_BIN absent — installer qemu-user-static" >&2; exit 1; }
 fi
 
@@ -147,19 +161,27 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "==> [1/7] Image de base ${ARCH} (vérification SHA256)"
+echo "==> [1/8] Image de base ${ARCH} (vérification SHA256)"
 BASE_XZ="${WORKDIR}/base.img.xz"
 curl -fsSL --retry 3 -o "$BASE_XZ" "$BASE_URL"
 echo "$BASE_SHA256  $(basename "$BASE_XZ")" | sha256sum -c -
 xz -d -k -f "$BASE_XZ"
 BASE_IMG="${WORKDIR}/base.img"
 
-echo "==> [2/7] Montage du système de fichiers"
-mkdir -p "$ROOT_MNT"
+echo "==> [2/8] Agrandissement de la partition rootfs (+${GROW_GIB} Gio pour le build)"
+# La partition 2 de l'image Lite a ~1,5 Gio libre : insuffisant pour
+# les paquets et la compilation. On étend le fichier, la partition 2,
+# puis le système de fichiers ; la place est rendue à l'étape 5.
+truncate -s "+${GROW_GIB}G" "$BASE_IMG"
+echo ", +" | sfdisk --no-reread -N 2 "$BASE_IMG"
 LOOP_DEV="$(losetup -fP --show "$BASE_IMG")"
+resize2fs -f "${LOOP_DEV}p2" >/dev/null 2>&1
+
+echo "==> [3/8] Montage du système de fichiers"
+mkdir -p "$ROOT_MNT"
 mount "${LOOP_DEV}p2" "$ROOT_MNT"
 
-echo "==> [3/7] Injection PiOndes (overlay, helpers, binaire)"
+echo "==> [4/8] Injection PiOndes (overlay, helpers, binaire)"
 mkdir -p "$ROOT_MNT/usr/local/share/piondes"
 rsync -aK "${SCRIPT_DIR}/rootfs/" "$ROOT_MNT/"
 install -m 0755 "${REPO_DIR}/install/piondes-boot-config.sh" \
@@ -179,18 +201,18 @@ printf 'piondes %s (%s)\nbase %s\n' \
   "$PIONDES_VERSION" "$ARCH" "$(basename "$BASE_URL")" \
   > "$ROOT_MNT/usr/local/share/piondes/image-release"
 
-echo "==> [4/7] Installation dans le chroot (paquets, compilation)"
+echo "==> [5/8] Installation dans le chroot (paquets, compilation)"
 mount --bind /proc "$ROOT_MNT/proc"
 mount --bind /sys  "$ROOT_MNT/sys"
 mount --bind /dev  "$ROOT_MNT/dev"
 mount --bind /dev/pts "$ROOT_MNT/dev/pts"
 # DNS du temps du chroot ; l'original est restauré ensuite.
 if [ -e "$ROOT_MNT/etc/resolv.conf" ]; then
-  mv "$ROOT_MNT/etc/resolv.conf" "$RESOLV_BAK" 2>/dev/null || cp -L "$ROOT_MNT/etc/resolv.conf" "$RESOLV_BAK" || true
+  mv "$ROOT_MNT/etc/resolv.conf" "$RESOLV_BAK" 2>/dev/null || true
 fi
 cp -f /etc/resolv.conf "$ROOT_MNT/etc/resolv.conf"
 if [ -n "$QEMU_BIN" ]; then
-  cp -f "$QEMU_BIN" "$ROOT_MNT/usr/bin/"
+  cp -f "$QEMU_BIN" "$ROOT_MNT/usr/bin/qemu-emulator-static"
 fi
 
 # Le script d'installation tourne DANS le chroot : apt et les
@@ -295,30 +317,50 @@ EOF
 
 chmod +x "$ROOT_MNT/tmp/piondes-image-install.sh"
 if [ -n "$QEMU_BIN" ]; then
-  chroot "$ROOT_MNT" "/usr/bin/$(basename "$QEMU_BIN")" /bin/bash /tmp/piondes-image-install.sh
+  chroot "$ROOT_MNT" /usr/bin/qemu-emulator-static /bin/bash /tmp/piondes-image-install.sh
 else
   chroot "$ROOT_MNT" /bin/bash /tmp/piondes-image-install.sh
 fi
 rm -f "$ROOT_MNT/tmp/piondes-image-install.sh"
-[ -n "$QEMU_BIN" ] && rm -f "$ROOT_MNT/usr/bin/$(basename "$QEMU_BIN")"
+[ -n "$QEMU_BIN" ] && rm -f "$ROOT_MNT/usr/bin/qemu-emulator-static"
 
-echo "==> [5/7] Démontage et vérification du système de fichiers"
+echo "==> [6/8] Démontage, vérification et réduction du système de fichiers"
 umount "$ROOT_MNT/dev/pts" "$ROOT_MNT/dev" "$ROOT_MNT/sys" "$ROOT_MNT/proc"
 # DNS d'origine restauré.
 rm -f "$ROOT_MNT/etc/resolv.conf"
 [ -f "$RESOLV_BAK" ] && mv "$RESOLV_BAK" "$ROOT_MNT/etc/resolv.conf"
 umount "$ROOT_MNT"
-e2fsck -fp "${LOOP_DEV}p2"
+
+e2fsck -fp "${LOOP_DEV}p2" >/dev/null 2>&1
+# Réduction : le système de fichiers revient au plus juste, la
+# partition 2 et le fichier image sont rognés en conséquence — flash
+# plus rapide, archive plus petite. La carte SD s'étend au premier
+# boot de toute façon (comportement Raspberry Pi OS).
+resize2fs -M "${LOOP_DEV}p2" >/dev/null 2>&1
+FS_BLOCKS="$(dumpe2fs -h "${LOOP_DEV}p2" 2>/dev/null | awk '/^Block count:/{print $3}')"
+FS_BLOCKSIZE="$(dumpe2fs -h "${LOOP_DEV}p2" 2>/dev/null | awk '/^Block size:/{print $3}')"
+[ -n "$FS_BLOCKS" ] && [ -n "$FS_BLOCKSIZE" ] \
+  || { echo "erreur : taille du système de fichiers illisible" >&2; exit 1; }
+# Secteurs nécessaires + marge alignée au Mio (le boot doit rester
+# avant, la partition 2 est la dernière).
+FS_SECTORS=$(( FS_BLOCKS * FS_BLOCKSIZE / 512 ))
+NEW_SECTORS=$(( (FS_SECTORS / 2048 + 2) * 2048 ))
 losetup -d "$LOOP_DEV"
 LOOP_DEV=""
+# Partition 2 : même départ, nouvelle taille.
+START_SECTOR="$(sfdisk --dump "$BASE_IMG" \
+  | awk -F'[ ,:]+' '/^[^#]*2 *:/ {for (i=1; i<=NF; i++) if ($i ~ /^start/) print $(i+1)}')"
+[ -n "$START_SECTOR" ] || { echo "erreur : secteur de départ de la partition 2 illisible" >&2; exit 1; }
+echo "${START_SECTOR}, ${NEW_SECTORS}, 83" | sfdisk --no-reread --force -N 2 "$BASE_IMG"
+truncate -s "$(( (START_SECTOR + NEW_SECTORS) * 512 ))" "$BASE_IMG"
 
-echo "==> [6/7] Compression"
+echo "==> [7/8] Compression"
 OUT_IMG="piondes-${PIONDES_VERSION}-${ARCH}.img"
 mv "$BASE_IMG" "$OUT_IMG"
 rm -f "$BASE_XZ"
 xz -T0 -6 "$OUT_IMG"
 
-echo "==> [7/7] Somme de contrôle"
+echo "==> [8/8] Somme de contrôle"
 sha256sum "${OUT_IMG}.xz" > "${OUT_IMG}.xz.sha256"
 
 echo ""

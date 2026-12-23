@@ -5,12 +5,10 @@
 # artefacts. workflow_dispatch permet de tester manuellement depuis
 # une branche de travail sans publier.
 #
-# aarch64 : runner ARM natif (pas d'émulation, compilation rapide).
-# armhf   : runner x86 + qemu-user-static (binfmt), compilation
-#           émulée — plus lente, c'est le prix des Pi 1/2.
-#
-# Le workflow de release binaire existant (.github/workflows/
-# release.yml) n'est PAS modifié : les images sont un canal séparé.
+# Les deux architectures tournent sur runner ARM (ubuntu-24.04-arm,
+# gratuit sur dépôt public) : aarch64 natif, armhf émulé par
+# qemu-arm-static (paquet classique de 24.04 — ubuntu-latest 26.04
+# l'a renommé).
 
 name: release-image
 
@@ -30,16 +28,12 @@ permissions:
 jobs:
   build:
     name: Image ${{ matrix.arch }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: aarch64
-            runner: ubuntu-24.04-arm
-          - arch: armhf
-            runner: ubuntu-latest
+        arch: [aarch64, armhf]
     steps:
       - name: Récupérer le dépôt
         uses: actions/checkout@v4
