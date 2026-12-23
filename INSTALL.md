@@ -6,8 +6,8 @@ Setting up a Raspberry Pi: flash the **prebuilt PiOndes image**
 (Raspberry Pi OS Lite with everything already installed) with
 [Raspberry Pi Imager](https://www.raspberrypi.com/software/) — no
 Ansible, no compilation on the Pi. For **other ARM boards** (Banana
-Pi, Orange Pi…), flash Raspberry Pi OS Lite yourself and provision it
-with an **Ansible** playbook: PipeWire, Snapcast, welle-cli, Soloist,
+Pi, Orange Pi…), start from a **Debian 13 Trixie** image for your
+board and provision it with an **Ansible** playbook: PipeWire, Snapcast, welle-cli, Soloist,
 mpv and the piondes server. The manual path (compilation,
 cross-compilation, install.sh) is described at the end of this
 document in the **Development** section.
@@ -71,8 +71,9 @@ The image is rebuilt and published for every release
 ### 2.2 Other ARM boards — provision with Ansible
 
 The prebuilt image targets Raspberry Pi hardware. For another ARM
-board (Banana Pi, Orange Pi…), flash Raspberry Pi OS Lite yourself
-and let a playbook install the rest.
+board (Banana Pi, Orange Pi…), start from a **Debian 13 Trixie**
+image for your board (vendor or distro image) and let a playbook
+install the rest.
 
 Two playbooks (`ansible.builtin` collection only):
 

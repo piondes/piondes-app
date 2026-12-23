@@ -101,8 +101,9 @@ rpi-imager --repo https://github.com/piondes/piondes-app/releases/download/image
    `http://<ip-du-pi>:8080/`.
 
 2. **Autres cartes ARM** (Banana Pi, Orange Pi…) : l'image
-   préconstruite cible le matériel Raspberry Pi. Flashez vous-même
-   Raspberry Pi OS Lite, puis provisionnez avec les playbook Ansible
+   préconstruite cible le matériel Raspberry Pi. Partez d'un Debian
+   13 Trixie pour votre carte, puis provisionnez avec
+   les playbook Ansible
    (détails complets dans [INSTALL_FR.md](INSTALL_FR.md)) :
 
 ```bash

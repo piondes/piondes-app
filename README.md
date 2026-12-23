@@ -100,9 +100,9 @@ rpi-imager --repo https://github.com/piondes/piondes-app/releases/download/image
    after a couple of minutes on `http://<pi-ip>:8080/`.
 
 2. **Other ARM boards** (Banana Pi, Orange Pi…): the prebuilt image
-   targets Raspberry Pi hardware. Flash Raspberry Pi OS Lite
-   yourself, then provision with the Ansible playbooks (full details
-   in [INSTALL.md](INSTALL.md)):
+   targets Raspberry Pi hardware. Start from a **Debian 13 Trixie**
+   image for your board, then provision with the Ansible playbooks
+   (full details in [INSTALL.md](INSTALL.md)):
 
 ```bash
 # 64-bit board:

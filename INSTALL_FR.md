@@ -6,8 +6,9 @@ Mise en service d'un Raspberry Pi : on flashe **l'image PiOndes
 préconstruite** (Raspberry Pi OS Lite avec tout déjà installé) avec
 [Raspberry Pi Imager](https://www.raspberrypi.com/software/) — pas
 d'Ansible, pas de compilation sur le Pi. Pour **d'autres cartes
-ARM** (Banana Pi, Orange Pi…), flashez vous-même Raspberry Pi OS
-Lite et provisionnez avec un playbook **Ansible** : PipeWire,
+ARM** (Banana Pi, Orange Pi…), partez d'une image **Debian 13
+Trixie** pour votre carte et provisionnez avec un playbook
+**Ansible** : PipeWire,
 Snapcast, welle-cli, Soloist, mpv et le serveur piondes. Le chemin
 manuel (compilation, cross-compilation, install.sh) est décrit en
 fin de document dans la section **Développement**.
@@ -72,8 +73,9 @@ l'URL `--repo`) ; contenu et détails de construction :
 ### 2.2 Autres cartes ARM — provisionner avec Ansible
 
 L'image préconstruite cible le matériel Raspberry Pi. Pour une autre
-carte ARM (Banana Pi, Orange Pi…), flashez vous-même Raspberry Pi OS
-Lite et laissez un playbook installer le reste.
+carte ARM (Banana Pi, Orange Pi…), partez d'une image **Debian 13
+Trixie** pour votre carte (image du fabricant ou de la
+distribution) et laissez un playbook installer le reste.
 
 Deux playbooks (collection `ansible.builtin` uniquement) :
 
