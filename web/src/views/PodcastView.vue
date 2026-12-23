@@ -117,13 +117,78 @@ function commitSeek() {
   void store.seek(seekTarget.value)
 }
 
-/** File : glisser-déposer (desktop) + flèches (mobile). */
-const dragFrom = ref<number | null>(null)
-function dropOn(index: number) {
-  if (dragFrom.value != null && dragFrom.value !== index) {
-    void store.move(dragFrom.value, index)
+/** File : réordonnancement par glisser-déposer, souris comme tactile
+ * (pointer events + capture : pas de drag HTML5, inexistant au doigt).
+ * La prévisualisation réordonne la copie affichée ; le déplacement
+ * réel part au serveur au relâchement (un seul appel). */
+type EpisodeOrder = 'newest' | 'oldest'
+const EPISODE_ORDER_KEY = 'piondes-podcast-episode-order'
+const queueListEl = ref<HTMLUListElement | null>(null)
+const dragFromIndex = ref<number | null>(null)
+const dragOverIndex = ref<number | null>(null)
+
+/** Ordre d'affichage des épisodes : plus récent en premier par défaut,
+ * choix persisté dans le navigateur (préférence de vue). */
+const episodeOrder = ref<EpisodeOrder>(
+  localStorage.getItem(EPISODE_ORDER_KEY) === 'oldest' ? 'oldest' : 'newest',
+)
+watch(episodeOrder, (value) => localStorage.setItem(EPISODE_ORDER_KEY, value))
+const sortedEpisodes = computed(() =>
+  episodeOrder.value === 'oldest' ? [...store.episodes].reverse() : store.episodes,
+)
+
+/** File telle qu'affichée : l'entrée tirée suit le doigt. */
+const previewQueue = computed(() => {
+  const from = dragFromIndex.value
+  const over = dragOverIndex.value
+  if (from == null || over == null || from === over) return store.queue
+  const copy = [...store.queue]
+  const item = copy[from]
+  if (!item) return store.queue
+  copy.splice(from, 1)
+  copy.splice(over, 0, item)
+  return copy
+})
+
+function startDrag(index: number, event: PointerEvent) {
+  if (event.pointerType === 'mouse' && event.button !== 0) return
+  dragFromIndex.value = index
+  dragOverIndex.value = index
+  ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
+}
+
+function moveDrag(event: PointerEvent) {
+  if (dragFromIndex.value == null) return
+  const rows = [...(queueListEl.value?.querySelectorAll('li') ?? [])]
+  const first = rows[0]
+  const last = rows[rows.length - 1]
+  if (!first || !last) return
+  const y = event.clientY
+  let target = dragFromIndex.value
+  if (y <= first.getBoundingClientRect().top) {
+    target = 0
+  } else if (y >= last.getBoundingClientRect().bottom) {
+    target = rows.length - 1
+  } else {
+    for (let i = 0; i < rows.length; i++) {
+      const rect = rows[i]?.getBoundingClientRect()
+      if (rect && y >= rect.top && y <= rect.bottom) {
+        target = i
+        break
+      }
+    }
   }
-  dragFrom.value = null
+  dragOverIndex.value = target
+}
+
+function endDrag() {
+  const from = dragFromIndex.value
+  const to = dragOverIndex.value
+  dragFromIndex.value = null
+  dragOverIndex.value = null
+  if (from != null && to != null && from !== to) {
+    void store.move(from, to)
+  }
 }
 
 async function savePreferences() {
@@ -361,8 +426,10 @@ onUnmounted(() => {
 
     <!-- Épisodes, du plus récent au plus ancien -->
     <ul class="divide-y divide-slate-800 overflow-hidden rounded-lg border border-slate-800">
-      <li v-for="episode in store.episodes" :key="episode.id" class="bg-slate-900 px-3 py-2.5 sm:px-4">
-        <div class="flex items-start justify-between gap-2">
+      <li v-for="episode in sortedEpisodes" :key="episode.id" class="bg-slate-900 px-3 py-2.5 sm:px-4">
+        <!-- Mobile : les boutons passent sous le titre (ils écrasaient
+             le titre sur petit écran) ; sm+ ils reviennent à droite. -->
+        <div class="flex flex-col gap-1.5 sm:flex-row sm:items-start sm:justify-between sm:gap-2">
           <div class="min-w-0">
             <p class="truncate text-sm text-slate-100" :class="{ 'text-slate-500': episode.playback_state === 'finished' }">
               {{ episode.title }}
@@ -378,7 +445,7 @@ onUnmounted(() => {
               <span v-if="episode.downloaded" class="text-emerald-400">· {{ t('podcast.downloaded') }}</span>
             </p>
           </div>
-          <div class="flex shrink-0 flex-wrap items-center justify-end gap-1">
+          <div class="flex flex-wrap items-center gap-1 sm:shrink-0 sm:justify-end">
             <button
               type="button"
               class="rounded bg-slate-800 px-2 py-1 text-xs text-slate-100 hover:bg-slate-700"
@@ -438,18 +505,27 @@ onUnmounted(() => {
     <p v-if="!store.queue.length" class="rounded-lg border border-slate-800 bg-slate-900 p-6 text-center text-sm text-slate-500">
       {{ t('podcast.queueEmpty') }}
     </p>
-    <ul v-else class="divide-y divide-slate-800 overflow-hidden rounded-lg border border-slate-800">
+    <ul v-else ref="queueListEl" class="divide-y divide-slate-800 overflow-hidden rounded-lg border border-slate-800">
       <li
-        v-for="(entry, index) in store.queue"
+        v-for="(entry, index) in previewQueue"
         :key="entry.id"
-        draggable="true"
         class="flex items-center gap-2 bg-slate-900 px-2 py-2 sm:px-3"
-        :class="{ 'bg-emerald-500/10': entry.current }"
-        @dragstart="dragFrom = index"
-        @dragover.prevent
-        @drop="dropOn(index)"
+        :class="{
+          'bg-emerald-500/10': entry.current,
+          'bg-slate-800 ring-1 ring-emerald-500/50': dragFromIndex != null && dragOverIndex === index,
+        }"
       >
-        <span class="w-5 shrink-0 text-right text-xs tabular-nums text-slate-500" :title="t('podcast.dragHint')">{{ index + 1 }}</span>
+        <!-- Poignée : glisser au doigt comme à la souris (pointer events) ;
+             touch-none empêche le scroll de la page pendant le drag. -->
+        <span
+          class="flex h-6 w-5 shrink-0 cursor-grab touch-none items-center justify-center text-slate-500 active:cursor-grabbing"
+          :aria-label="t('podcast.dragHint')"
+          :title="t('podcast.dragHint')"
+          @pointerdown="startDrag(index, $event)"
+          @pointermove="moveDrag"
+          @pointerup="endDrag"
+          @pointercancel="endDrag"
+        >&#9776;</span>
         <div class="min-w-0 flex-1">
           <p class="truncate text-sm" :class="entry.current ? 'text-emerald-300' : 'text-slate-100'">{{ entry.title }}</p>
           <p class="truncate text-xs text-slate-500">{{ entry.podcast_title }}</p>
@@ -603,6 +679,18 @@ onUnmounted(() => {
           <option value="oldest_first">{{ t('podcast.settings.orderOldest') }}</option>
         </select>
       </div>
+      <div>
+        <label for="pref-episode-order" class="text-sm text-slate-300">{{ t('podcast.settings.episodeOrder') }}</label>
+        <select
+          id="pref-episode-order"
+          v-model="episodeOrder"
+          class="mt-1 block w-full max-w-xs rounded border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+        >
+          <option value="newest">{{ t('podcast.settings.episodeOrderNewest') }}</option>
+          <option value="oldest">{{ t('podcast.settings.episodeOrderOldest') }}</option>
+        </select>
+        <p class="mt-0.5 text-xs text-slate-500">{{ t('podcast.settings.episodeOrderHint') }}</p>
+      </div>
       <div class="flex items-center gap-3">
         <button
           type="button"
@@ -618,11 +706,17 @@ onUnmounted(() => {
   </template>
 
   <!-- Barre de lecture : visible sur tous les écrans dès qu'un épisode joue -->
+  <!-- Barre de lecture : épinglée en bas d'écran (ordinateur comme
+       mobile), toujours accessible quel que soit l'onglet. Un espaceur
+       réserve la hauteur pour ne pas masquer la fin des listes. -->
+  <div v-if="store.playback?.episode" class="h-36 sm:h-32" aria-hidden="true"></div>
   <section
     v-if="store.playback?.episode"
     :aria-label="t('podcast.nowPlaying')"
-    class="mt-4 rounded-lg border border-emerald-500/50 bg-emerald-500/10 p-4"
+    class="fixed inset-x-0 bottom-0 z-40 border-t border-emerald-500/50 bg-slate-950/95 backdrop-blur"
   >
+    <div class="mx-auto max-w-3xl px-4 py-3 sm:px-4">
+      <div class="rounded-lg border border-emerald-500/50 bg-emerald-500/10 p-3 sm:p-4">
     <div class="flex items-center justify-between gap-2">
       <div class="min-w-0">
         <p class="truncate text-base font-medium text-emerald-200">{{ store.playback.episode.title }}</p>
@@ -671,6 +765,8 @@ onUnmounted(() => {
       >
         <option v-for="speed in SPEEDS" :key="speed" :value="speed">{{ speed }}×</option>
       </select>
+    </div>
+      </div>
     </div>
   </section>
 </template>
