@@ -66,6 +66,13 @@ L'équivalent du playbook Ansible (`install/ansible/` — non modifié) :
 
 Spécificités image (différences avec l'installation Ansible) :
 
+- **Réglages système d'install.sh reproduits dans le chroot** : règle
+  udev RTL-SDR (DAB+ sans root), BlueZ (AutoEnable, classe enceinte
+  0x240428, visibilité permanente, bluetoothd sans plugin sap),
+  sysctl `ip_unprivileged_port_start=79` (port 80 du listener FSAPI
+  pour UNDOK). La conf WirePlumber headless (monitor BlueZ sans
+  session seat) est posée par le firstboot, par utilisateur.
+
 - **Service utilisateur global** : `piondes.service` vit dans
   `/etc/systemd/user/` (pas dans `~/.config/systemd/user/` de
   l'utilisateur) — l'image est indépendante du nom d'utilisateur. Le
