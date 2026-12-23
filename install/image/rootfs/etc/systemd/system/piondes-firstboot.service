@@ -1,0 +1,22 @@
+[Unit]
+Description=PiOndes - première liaison à l'utilisateur créé au flashage
+# L'image préinstallée ne connaît pas l'utilisateur : rpi-imager le
+# crée au flashage, la personnalisation l'applique au premier boot.
+# Ce service attend l'utilisateur, pose les sudoers, active le linger
+# et démarre le service utilisateur piondes. Un seul passage.
+Documentation=file:///usr/local/share/piondes/image-release
+After=multi-user.target
+# La création d'utilisateur par rpi-imager (userconf/firstboot) peut
+# se produire tôt ; notre boucle d'attente couvre les deux ordres.
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/piondes-firstboot
+TimeoutStartSec=15min
+# Échec sans utilisateur (headless sans personnalisation) : nouvelle
+# tentative au prochain boot, pas d'installation cassée.
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
