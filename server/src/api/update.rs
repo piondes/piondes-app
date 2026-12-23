@@ -49,11 +49,30 @@ pub fn routes() -> Router<crate::api::AppState> {
         )
 }
 
-/// Release GitHub telle que servie par l'API /releases/latest.
+/// Release GitHub telle que servie par l'API /releases.
 #[derive(Debug, Deserialize)]
 struct GithubRelease {
     tag_name: String,
     assets: Vec<GithubAsset>,
+}
+
+/// Tag d'une release **logicielle** (« vX.Y.Z »). Le dépôt publie
+/// aussi des releases d'images SD (tags `image-vX.Y.Z`,
+/// `images-latest`) : GitHub classe « latest » par date de création,
+/// donc /releases/latest renvoie la release d'images dès qu'elle est
+/// plus récente que la dernière release du binaire — l'indicateur de
+/// mise à jour figeait alors sur « à jour ». Seuls les tags
+/// vX.Y.Z désignent une version du binaire.
+fn is_software_release(tag: &str) -> bool {
+    let rest = tag.strip_prefix('v').unwrap_or(tag);
+    let mut parts = 0;
+    for part in rest.split('.') {
+        if part.parse::<u16>().is_err() {
+            return false;
+        }
+        parts += 1;
+    }
+    parts == 3
 }
 
 #[derive(Debug, Deserialize)]
@@ -116,7 +135,12 @@ async fn verify_checksum(
 async fn latest_release() -> Result<GithubRelease, String> {
     let base = std::env::var("PIONDES_UPDATE_API")
         .unwrap_or_else(|_| String::from("https://api.github.com"));
-    let url = format!("{base}/repos/piondes/piondes-app/releases/latest");
+    // Liste des releases, et non /releases/latest : GitHub choisit
+    // « latest » par date de création, ce qui désigne une release
+    // d'images SD (images-latest) dès qu'elle est plus récente que
+    // la dernière release logicielle. On retient la première release
+    // dont le tag est vX.Y.Z (ordre antichronologique).
+    let url = format!("{base}/repos/piondes/piondes-app/releases?per_page=10");
     let response = http()
         .get(&url)
         .header(
@@ -138,7 +162,12 @@ async fn latest_release() -> Result<GithubRelease, String> {
         .text()
         .await
         .map_err(|err| format!("réponse GitHub illisible : {err}"))?;
-    serde_json::from_str(&body).map_err(|err| format!("réponse GitHub illisible : {err}"))
+    let releases: Vec<GithubRelease> =
+        serde_json::from_str(&body).map_err(|err| format!("réponse GitHub illisible : {err}"))?;
+    releases
+        .into_iter()
+        .find(|release| is_software_release(&release.tag_name))
+        .ok_or_else(|| String::from("aucune release vX.Y.Z publiée"))
 }
 
 /// Suffixe d'asset attendu pour l'architecture courante (releases CI :
@@ -649,6 +678,22 @@ mod tests {
         dir
     }
 
+    #[test]
+    fn software_release_tags_are_recognized() {
+        for tag in ["v0.7.8", "0.7.8", "v12.34.56"] {
+            assert!(super::is_software_release(tag), "{tag} est un tag logiciel");
+        }
+        // Les releases d'images SD ne sont pas des versions du
+        // binaire — c'est leur présence en tête de /releases qui a
+        // figé l'indicateur de mise à jour.
+        for tag in ["images-latest", "image-v0.7.8", "v0.7.8-beta", "latest", ""] {
+            assert!(
+                !super::is_software_release(tag),
+                "{tag} n'est pas un tag logiciel"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn update_check_compares_against_mock_release() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -656,15 +701,23 @@ mod tests {
             .expect("port libre");
         let addr = listener.local_addr().expect("adresse");
         let mock = axum::Router::new().route(
-            "/repos/piondes/piondes-app/releases/latest",
+            "/repos/piondes/piondes-app/releases",
             axum::routing::get(|| async {
-                axum::Json(serde_json::json!({
-                    "tag_name": "v99.0.0",
-                    "assets": [
-                        {"name": "piondes-99.0.0-aarch64", "browser_download_url": "http://127.0.0.1:1/aarch64"},
-                        {"name": "piondes-99.0.0-armv7", "browser_download_url": "http://127.0.0.1:1/armv7"}
-                    ]
-                }))
+                // La release d'images est en tête (plus récente) :
+                // elle doit être ignorée au profit de v99.0.0.
+                axum::Json(serde_json::json!([
+                    {
+                        "tag_name": "images-latest",
+                        "assets": [{"name": "os_list.json", "browser_download_url": "http://127.0.0.1:1/os_list.json"}]
+                    },
+                    {
+                        "tag_name": "v99.0.0",
+                        "assets": [
+                            {"name": "piondes-99.0.0-aarch64", "browser_download_url": "http://127.0.0.1:1/aarch64"},
+                            {"name": "piondes-99.0.0-armv7", "browser_download_url": "http://127.0.0.1:1/armv7"}
+                        ]
+                    }
+                ]))
             }),
         );
         tokio::spawn(async move {
