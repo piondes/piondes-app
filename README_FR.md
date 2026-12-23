@@ -44,7 +44,7 @@ PiOndes ne poursuit pas le même but que les lecteurs « audiophiles » : il vis
 | Forme | binaire Rust autonome + front embarqué | image OS dédiée | image OS dédiée | conteneurs Docker (balenaOS) |
 | Statut | actif | actif | actif (fonctions Premium payantes) | **plus en développement actif** (légué à la communauté, recherche de mainteneurs) |
 
-En bref : pour une bibliothèque locale audiophile ( FLAC/DSD, tri, UPnP, AirPlay), moOde ou Volumio restent la référence ; PiOndes se concentre sur la radio au sens large (DAB+ matériel, flux, Bluetooth entrant), le multiroom libre et le pilotage « moderne » (PWA, UNDOK, agent IA) — le tout dans un unique binaire Rust qu'on pose sur un Raspberry Pi OS standard.
+En bref : pour une bibliothèque locale audiophile (FLAC/DSD, tri, UPnP, AirPlay), moOde ou Volumio restent la référence ; PiOndes se concentre sur la radio au sens large (DAB+ matériel, flux, Bluetooth entrant), le multiroom libre et le pilotage « moderne » (PWA, UNDOK, agent IA) — le tout dans un unique binaire Rust qu'on pose sur un Raspberry Pi OS standard.
 
 ## Architecture
 
@@ -103,7 +103,7 @@ rpi-imager --repo https://github.com/piondes/piondes-app/releases/download/image
 2. **Autres cartes ARM** (Banana Pi, Orange Pi…) : l'image
    préconstruite cible le matériel Raspberry Pi. Partez d'un Debian
    13 Trixie pour votre carte, puis provisionnez avec
-   les playbook Ansible
+   les playbooks Ansible
    (détails complets dans [INSTALL_FR.md](INSTALL_FR.md)) :
 
 ```bash
