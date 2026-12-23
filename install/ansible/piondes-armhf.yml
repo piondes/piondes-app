@@ -3,7 +3,7 @@
 #
 # Identique au playbook 64 bits (piondes-aarch64.yml) : seules les variables
 # d'architecture changent — Snapcast en .deb armhf et Soloist en tarball
-# arm32 (cf. les commentaires « for 32bit » de INSTALL_FR.md §4.1). Convient aux
+# arm32 (cf. INSTALL.md §4.1, commentaires « 32 bits »). Convient aux
 # Raspberry Pi 2 (armhf) — les cartes armhf tierces à base d'armv7
 # (Banana Pi, Orange Pi…) passent aussi par ce playbook.
 #
@@ -18,7 +18,7 @@
 #   piondes_user    utilisateur du service piondes (défaut : user SSH)
 #   piondes_binary  binaire serveur cross-compilé sur le PC — prioritaire
 #                   sur la release GitHub s'il est fourni
-#   piondes_release release GitHub à télécharger (défaut : v0.7.5 ; mettre à
+#   piondes_release release GitHub à télécharger (défaut : v0.7.11 ; mettre à
 #                   jour à chaque release, ou vider pour compiler sur le Pi)
 #   piondes_release_sha256  somme de contrôle du binaire (SHA256SUMS de la
 #                   release) — optionnelle
@@ -52,8 +52,8 @@
     # Release GitHub du serveur à télécharger (cf. page Releases du dépôt).
     # Priorité : piondes_binary (fichier local) > piondes_release > compilation
     # sur le Pi (piondes_release vide). Mettre à jour à chaque nouvelle
-    # release, ou surcharger par -e piondes_release=v0.7.5.
-    piondes_release: "v0.7.5"
+    # release, ou surcharger par -e piondes_release=v0.7.10.
+    piondes_release: "v0.7.11"
     # Somme de contrôle optionnelle (SHA256SUMS de la release) ; vide = pas
     # de vérification.
     piondes_release_sha256: ""

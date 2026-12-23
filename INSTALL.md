@@ -10,7 +10,7 @@ Pi, Orange Pi…), start from a **Debian 13 Trixie** image for your
 board and provision it with an **Ansible** playbook: PipeWire, Snapcast, welle-cli, Soloist,
 mpv and the piondes server. The manual path (compilation,
 cross-compilation, install.sh) is described at the end of this
-document in the **Development** section.
+document in **Method 3 (development)** ([§4](#4-method-3-development)).
 For the general architecture, see the [README](README.md).
 
 ## 1. Prerequisites
@@ -29,47 +29,66 @@ served on port 8080.
 
 ## 2. Installation
 
-### 2.1 Flash the PiOndes image (Raspberry Pi)
+Three paths, in recommended order:
+
+- **Method 1 (recommended)** — flash the prebuilt image with
+  Raspberry Pi Imager: nothing to install by hand ([§2.1](#21-method-1-recommended--flash-the-piondes-image));
+- **Method 2 (advanced)** — Debian 13 Trixie + Ansible playbook, for
+  other ARM boards and custom installs ([§2.2](#22-method-2-advanced--other-arm-boards-provision-with-ansible));
+- **Method 3 (development)** — manual build, for contributing
+  ([§4](#4-method-3-development)).
+
+### 2.1 Method 1 (recommended) — flash the PiOndes image
 
 The prebuilt image ships everything: Raspberry Pi OS Lite (Debian 13
 Trixie) plus PipeWire, Snapcast, Soloist, welle-cli, shairport-sync
-and the piondes server. Launch
-[Raspberry Pi Imager](https://www.raspberrypi.com/software/) with the
-PiOndes image list:
+and the piondes server. Step by step:
+
+1. **Install** [Raspberry Pi Imager](https://www.raspberrypi.com/software/)
+   on your computer.
+2. **Launch it** with the PiOndes image list:
 
 ```sh
 rpi-imager --repo https://github.com/piondes/piondes-app/releases/download/images-latest/os_list.json
 ```
 
-- **Pi 3, 4, 5**: PiOndes **64-bit**; **Pi 2**: PiOndes **32-bit**
-  (both appear in the device list). The Pi 1 and Zero are armv6:
-  Raspberry Pi OS Trixie 32-bit does not support them.
+3. **Choose the device** — your Raspberry Pi model — then the
+   **PiOndes** OS: **64-bit** for a Pi 3/4/5, **32-bit** for a Pi 2.
+   The Pi 1 and Zero are armv6: Raspberry Pi OS Trixie 32-bit does
+   not support them.
+4. **Customise the OS** (gear icon / *EDIT SETTINGS*) before writing:
 
-In the Imager, after choosing the image, click **Customise the OS**
-(gear icon / *EDIT SETTINGS*) and configure:
+   - **General**: the **hostname** (e.g. `piondes-livingroom`), the
+     **username and its password** — this user becomes the piondes
+     service user —, locale and time zone;
+   - **Services**: **SSH enabled**, preferably with your **public SSH
+     key** (paste the contents of `~/.ssh/id_ed25519.pub` or
+     `~/.ssh/id_rsa.pub`);
+   - **Options**: the **Wi-Fi** if the Pi is not on Ethernet — SSID,
+     password and **country** (e.g. FR) — otherwise the Pi will be
+     unreachable on first boot.
 
-- **General**: the **hostname** (e.g. `piondes-livingroom`), the
-  **username and its password** — this user becomes the piondes
-  service user —, locale and time zone;
-- **Services**: **SSH enabled**, preferably with your **public SSH
-  key** (paste the contents of `~/.ssh/id_ed25519.pub` or
-  `~/.ssh/id_rsa.pub`);
-- **Options**: the **Wi-Fi** if the Pi is not on Ethernet — SSID,
-  password and **country** (e.g. FR) — otherwise the Pi will be
-  unreachable on first boot.
-
-On first boot, a dedicated first-boot service binds the image to the
-user created at flash time (SSH keys, per-user configuration) and
-starts the piondes service. The interface is available after a couple
-of minutes on `http://<pi-ip>:8080/` (find the IP on the router or
-`ping <hostname>.local`).
+5. **Choose the storage** (the micro-SD card) and **write** the image;
+   wait for the write to finish, then insert the card into the Pi.
+6. **Power the Pi on**. On first boot, a dedicated service binds the
+   image to the user created at flash time (SSH keys, per-user
+   configuration) and starts the piondes service — allow **one to two
+   minutes**, after which the interface is up — and stays up across
+   reboots.
+7. **Find the IP address** of the Pi on the router page (or
+   `ping <hostname>.local`).
+8. **Open the interface**: `http://<pi-ip>:8080/` from any device on
+   the network; pick the language top right (FR/EN).
+9. **First checks** ([§2.3](#23-verification)): Settings page — every
+   tool must show "Installed"; the global volume slider proves
+   PipeWire is operational.
 
 The image is rebuilt and published for every release
 (`image-v<version>` release, plus the stable `images-latest` tag the
 `--repo` URL points at); contents and build details:
 [`install/image/README.md`](install/image/README.md).
 
-### 2.2 Other ARM boards — provision with Ansible
+### 2.2 Method 2 (advanced) — other ARM boards, provision with Ansible
 
 The prebuilt image targets Raspberry Pi hardware. For another ARM
 board (Banana Pi, Orange Pi…), start from a **Debian 13 Trixie**
@@ -135,7 +154,7 @@ The playbook performs, in order:
 - **Snapcast** (GitHub v0.35.0 `.deb` with PipeWire, arm64 or armhf);
 - **Soloist** (official Spotify CDN tarball, arm64 or arm32);
 - **welle-cli**: clones welle.io v2.7, applies the armhf compilation
-  patch and flags (required on armhf — see Development), builds;
+  patch and flags (required on armhf — see §4.2), builds;
 - **piondes server**: GitHub release by default, or `piondes_binary`,
   or compiled on the Pi (`-e piondes_release=`);
 - **install.sh**: initial configuration
@@ -220,7 +239,7 @@ entry), then restarts; the page reloads automatically. This is the
 recommended path.
 
 Otherwise, re-run the Ansible playbook with the desired release
-(`-e piondes_release=v0.7.11`), or see the Development section for a
+(`-e piondes_release=v0.7.11`), or see Method 3 (development) for a
 manual binary update.
 
 ## 3. Troubleshooting
@@ -239,7 +258,7 @@ manual binary update.
 | Soloist "another session is running" | An orphan soloist survives a brutal stop; it is killed at piondes restart, otherwise `pkill -x soloist` |
 | Port 80 already taken / UNDOK does not see the server | piondes serves FSAPI on port 80 (required by UNDOK) thanks to the sysctl `net.ipv4.ip_unprivileged_port_start = 79` set by `install/install.sh` (`/etc/sysctl.d/99-piondes-fsapi.conf`); check `sysctl net.ipv4.ip_unprivileged_port_start` and that nothing occupies port 80 (`ss -ltn`) |
 
-## 4. Development
+## 4. Method 3 (development)
 
 The prebuilt image (or the Ansible playbook) is enough to install;
 this section gathers the manual path (OS preparation tool by tool, compiling on the Pi,
