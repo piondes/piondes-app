@@ -17,7 +17,7 @@ For the general architecture, see the [README](README.md).
 
 | Item | Role | Required |
 |---|---|---|
-| Raspberry Pi 1 to 5 (prebuilt image) — other ARM boards: Trixie Lite 32/64-bit OS | host | yes |
+| Raspberry Pi 2 to 5 (prebuilt image) — other ARM boards: Trixie Lite 32/64-bit OS | host | yes |
 | RTL-SDR RTL2832U dongle (e.g. RTL2832U + R820T2) | DAB+ radio | for DAB+ |
 | I2S DAC HAT (HiFiBerry, IQaudio, Allo…) | quality audio output | recommended |
 | Spotify Premium account | Spotify Connect | for Spotify |
@@ -41,8 +41,9 @@ PiOndes image list:
 rpi-imager --repo https://github.com/piondes/piondes-app/releases/download/images-latest/os_list.json
 ```
 
-- **Pi 3, 4, 5**: PiOndes **64-bit**; **Pi 1, 2**: PiOndes **32-bit**
-  (both appear in the device list).
+- **Pi 3, 4, 5**: PiOndes **64-bit**; **Pi 2**: PiOndes **32-bit**
+  (both appear in the device list). The Pi 1 and Zero are armv6:
+  Raspberry Pi OS Trixie 32-bit does not support them.
 
 In the Imager, after choosing the image, click **Customise the OS**
 (gear icon / *EDIT SETTINGS*) and configure:
@@ -294,7 +295,7 @@ sudo apt install -y git build-essential cmake plocate libfaad-dev \
 git clone https://github.com/AlbrechtL/welle.io.git
 cd welle.io
 git checkout tags/v2.7
-# On a 32-bit Pi (armhf, Pi 1/2), two adjustments are required:
+# On a 32-bit Pi (armhf, Pi 2), two adjustments are required:
 # 1. libmpg123 (Trixie) only exports the _64 variant of
 #    mpg123_framebyframe_decode; welle.io forces the plain name via
 #    MPG123_NO_LARGENAME — remove that macro;

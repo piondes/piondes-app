@@ -80,7 +80,7 @@
     snapserver_deb: "{{ snapcast_base }}/snapserver_0.35.0-1_arm64_trixie_with-pipewire.deb"
     snapclient_deb: "{{ snapcast_base }}/snapclient_0.35.0-1_arm64_trixie_with-pipewire.deb"
     # Soloist (Spotify Connect), tarball officiel :
-    #   32 bits : soloist_release_arm32.tar.gz (RPi 1 et 2)
+    #   32 bits : soloist_release_arm32.tar.gz (RPi 2)
     soloist_tarball: https://soloist-builds.spotifycdn.com/soloist_release_arm64.tar.gz
     # -------------------------------------------------------------------------
 
@@ -241,7 +241,7 @@
     # --- shairport-sync (AirPlay) : backend PipeWire natif, on compile ------
     # Le paquet Debian n'inclut pas le backend PipeWire (choix du
     # mainteneur) : même version 5.x compilée avec --with-pipewire.
-    # Le décodeur Hammerton est retenu (léger, adapté aux Pi 1/2) ;
+    # Le décodeur Hammerton est retenu (léger, adapté aux Pi 2) ;
     # FFmpeg, devenu le défaut en 5.x, est explicitement écarté.
     - name: shairport-sync — cloner les sources
       ansible.builtin.git:
