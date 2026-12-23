@@ -1,6 +1,6 @@
 [package]
 name = "piondes"
-version = "0.7.7"
+version = "0.7.8"
 edition = "2021"
 description = "Serveur web audio multi-sources pour Raspberry Pi (DAB+, Spotify Soloist, Bluetooth A2DP, Snapcast)"
 license = "MIT"
