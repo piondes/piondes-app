@@ -281,8 +281,10 @@ cd /usr/local/src/shairport-sync
 autoreconf -fi
 # Le paquet Debian n'a pas le backend PipeWire (choix du mainteneur) :
 # même version 5.x compilée --with-pipewire. Décodeur Hammerton (léger,
-# adapté aux Pi 1/2) ; FFmpeg explicitement écarté.
-./configure --without-ffmpeg --with-pipewire --with-avahi --with-ssl=openssl
+# adapté aux Pi 1/2) ; FFmpeg explicitement écarté. Mêmes options que
+# le playbook (--without-ffmpeg exige un décodeur : Hammerton).
+./configure --without-ffmpeg --with-pipewire --with-avahi --with-ssl=openssl \\
+  --with-hammerton --without-configfiles
 make -j\$(nproc)
 make install
 
