@@ -2,36 +2,47 @@
 
 French version: [INSTALL_FR.md](INSTALL_FR.md).
 
-Setting up a Raspberry Pi: flash **Raspberry Pi OS Lite** (64-bit for
-a Pi 3/4/5, 32-bit for a Pi 1/2), then an **Ansible** playbook
-installs and configures everything else — PipeWire, Snapcast,
-welle-cli, Soloist, mpv and the piondes server. The manual path
-(compilation, cross-compilation, install.sh) is described at the end
-of this document in the **Development** section.
+Setting up a Raspberry Pi: flash the **prebuilt PiOndes image**
+(Raspberry Pi OS Lite with everything already installed) with
+[Raspberry Pi Imager](https://www.raspberrypi.com/software/) — no
+Ansible, no compilation on the Pi. For **other ARM boards** (Banana
+Pi, Orange Pi…), flash Raspberry Pi OS Lite yourself and provision it
+with an **Ansible** playbook: PipeWire, Snapcast, welle-cli, Soloist,
+mpv and the piondes server. The manual path (compilation,
+cross-compilation, install.sh) is described at the end of this
+document in the **Development** section.
 For the general architecture, see the [README](README.md).
 
 ## 1. Prerequisites
 
 | Item | Role | Required |
 |---|---|---|
-| Raspberry Pi 1 to 5 — Pi 1/2: Trixie Lite 32-bit OS; Pi 3/4/5: Trixie Lite 64-bit OS | host | yes |
+| Raspberry Pi 1 to 5 (prebuilt image) — other ARM boards: Trixie Lite 32/64-bit OS | host | yes |
 | RTL-SDR RTL2832U dongle (e.g. RTL2832U + R820T2) | DAB+ radio | for DAB+ |
 | I2S DAC HAT (HiFiBerry, IQaudio, Allo…) | quality audio output | recommended |
 | Spotify Premium account | Spotify Connect | for Spotify |
 | An existing Snapcast server | multiroom | for multiroom |
-| Ansible on your PC (`pip install ansible` or distro package) | provisioning | yes |
+| Ansible on your PC (`pip install ansible` or distro package) | provisioning of other ARM boards | no (Raspberry Pi: prebuilt image) |
 
 The Pi needs network access (Ethernet or Wi-Fi): the web interface is
 served on port 8080.
 
 ## 2. Installation
 
-### 2.1 Flash the Raspberry Pi OS Lite image
+### 2.1 Flash the PiOndes image (Raspberry Pi)
 
-With [Raspberry Pi Imager](https://www.raspberrypi.com/software/):
+The prebuilt image ships everything: Raspberry Pi OS Lite (Debian 13
+Trixie) plus PipeWire, Snapcast, Soloist, welle-cli, shairport-sync
+and the piondes server. Launch
+[Raspberry Pi Imager](https://www.raspberrypi.com/software/) with the
+PiOndes image list:
 
-- **Pi 3, 4, 5**: Raspberry Pi OS **Lite (Debian 13 Trixie) 64-bit**;
-- **Pi 1, 2**: Raspberry Pi OS **Lite (Debian 13 Trixie) 32-bit**.
+```sh
+rpi-imager --repo https://github.com/piondes/piondes-app/releases/download/images-latest/os_list.json
+```
+
+- **Pi 3, 4, 5**: PiOndes **64-bit**; **Pi 1, 2**: PiOndes **32-bit**
+  (both appear in the device list).
 
 In the Imager, after choosing the image, click **Customise the OS**
 (gear icon / *EDIT SETTINGS*) and configure:
@@ -41,24 +52,35 @@ In the Imager, after choosing the image, click **Customise the OS**
   service user —, locale and time zone;
 - **Services**: **SSH enabled**, preferably with your **public SSH
   key** (paste the contents of `~/.ssh/id_ed25519.pub` or
-  `~/.ssh/id_rsa.pub`); without a key, enable password authentication
-  (the username/password from the General tab);
+  `~/.ssh/id_rsa.pub`);
 - **Options**: the **Wi-Fi** if the Pi is not on Ethernet — SSID,
   password and **country** (e.g. FR) — otherwise the Pi will be
   unreachable on first boot.
 
-On first boot, note the Pi's IP address (router or
-`ping <hostname>.local`). The public key configured here lets Ansible
-connect without `-k` (SSH password).
+On first boot, a dedicated first-boot service binds the image to the
+user created at flash time (SSH keys, per-user configuration) and
+starts the piondes service. The interface is available after a couple
+of minutes on `http://<pi-ip>:8080/` (find the IP on the router or
+`ping <hostname>.local`).
 
-### 2.2 Provision with Ansible
+The image is rebuilt and published for every release
+(`image-v<version>` release, plus the stable `images-latest` tag the
+`--repo` URL points at); contents and build details:
+[`install/image/README.md`](install/image/README.md).
+
+### 2.2 Other ARM boards — provision with Ansible
+
+The prebuilt image targets Raspberry Pi hardware. For another ARM
+board (Banana Pi, Orange Pi…), flash Raspberry Pi OS Lite yourself
+and let a playbook install the rest.
 
 Two playbooks (`ansible.builtin` collection only):
 
-- `install/ansible/piondes-aarch64.yml` — 64-bit Trixie (RPi 3/4/5);
-- `install/ansible/piondes-armhf.yml` — 32-bit Trixie (RPi 1/2): same
-  tasks, **armhf** Snapcast `.deb` packages, **arm32** Soloist tarball
-  and the welle-cli compilation patch for armhf.
+- `install/ansible/piondes-aarch64.yml` — 64-bit Trixie (aarch64
+  boards);
+- `install/ansible/piondes-armhf.yml` — 32-bit Trixie (armhf boards):
+  same tasks, **armhf** Snapcast `.deb` packages, **arm32** Soloist
+  tarball and the welle-cli compilation patch for armhf.
 
 **Brand-new Pi — SSH host key**: Ansible fails with
 `Host key verification failed` until the Pi's key is in
@@ -78,11 +100,11 @@ ANSIBLE_HOST_KEY_CHECKING=False ansible-playbook -i <pi-ip>, …
 Then, from the repository root:
 
 ```sh
-# 64-bit Pi (Pi 3/4/5):
+# 64-bit board:
 ansible-playbook -i <pi-ip>, install/ansible/piondes-aarch64.yml \
   -u <ssh-user> -K
 
-# 32-bit Pi (Pi 1/2):
+# 32-bit board:
 ansible-playbook -i <pi-ip>, install/ansible/piondes-armhf.yml -u <ssh-user> -K
 ```
 
@@ -97,8 +119,8 @@ passwords, everything can live in an inventory — see
 Without an SSH key, add `-k` (SSH password) or `ansible_ssh_pass`.
 
 **Variables**: `piondes_release` (GitHub release of the server,
-default `v0.5.1` — update it on each new release, or
-`-e piondes_release=v0.5.2`), `piondes_binary` (server binary already
+default `v0.7.11` — updated in the playbook on each new release, or
+overridden per run with `-e piondes_release=v0.7.10`), `piondes_binary` (server binary already
 compiled on the Ansible machine, takes priority over the release —
 handy to test a cross-compiled binary), `piondes_user` (default: SSH
 user), `piondes_reboot` (final Pi reboot, default `false`).
@@ -196,7 +218,7 @@ entry), then restarts; the page reloads automatically. This is the
 recommended path.
 
 Otherwise, re-run the Ansible playbook with the desired release
-(`-e piondes_release=v0.5.2`), or see the Development section for a
+(`-e piondes_release=v0.7.11`), or see the Development section for a
 manual binary update.
 
 ## 3. Troubleshooting

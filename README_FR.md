@@ -74,45 +74,57 @@ Navigateur ──── HTTP/WS ────> piondes (Rust)
 
 ## Installation
 
-Deux étapes : flasher l'image, laisser Ansible installer le reste.
-Le guide complet (variables, inventaire, vérification, DAC, pilotage
-UNDOK/MCP, mise à jour, dépannage) se trouve dans
-[INSTALL_FR.md](INSTALL_FR.md) (version anglaise :
-[INSTALL.md](INSTALL.md)). Pour contribuer — compilation, tests,
-cross-compilation, accès à l'OpenAPI/Swagger UI, processus de release —
-voir [Development.md](Development.md) (en anglais).
+Une seule étape sur Raspberry Pi : flasher **l'image PiOndes
+préconstruite** avec [Raspberry Pi Imager](https://www.raspberrypi.com/software/).
+Le guide complet (vérification, DAC, pilotage UNDOK/MCP, mise à jour,
+dépannage) se trouve dans [INSTALL_FR.md](INSTALL_FR.md) (version
+anglaise : [INSTALL.md](INSTALL.md)). Pour contribuer — compilation,
+tests, cross-compilation, accès à l'OpenAPI/Swagger UI, processus de
+release — voir [Development.md](Development.md) (en anglais).
 
-1. Flashez **Raspberry Pi OS Lite (Debian 13 Trixie)** avec
-   [Raspberry Pi Imager](https://www.raspberrypi.com/software/) —
-   **64 bits** pour un Pi 3/4/5, **32 bits** pour un Pi 1/2 — et dans
-   la personnalisation de l'OS de l'Imager, mettez en place
-   l'**utilisateur et son mot de passe**, le **SSH avec votre clé
-   publique** et le **Wi-Fi** (détails dans
-   [INSTALL_FR.md](INSTALL_FR.md)).
-
-2. Depuis la racine du dépôt, sur votre PC, lancez le playbook
-   correspondant :
+1. Lancez Raspberry Pi Imager avec la liste d'images PiOndes et
+   choisissez l'image correspondant à votre Pi — **64 bits** pour un
+   Pi 3/4/5, **32 bits** pour un Pi 1/2 :
 
 ```bash
-# Pi 64 bits (Pi 3/4/5) :
+rpi-imager --repo https://github.com/piondes/piondes-app/releases/download/images-latest/os_list.json
+```
+
+   Dans la personnalisation de l'OS de l'Imager, mettez en place
+   l'**utilisateur et son mot de passe**, le **SSH avec votre clé
+   publique** et le **Wi-Fi** (détails dans
+   [INSTALL_FR.md](INSTALL_FR.md)). L'image embarque déjà tout —
+   Raspberry Pi OS Lite, PipeWire, Snapcast, Soloist, welle-cli,
+   shairport-sync et le serveur piondes. Au premier démarrage, un
+   service dédié lie l'image à l'utilisateur créé au flashage et
+   démarre l'interface, disponible au bout de quelques minutes sur
+   `http://<ip-du-pi>:8080/`.
+
+2. **Autres cartes ARM** (Banana Pi, Orange Pi…) : l'image
+   préconstruite cible le matériel Raspberry Pi. Flashez vous-même
+   Raspberry Pi OS Lite, puis provisionnez avec les playbook Ansible
+   (détails complets dans [INSTALL_FR.md](INSTALL_FR.md)) :
+
+```bash
+# Carte 64 bits :
 ansible-playbook -i <ip-du-pi>, install/ansible/piondes-aarch64.yml -u <user-ssh>
 
-# Pi 32 bits (Pi 1/2) :
+# Carte 32 bits :
 ansible-playbook -i <ip-du-pi>, install/ansible/piondes-armhf.yml -u <user-ssh>
 ```
 
 Le playbook installe tout : paquets système (PipeWire, WirePlumber,
 BlueZ, mpv), Snapcast, Soloist, welle-cli (compilé, avec le patch
 armhf sur 32 bits) et le serveur piondes — par défaut le binaire de
-la **release GitHub** (`-e piondes_release=v0.3.0` pour changer,
+la **release GitHub** (`-e piondes_release=v0.7.11` pour changer,
 `-e piondes_binary=…` pour tester un binaire compilé soi-même). Il
 pose aussi le service systemd utilisateur, les helpers sudo
 (`config.txt`, arrêt propre, mise à jour depuis l'interface) et
 l'entrée sudoers dédiée.
 
-L'interface est ensuite disponible sur `http://<ip-du-pi>:8080/`. La
-compilation manuelle (install.sh, cross-compilation, CI) est décrite
-dans la section Développement de [INSTALL_FR.md](INSTALL_FR.md).
+La compilation manuelle (install.sh, cross-compilation, CI) est
+décrite dans la section Développement de
+[INSTALL_FR.md](INSTALL_FR.md).
 
 ## Configuration
 

@@ -74,41 +74,54 @@ Browser ──── HTTP/WS ───> piondes (Rust)
 
 ## Installation
 
-Two steps: flash the image, let Ansible install the rest.
-The full guide (variables, inventory, verification, DAC, UNDOK/MCP
-control, updating, troubleshooting) is in [INSTALL.md](INSTALL.md)
-(French version: [INSTALL_FR.md](INSTALL_FR.md)). To contribute —
-building, testing, cross-compiling, OpenAPI/Swagger UI access, release
-process — see [Development.md](Development.md).
+One step on a Raspberry Pi: flash the **prebuilt PiOndes image** with
+[Raspberry Pi Imager](https://www.raspberrypi.com/software/).
+The full guide (verification, DAC, UNDOK/MCP control, updating,
+troubleshooting) is in [INSTALL.md](INSTALL.md) (French version:
+[INSTALL_FR.md](INSTALL_FR.md)). To contribute — building, testing,
+cross-compiling, OpenAPI/Swagger UI access, release process — see
+[Development.md](Development.md).
 
-1. Flash **Raspberry Pi OS Lite (Debian 13 Trixie)** with
-   [Raspberry Pi Imager](https://www.raspberrypi.com/software/) —
-   **64-bit** for a Pi 3/4/5, **32-bit** for a Pi 1/2 — and in the
-   Imager's OS customisation panel set up the **username and password**,
-   **SSH with your public key** and the **Wi-Fi** credentials (details
-   in [INSTALL.md](INSTALL.md)).
-
-2. From the repository root, on your PC, run the matching playbook:
+1. Launch Raspberry Pi Imager with the PiOndes image list and pick
+   the image matching your Pi — **64-bit** for a Pi 3/4/5,
+   **32-bit** for a Pi 1/2:
 
 ```bash
-# 64-bit Pi (Pi 3/4/5):
+rpi-imager --repo https://github.com/piondes/piondes-app/releases/download/images-latest/os_list.json
+```
+
+   In the Imager's OS customisation panel, set up the **username and
+   password**, **SSH with your public key** and the **Wi-Fi**
+   credentials (details in [INSTALL.md](INSTALL.md)). The image
+   already ships everything — Raspberry Pi OS Lite, PipeWire,
+   Snapcast, Soloist, welle-cli, shairport-sync and the piondes
+   server. On first boot, a dedicated service binds the image to the
+   user created at flash time and starts the interface, available
+   after a couple of minutes on `http://<pi-ip>:8080/`.
+
+2. **Other ARM boards** (Banana Pi, Orange Pi…): the prebuilt image
+   targets Raspberry Pi hardware. Flash Raspberry Pi OS Lite
+   yourself, then provision with the Ansible playbooks (full details
+   in [INSTALL.md](INSTALL.md)):
+
+```bash
+# 64-bit board:
 ansible-playbook -i <pi-ip>, install/ansible/piondes-aarch64.yml -u <ssh-user>
 
-# 32-bit Pi (Pi 1/2):
+# 32-bit board:
 ansible-playbook -i <pi-ip>, install/ansible/piondes-armhf.yml -u <ssh-user>
 ```
 
 The playbook installs everything: system packages (PipeWire,
 WirePlumber, BlueZ, mpv), Snapcast, Soloist, welle-cli (compiled, with
 the armhf patch on 32-bit) and the piondes server — by default the
-**GitHub release** binary (`-e piondes_release=v0.3.0` to change,
+**GitHub release** binary (`-e piondes_release=v0.7.11` to change,
 `-e piondes_binary=…` to test a self-compiled binary). It also sets up
 the user systemd service, the sudo helpers (`config.txt`, clean
 shutdown, update from the interface) and the dedicated sudoers entry.
 
-The interface is then available on `http://<pi-ip>:8080/`. Manual
-compilation (install.sh, cross-compilation, CI) is described in the
-Development section of [INSTALL.md](INSTALL.md).
+Manual compilation (install.sh, cross-compilation, CI) is described
+in the Development section of [INSTALL.md](INSTALL.md).
 
 ## Configuration
 
