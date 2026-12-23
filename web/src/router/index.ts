@@ -3,6 +3,13 @@ import HomeView from '../views/HomeView.vue'
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
+  // Un hash (#update du bandeau de mise à jour) fait défiler jusqu'à
+  // l'élément — le décalage laisse le bandeau du header visible ;
+  // sans hash, retour en haut de page.
+  scrollBehavior(to) {
+    if (to.hash) return { el: to.hash, top: 60 }
+    return { top: 0 }
+  },
   routes: [
     {
       path: '/',

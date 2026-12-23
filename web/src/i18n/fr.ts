@@ -118,6 +118,10 @@ export default {
   app: {
     menu: '← Menu',
     settings: 'Réglages',
+    updateBanner: 'Nouvelle version {version} disponible.',
+    updateBannerShort: 'v{version} disponible.',
+    updateBannerAction: 'Mettre à jour',
+    updateBannerDismiss: 'Masquer le bandeau',
     volume: 'Vol.',
     volumeDown: 'Diminuer le volume',
     volumeUp: 'Augmenter le volume',
@@ -128,13 +132,19 @@ export default {
     discoveryFailed: 'Découverte impossible',
     noOtherDevices: 'Aucun autre piondes découvert',
     powerLabel: 'Éteindre le Pi proprement',
-    powerConfirmTitle: 'Éteindre le Pi ?',
+    powerConfirmTitle: 'Éteindre ou redémarrer le Pi ?',
     powerConfirmText:
       'Le serveur va s’arrêter proprement. Attendez que les voyants du Pi s’éteignent avant de couper l’alimentation. L’interface ne répondra plus.',
     powerCancel: 'Annuler',
     powerConfirm: 'Éteindre',
     powerInProgress:
       'Extinction en cours… coupez l’alimentation quand les voyants du Pi sont éteints.',
+    powerReboot: 'Redémarrer le Pi',
+    powerRebooting: 'Redémarrage du Pi en cours…',
+    powerServiceRestart: 'Redémarrer le service piondes',
+    powerServiceRestarting: 'Redémarrage du service en cours…',
+    powerBackNote: 'La page se rechargera automatiquement au retour du serveur.',
+    powerNotBack: 'Le serveur n’est pas revenu — rechargez la page.',
   },
   home: {
     sources: 'Sources audio',
@@ -503,6 +513,8 @@ export default {
     externalLines:
       'Lignes présentes hors du bloc PiOndes (configurées manuellement, non gérées ici) :',
     apply: 'Appliquer',
-    rebootNote: 'Enregistré — redémarrez le Pi pour appliquer (sudo reboot)',
+    rebootNote: 'Enregistré — redémarrez le Pi pour appliquer.',
+    bootRebootNow: 'Redémarrer le Pi maintenant',
+    bootRebooting: 'Redémarrage du Pi en cours…',
   },
 }

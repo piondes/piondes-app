@@ -120,6 +120,10 @@ export default {
   app: {
     menu: '← Menu',
     settings: 'Settings',
+    updateBanner: 'New version {version} available.',
+    updateBannerShort: 'v{version} available.',
+    updateBannerAction: 'Update now',
+    updateBannerDismiss: 'Hide banner',
     volume: 'Vol.',
     volumeDown: 'Volume down',
     volumeUp: 'Volume up',
@@ -130,12 +134,18 @@ export default {
     discoveryFailed: 'Discovery failed',
     noOtherDevices: 'No other piondes found',
     powerLabel: 'Shut the Pi down cleanly',
-    powerConfirmTitle: 'Shut down the Pi?',
+    powerConfirmTitle: 'Shut down or restart the Pi?',
     powerConfirmText:
       'The server will stop cleanly. Wait for the Pi LEDs to go off before cutting the power. The interface will stop responding.',
     powerCancel: 'Cancel',
     powerConfirm: 'Shut down',
     powerInProgress: 'Shutting down… cut the power once the Pi LEDs are off.',
+    powerReboot: 'Restart the Pi',
+    powerRebooting: 'Pi is restarting…',
+    powerServiceRestart: 'Restart the piondes service',
+    powerServiceRestarting: 'Service is restarting…',
+    powerBackNote: 'The page will reload automatically once the server is back.',
+    powerNotBack: 'The server did not come back — reload the page.',
   },
   home: {
     sources: 'Audio sources',
@@ -499,6 +509,8 @@ export default {
     externalLines:
       'Lines outside the piondes block (set manually, not managed here):',
     apply: 'Apply',
-    rebootNote: 'Saved — reboot the Pi to apply (sudo reboot)',
+    rebootNote: 'Saved — reboot the Pi to apply.',
+    bootRebootNow: 'Restart the Pi now',
+    bootRebooting: 'Pi is restarting…',
   },
 } as typeof fr

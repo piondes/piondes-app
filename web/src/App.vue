@@ -5,7 +5,7 @@ import { useI18n } from 'vue-i18n'
 
 import { connectRealtime } from '@/composables/useEvents'
 import { LOCALES, LOCALE_FLAGS, persistLocale, type Locale } from '@/i18n'
-import { fetchAlarms, fetchDevices, fetchPoweroff, requestPoweroff, snoozeRingingAlarm, stopRingingAlarm, type AlarmRinging, type DiscoveredDevice, type PoweroffStatus } from '@/api/client'
+import { fetchAlarms, fetchDevices, fetchPoweroff, fetchUpdateCheck, requestPoweroff, requestReboot, requestServiceRestart, snoozeRingingAlarm, stopRingingAlarm, type AlarmRinging, type DiscoveredDevice, type PoweroffStatus } from '@/api/client'
 import { useSourcesStore } from '@/stores/sources'
 
 const store = useSourcesStore()
@@ -102,24 +102,54 @@ function scheduleResync() {
 
 let realtime: { close: () => void } | null = null
 
-// Arrêt propre du Pi : bouton dans l'en-tête (masqué si le helper root
-// n'est pas installé), confirmation obligatoire avant le déclenchement.
+// Arrêt / redémarrage du Pi et du service : bouton dans l'en-tête
+// (masqué si le helper root n'est pas installé), confirmation
+// obligatoire avant le déclenchement.
 const poweroff = ref<PoweroffStatus | null>(null)
 const poweroffConfirming = ref(false)
-const poweroffPending = ref(false)
+/** Action en cours : poweroff (l'interface reste bloquée dessus),
+ * reboot ou service (attendre le retour du serveur puis recharger). */
+const powerPending = ref<'poweroff' | 'reboot' | 'service' | null>(null)
 const poweroffError = ref<string | null>(null)
 
-async function doPoweroff() {
-  poweroffPending.value = true
+async function doPowerAction(action: 'poweroff' | 'reboot' | 'service') {
   poweroffError.value = null
   try {
-    await requestPoweroff()
-    // Le Pi s'éteint : l'interface reste sur l'écran d'extinction,
-    // la connexion temps réel se coupera d'elle-même.
+    if (action === 'poweroff') {
+      powerPending.value = 'poweroff'
+      await requestPoweroff()
+      // Le Pi s'éteint : l'interface reste sur l'écran d'extinction,
+      // la connexion temps réel se coupera d'elle-même.
+    } else if (action === 'reboot') {
+      powerPending.value = 'reboot'
+      await requestReboot()
+      await waitServerBack()
+      window.location.reload()
+    } else {
+      powerPending.value = 'service'
+      await requestServiceRestart()
+      await waitServerBack()
+      window.location.reload()
+    }
   } catch (err) {
-    poweroffPending.value = false
     poweroffError.value = err instanceof Error ? err.message : String(err)
+    powerPending.value = null
   }
+}
+
+/** Attend le retour du serveur après redémarrage (Pi ou service,
+ * max ~2 min pour un boot complet). */
+async function waitServerBack() {
+  for (let attempt = 0; attempt < 80; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 1500))
+    try {
+      const response = await fetch('/api/health')
+      if (response.ok) return
+    } catch {
+      // Serveur arrêté ou en cours de redémarrage : on réessaie.
+    }
+  }
+  throw new Error(t('app.powerNotBack'))
 }
 
 // Réveil en cours : bannière sous l'en-tête, quel que soit l'onglet —
@@ -160,12 +190,28 @@ async function snoozeRinging() {
   }
 }
 
+// Bandeau de mise à jour : une seule vérification silencieuse au
+// chargement — en échec réseau il ne s'affiche pas (le bloc Mise à
+// jour des Réglages reste la référence complète, avec rafraîchissement).
+const updateVersion = ref<string | null>(null)
+const updateBannerDismissed = ref(false)
+
+async function checkUpdateBanner() {
+  try {
+    const status = await fetchUpdateCheck()
+    if (status.available && status.latest) updateVersion.value = status.latest
+  } catch {
+    // Pas de bandeau si la vérification échoue.
+  }
+}
+
 onMounted(async () => {
   await store.load()
   fetchPoweroff()
     .then((status) => (poweroff.value = status))
     .catch(() => (poweroff.value = null))
   void refreshRinging()
+  void checkUpdateBanner()
   realtime = connectRealtime({
     onInit: (config, sources) => store.applySnapshot(config, sources),
     onEvent: (event) => {
@@ -184,6 +230,28 @@ onUnmounted(() => {
 
 <template>
   <div class="min-h-screen bg-slate-950 text-slate-100">
+    <!-- Bandeau de mise à jour : discret, masqué sur les Réglages (la
+         section Mise à jour y est déjà) et refermable manuellement. -->
+    <div
+      v-if="updateVersion && route.path !== '/settings' && !updateBannerDismissed"
+      class="flex items-center justify-center gap-2 border-b border-emerald-500/30 bg-emerald-600/15 px-4 py-1.5 text-xs text-emerald-300"
+      role="status"
+    >
+      <span class="hidden sm:inline">{{ t('app.updateBanner', { version: updateVersion }) }}</span>
+      <span class="sm:hidden">{{ t('app.updateBannerShort', { version: updateVersion }) }}</span>
+      <RouterLink
+        :to="{ path: '/settings', hash: '#update' }"
+        class="font-medium text-emerald-200 underline decoration-emerald-400/50 underline-offset-2 hover:text-emerald-100"
+      >
+        {{ t('app.updateBannerAction') }}
+      </RouterLink>
+      <button
+        type="button"
+        class="px-1 text-slate-500 hover:text-slate-300"
+        :aria-label="t('app.updateBannerDismiss')"
+        @click="updateBannerDismissed = true"
+      >×</button>
+    </div>
     <header class="border-b border-slate-800">
       <div class="mx-auto flex max-w-3xl flex-wrap items-center gap-x-2 gap-y-2 p-4 sm:gap-x-4">
         <div class="flex min-w-0 items-center gap-2 sm:gap-4">
@@ -271,7 +339,7 @@ onUnmounted(() => {
             </svg>
           </RouterLink>
           <button
-            v-if="poweroff?.available && !poweroffPending"
+            v-if="poweroff?.available && !powerPending"
             type="button"
             class="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-slate-700 bg-slate-900 text-slate-300 transition hover:border-red-400/60 hover:text-red-400 active:scale-95"
             :aria-label="t('app.powerLabel')"
@@ -362,20 +430,29 @@ onUnmounted(() => {
       <RouterView />
     </main>
 
-    <!-- Confirmation d'arrêt : rien sans un clic explicite. -->
+    <!-- Confirmation d'arrêt / redémarrage : rien sans un clic
+         explicite. Trois actions : éteindre le Pi, le redémarrer,
+         ou ne redémarrer que le service piondes. -->
     <div
-      v-if="poweroffConfirming || poweroffPending"
+      v-if="poweroffConfirming || powerPending"
       class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4"
       role="dialog"
       :aria-label="t('app.powerConfirmTitle')"
     >
       <div class="w-full max-w-sm rounded-lg border border-slate-700 bg-slate-900 p-5 shadow-xl">
-        <template v-if="poweroffPending">
+        <template v-if="powerPending">
           <h2 class="text-base font-medium text-slate-100">
             {{ t('app.powerConfirmTitle') }}
           </h2>
           <p class="mt-2 text-sm text-amber-300">
-            {{ t('app.powerInProgress') }}
+            {{ powerPending === 'poweroff'
+              ? t('app.powerInProgress')
+              : powerPending === 'reboot'
+                ? t('app.powerRebooting')
+                : t('app.powerServiceRestarting') }}
+          </p>
+          <p v-if="powerPending !== 'poweroff'" class="mt-1 text-xs text-slate-500">
+            {{ t('app.powerBackNote') }}
           </p>
           <p v-if="poweroffError" class="mt-2 text-sm text-red-400">{{ poweroffError }}</p>
         </template>
@@ -387,20 +464,34 @@ onUnmounted(() => {
             {{ t('app.powerConfirmText') }}
           </p>
           <p v-if="poweroffError" class="mt-2 text-sm text-red-400">{{ poweroffError }}</p>
-          <div class="mt-4 flex justify-end gap-2">
+          <div class="mt-4 flex flex-col gap-2">
             <button
               type="button"
-              class="rounded border border-slate-700 px-3 py-1.5 text-sm text-slate-300 hover:border-slate-500"
-              @click="poweroffConfirming = false"
+              class="w-full rounded bg-red-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-red-500"
+              @click="doPowerAction('poweroff')"
             >
-              {{ t('app.powerCancel') }}
+              {{ t('app.powerConfirm') }}
             </button>
             <button
               type="button"
-              class="rounded bg-red-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-red-500"
-              @click="doPoweroff"
+              class="w-full rounded bg-slate-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-600"
+              @click="doPowerAction('reboot')"
             >
-              {{ t('app.powerConfirm') }}
+              {{ t('app.powerReboot') }}
+            </button>
+            <button
+              type="button"
+              class="w-full rounded border border-slate-600 px-3 py-1.5 text-sm text-slate-200 hover:border-slate-400"
+              @click="doPowerAction('service')"
+            >
+              {{ t('app.powerServiceRestart') }}
+            </button>
+            <button
+              type="button"
+              class="mt-1 rounded border border-slate-700 px-3 py-1.5 text-sm text-slate-300 hover:border-slate-500"
+              @click="poweroffConfirming = false"
+            >
+              {{ t('app.powerCancel') }}
             </button>
           </div>
         </template>
