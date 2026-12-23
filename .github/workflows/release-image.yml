@@ -75,6 +75,24 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             qemu-user-static binfmt-support rsync xz-utils e2fsprogs
+          # Handler binfmt qemu-arm : parfois absent des nouveaux
+          # runners — le chroot armhf échoue alors en « Exec format
+          # error » dès le premier apt-get (le shell est invoqué
+          # explicitement via qemu, mais ses enfants passent par
+          # binfmt). Enregistrement explicite si manquant.
+          if [ "${{ matrix.arch }}" = "armhf" ]; then
+            if [ ! -e /proc/sys/fs/binfmt_misc/qemu-arm ]; then
+              mount | grep -q binfmt_misc || \
+                sudo mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc || true
+              sudo update-binfmts --enable qemu-arm || true
+            fi
+            if [ ! -e /proc/sys/fs/binfmt_misc/qemu-arm ]; then
+              echo "::error::handler binfmt qemu-arm introuvable après update-binfmts"
+              ls /proc/sys/fs/binfmt_misc/ || true
+              exit 1
+            fi
+            echo "binfmt qemu-arm : $(cat /proc/sys/fs/binfmt_misc/qemu-arm | head -1)"
+          fi
 
       - name: Construire l'image ${{ matrix.arch }}
         env:
