@@ -329,6 +329,13 @@ printf '[Service]\nExecStart=\nExecStart=/usr/libexec/bluetooth/bluetoothd --nop
 # listener FSAPI écoute donc sur 80 — sinon il se désactive (erreur
 # loggée) et la découverte n'apparaît pas.
 printf 'net.ipv4.ip_unprivileged_port_start = 79\n' > /etc/sysctl.d/99-piondes-fsapi.conf
+# Les images officielles Trixie embarquent des états rfkill persistés
+# (systemd-rfkill, datés du build de la Foundation) dont le
+# Bluetooth soft-blocké pour l'UART PL011 — restauré à chaque boot
+# sur Pi 3/4, l'adaptateur reste éteint malgré AutoEnable (constaté
+# au flash réel). On purge l'état empoisonné : fresh flash = rien
+# restauré, adaptateur libre.
+rm -f /var/lib/systemd/rfkill/*:bluetooth
 
 echo "--> chroot : unicité de chaque Pi flashé"
 # Clés SSH régénérées au premier boot par piondes-ssh-keys.service

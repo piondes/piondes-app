@@ -52,6 +52,13 @@ echo "${USER_NAME} ALL=(root) NOPASSWD: /usr/local/bin/piondes-boot-config, /usr
 chmod 0440 /etc/sudoers.d/piondes
 visudo -cf /etc/sudoers.d/piondes
 
+# --- Bluetooth jamais soft-blocké : les images officielles Trixie
+#     embarquent un état rfkill persisté bloqué (PL011, Pi 3/4) ; le
+#     build le purge, cette ceinture couvre les cartes flashées avant.
+if command -v rfkill >/dev/null 2>&1; then
+    rfkill unblock bluetooth 2>/dev/null || true
+fi
+
 # --- Configuration initiale si absente (le serveur complète les
 #     valeurs par défaut au premier lancement).
 USER_HOME="$(getent passwd "$USER_NAME" | cut -d: -f6)"
