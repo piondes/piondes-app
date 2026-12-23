@@ -350,7 +350,6 @@ export default {
     hostPlaceholder: '192.168.1.10 or homeserver.local',
     port: 'Port',
     latency: 'Latency (ms)',
-    player: 'Player',
     saveAndJoin: 'Save and join',
     manualNote:
       'Latency 0 = server default; raise it if the sound breaks up on Wi-Fi. Without automatic startup (below), the client only starts from this page.',

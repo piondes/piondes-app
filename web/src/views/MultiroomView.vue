@@ -10,7 +10,6 @@ const { t } = useI18n({ useScope: 'global' })
 const host = ref('')
 const port = ref(1704)
 const latency = ref(0)
-const player = ref('pipewire')
 const autostart = ref<'off' | 'host' | 'mdns'>('off')
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
@@ -19,7 +18,6 @@ onMounted(async () => {
   host.value = mr.status?.host ?? ''
   port.value = mr.status?.port ?? 1704
   latency.value = mr.status?.latency ?? 0
-  player.value = 'pipewire'
   autostart.value = (await fetchConfig()).multiroom_autostart
   pollTimer = setInterval(() => {
     void mr.loadStatus()
@@ -43,7 +41,6 @@ function saveAndJoin() {
     snapserver_host: host.value.trim() || null,
     snapserver_port: port.value,
     snapclient_latency: latency.value,
-    snapclient_player: player.value,
   })
 }
 
@@ -143,17 +140,6 @@ function leave() {
           max="10000"
           class="rounded border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
         />
-      </label>
-      <label class="flex w-32 flex-col gap-1 text-sm text-slate-300">
-        {{ t('multiroom.player') }}
-        <select
-          v-model="player"
-          class="rounded border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
-        >
-          <option value="pipewire">PipeWire</option>
-          <option value="alsa">ALSA</option>
-          <option value="pulse">PulseAudio</option>
-        </select>
       </label>
       <button
         type="submit"

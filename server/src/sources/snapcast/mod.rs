@@ -342,13 +342,9 @@ impl MultiroomManager {
         // Un POST redémarre avec les réglages courants.
         self.stop().await;
 
-        let (latency, path, player) = {
+        let (latency, path) = {
             let config = self.config.read().await;
-            (
-                config.snapclient_latency,
-                config.snapclient_path.clone(),
-                config.snapclient_player.trim().to_string(),
-            )
+            (config.snapclient_latency, config.snapclient_path.clone())
         };
         // Cible matérielle : le multiroom doit toujours sortir sur le
         // DAC — jamais sur un sink virtuel (partage ou DSP, cf.
@@ -380,9 +376,15 @@ impl MultiroomManager {
         // Logs forcés sur stderr : sans TTY, snapclient ne loggue rien et
         // l'état de connexion serait invisible.
         command.arg("--logsink").arg("stderr");
-        if !player.is_empty() {
-            command.arg("--player").arg(&player);
-        }
+        // Toujours le lecteur PipeWire : c'est le seul où le ciblage
+        // `PIPEWIRE_PROPS=target.object` vers le DAC agit, le seul que
+        // le DSP peut traiter, et le seul qui ne reboucle pas sur le
+        // sink virtuel en mode partage (le lecteur alsa contourne
+        // PipeWire, « pulse » n'existe même pas dans le build
+        // with-pipewire déployé par le playbook). Full PipeWire, sans
+        // option — le réglage snapclient_player est retiré (une valeur
+        // héritée dans config.toml est ignorée comme champ inconnu).
+        command.arg("--player").arg("pipewire");
         if latency > 0 {
             command.arg("--latency").arg(latency.to_string());
         }
