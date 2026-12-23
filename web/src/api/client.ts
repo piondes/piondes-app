@@ -311,7 +311,7 @@ export function fetchSystemInfo(): Promise<SystemInfo> {
   return requestJson<SystemInfo>('/api/system/info')
 }
 
-/** L'arrêt propre est-il possible (helper sudo installé) ? */
+/** L'arrêt/redémarrage du Pi est-il possible (helper sudo installé) ? */
 export function fetchPoweroff(): Promise<PoweroffStatus> {
   return requestJson<PoweroffStatus>('/api/system/poweroff')
 }
@@ -319,6 +319,24 @@ export function fetchPoweroff(): Promise<PoweroffStatus> {
 /** Déclenche l'arrêt propre — le serveur s'éteint juste après. */
 export function requestPoweroff(): Promise<PoweroffStatus> {
   return requestJson<PoweroffStatus>('/api/system/poweroff', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  })
+}
+
+/** Déclenche le redémarrage du Pi (helper root piondes-power reboot). */
+export function requestReboot(): Promise<PoweroffStatus> {
+  return requestJson<PoweroffStatus>('/api/system/reboot', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  })
+}
+
+/** Déclenche le redémarrage du service utilisateur piondes (sans root). */
+export function requestServiceRestart(): Promise<{ restarting: boolean }> {
+  return requestJson<{ restarting: boolean }>('/api/system/restart', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({}),
