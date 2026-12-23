@@ -4,7 +4,7 @@ Dépôt : https://github.com/piondes/piondes-app — guide d'installation : `INS
 
 ## Vue d'ensemble
 
-Application web à installer sur un Raspberry Pi sous Raspberry Pi OS Lite Trixie (Pi 2 : 32 bits ; Pi 3/4/5 : 64 bits) qui transforme le Pi en plateforme audio multi-sources :
+Application web à installer sur un Raspberry Pi sous Raspberry Pi OS Lite Trixie (Pi 2 : 32 bits ; Pi 3/4/5 : 64 bits) qui transforme le Pi en plateforme radio et streaming multi-sources :
 
 - **Radio DAB+** via un dongle RTL-SDR (RTL2832U) et `welle-cli` (welle.io) ;
 - **Radio internet** : import de playlists VLC (XSPF) ou M3U depuis une URL, favoris persistés, lecture des flux par mpv ;
