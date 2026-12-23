@@ -5,9 +5,13 @@ Description=PiOndes - première liaison à l'utilisateur créé au flashage
 # Ce service attend l'utilisateur, pose les sudoers, active le linger
 # et démarre le service utilisateur piondes. Un seul passage.
 Documentation=file:///usr/local/share/piondes/image-release
-After=multi-user.target
-# La création d'utilisateur par rpi-imager (userconf/firstboot) peut
-# se produire tôt ; notre boucle d'attente couvre les deux ordres.
+# IMPORTANT : PAS de After=multi-user.target avec WantedBy=
+# multi-user.target — ce double lien crée un cycle d'ordonnancement
+# que systemd casse en supprimant le job (le service ne démarre
+# alors jamais). cloud-init crée l'utilisateur dans sa phase config :
+# ordonner après (unités absentes : directive ignorée) et laisser la
+# boucle d'attente couvrir le reste.
+After=cloud-init.service cloud-config.service
 
 [Service]
 Type=oneshot

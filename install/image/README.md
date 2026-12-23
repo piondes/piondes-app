@@ -66,19 +66,31 @@ L'équivalent du playbook Ansible (`install/ansible/` — non modifié) :
 
 Spécificités image (différences avec l'installation Ansible) :
 
+- **Réglages système d'install.sh reproduits dans le chroot** : règle
+  udev RTL-SDR (DAB+ sans root), BlueZ (AutoEnable, classe enceinte
+  0x240428, visibilité permanente, bluetoothd sans plugin sap),
+  sysctl `ip_unprivileged_port_start=79` (port 80 du listener FSAPI
+  pour UNDOK). La conf WirePlumber headless (monitor BlueZ sans
+  session seat) est posée par le firstboot, par utilisateur.
+
 - **Service utilisateur global** : `piondes.service` vit dans
   `/etc/systemd/user/` (pas dans `~/.config/systemd/user/` de
   l'utilisateur) — l'image est indépendante du nom d'utilisateur. Le
   serveur résout `~/.config/piondes/config.toml` par défaut, aucun
   `PIONDES_CONFIG_PATH` à figer.
 - **First-boot** (`piondes-firstboot.service`) : attend l'utilisateur
-  créé par la personnalisation rpi-imager, pose les sudoers NOPASSWD
+  créé par la personnalisation rpi-imager (clou : ordonné après
+  cloud-init, jamais `After=multi-user.target` avec
+  `WantedBy=multi-user.target` — cycle qui ferait supprimer le job
+  par systemd), pose les sudoers NOPASSWD
   des helpers, crée la configuration initiale, active le linger
   (session PipeWire au boot sans login) et démarre le service. Se
   désactive après un passage ; réessaie au boot suivant si aucun
   utilisateur n'existe encore.
 - **Unicité** : clés SSH supprimées et `machine-id` vidé au build —
-  chaque Pi régénère les siennes au premier démarrage.
+  régénérés au premier démarrage. Les clés SSH sont recréées par
+  `piondes-ssh-keys.service` (`ssh-keygen -A`) **avant** sshd : sans
+  cela, sshd refuse de démarrer et le Pi est inaccessible en SSH.
 
 ## Flasher
 

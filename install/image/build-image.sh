@@ -306,8 +306,40 @@ apt-get autoremove -y
 apt-get clean
 rm -rf /var/lib/apt/lists/*
 
+echo "--> chroot : réglages système (identiques à install/install.sh)"
+# Règle udev RTL-SDR : le dongle DAB+ accessible sans root.
+cat > /etc/udev/rules.d/60-rtlsdr.rules <<'RULE'
+SUBSYSTEM=="usb", ATTRS{idVendor}=="0bda", ATTRS{idProduct}=="2838", MODE="0660", GROUP="plugdev"
+RULE
+# BlueZ : allumage auto de l'adaptateur au boot (sinon un Pi headless
+# démarre éteint et refuse Discoverable), classe « enceinte audio »,
+# visibilité permanente.
+sed -i -E 's/^#?[[:space:]]*AutoEnable[[:space:]]*=.*/AutoEnable=true/' /etc/bluetooth/main.conf
+grep -q '^AutoEnable' /etc/bluetooth/main.conf || printf 'AutoEnable=true\n' >> /etc/bluetooth/main.conf
+sed -i -E 's/^#?[[:space:]]*Class[[:space:]]*=.*/Class = 0x240428/' /etc/bluetooth/main.conf
+grep -q '^Class =' /etc/bluetooth/main.conf || sed -i '/^\[General\]/a Class = 0x240428' /etc/bluetooth/main.conf
+sed -i -E 's/^#?[[:space:]]*DiscoverableTimeout[[:space:]]*=.*/DiscoverableTimeout = 0/' /etc/bluetooth/main.conf
+grep -q '^DiscoverableTimeout' /etc/bluetooth/main.conf || sed -i '/^\[General\]/a DiscoverableTimeout = 0' /etc/bluetooth/main.conf
+# Sans le plugin sap, bluetoothd enregistre un service « SIM Access »
+# et les téléphones classent le Pi comme un téléphone, pas une enceinte.
+mkdir -p /etc/systemd/system/bluetooth.service.d
+printf '[Service]\nExecStart=\nExecStart=/usr/libexec/bluetooth/bluetoothd --noplugin=sap\n' \
+  > /etc/systemd/system/bluetooth.service.d/piondes-nosap.conf
+# Port 80 liables sans privilège : UNDOK ne configure que l'IP, le
+# listener FSAPI écoute donc sur 80 — sinon il se désactive (erreur
+# loggée) et la découverte n'apparaît pas.
+printf 'net.ipv4.ip_unprivileged_port_start = 79\n' > /etc/sysctl.d/99-piondes-fsapi.conf
+# Les images officielles Trixie embarquent des états rfkill persistés
+# (systemd-rfkill, datés du build de la Foundation) dont le
+# Bluetooth soft-blocké pour l'UART PL011 — restauré à chaque boot
+# sur Pi 3/4, l'adaptateur reste éteint malgré AutoEnable (constaté
+# au flash réel). On purge l'état empoisonné : fresh flash = rien
+# restauré, adaptateur libre.
+rm -f /var/lib/systemd/rfkill/*:bluetooth
+
 echo "--> chroot : unicité de chaque Pi flashé"
-# Clés SSH régénérées par sshd au premier démarrage (ssh-keygen -A).
+# Clés SSH régénérées au premier boot par piondes-ssh-keys.service
+# (sshd refuse de démarrer sans clés d'hôte).
 rm -f /etc/ssh/ssh_host_*
 # machine-id vide : systemd en génère un nouveau au boot.
 truncate -s 0 /etc/machine-id
@@ -317,6 +349,9 @@ echo "--> chroot : journal persistant (logs conservés après reboot)"
 mkdir -p /var/log/journal
 
 echo "--> chroot : services"
+# Régénération des clés SSH (le build les retire pour l'unicité,
+# sshd refuse de démarrer sans elles).
+systemctl enable piondes-ssh-keys.service
 # First-boot : lie l'image à l'utilisateur créé au flashage.
 systemctl enable piondes-firstboot.service
 EOF
