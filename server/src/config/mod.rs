@@ -30,9 +30,8 @@ pub struct Config {
     /// Port du snapserver distant (contrôle et flux, défaut 1704).
     pub snapserver_port: u16,
     /// Chemin du binaire snapclient (multiroom, mode « client »).
+    /// Le lecteur est toujours PipeWire : cf. sources/snapcast.
     pub snapclient_path: String,
-    /// Lecteur snapclient (pipewire recommandé, alsa par défaut snapclient).
-    pub snapclient_player: String,
     /// Latence du périphérique de sortie snapclient (0 = défaut serveur).
     pub snapclient_latency: u16,
     /// Port de la source TCP du snapserver (mode partage, défaut 4953).
@@ -195,7 +194,6 @@ impl Default for Config {
             snapserver_host: None,
             snapserver_port: 1704,
             snapclient_path: String::from("snapclient"),
-            snapclient_player: String::from("pipewire"),
             snapclient_latency: 0,
             snapserver_share_port: 4953,
             snapserver_path: String::from("snapserver"),
