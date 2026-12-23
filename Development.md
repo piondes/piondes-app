@@ -68,7 +68,7 @@ forwards `/api` to a backend on `http://localhost:8080` — run the Rust server
 # Build the front-end first (see above), then:
 cd server
 cargo build --release --target aarch64-unknown-linux-gnu   # Pi 3/4/5 (64-bit)
-cargo build --release --target armv7-unknown-linux-gnueabihf # Pi 1/2 (armhf)
+cargo build --release --target armv7-unknown-linux-gnueabihf # Pi 2 (armhf)
 ```
 
 The resulting binary is `server/target/<target>/release/piondes`; it contains

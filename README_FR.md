@@ -66,7 +66,7 @@ Navigateur ──── HTTP/WS ────> piondes (Rust)
 
 ## Matériel et pré-requis
 
-- Tous les Raspberry Pi, du Pi 1 au Pi 5 — Pi 1/2 : Raspberry Pi OS Lite Trixie 32 bits ; Pi 3/4/5 : Raspberry Pi OS Lite Trixie 64 bits (aarch64), Debian 13.
+- Tous les Raspberry Pi, du Pi 2 au Pi 5 — Pi 2 : Raspberry Pi OS Lite Trixie 32 bits ; Pi 3/4/5 : Raspberry Pi OS Lite Trixie 64 bits (aarch64), Debian 13. (Pi 1 / Zero sont en armv6 : non supportés par la Trixie 32 bits.)
 - Dongle RTL-SDR RTL2832U pour la radio DAB+.
 - DAC I2S ou sortie audio du Pi (PipeWire).
 - Pour Spotify : compte Spotify Premium et binaire **Soloist** téléchargé depuis [Spotify for Developers](https://developer.spotify.com) (non redistribuable, à déposer dans `/usr/local/bin/`).
@@ -84,7 +84,7 @@ release — voir [Development.md](Development.md) (en anglais).
 
 1. Lancez Raspberry Pi Imager avec la liste d'images PiOndes et
    choisissez l'image correspondant à votre Pi — **64 bits** pour un
-   Pi 3/4/5, **32 bits** pour un Pi 1/2 :
+   Pi 3/4/5, **32 bits** pour un Pi 2 :
 
 ```bash
 rpi-imager --repo https://github.com/piondes/piondes-app/releases/download/images-latest/os_list.json
