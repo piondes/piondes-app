@@ -513,6 +513,8 @@ export default {
     externalLines:
       'Lignes présentes hors du bloc PiOndes (configurées manuellement, non gérées ici) :',
     apply: 'Appliquer',
-    rebootNote: 'Enregistré — redémarrez le Pi pour appliquer (sudo reboot)',
+    rebootNote: 'Enregistré — redémarrez le Pi pour appliquer.',
+    bootRebootNow: 'Redémarrer le Pi maintenant',
+    bootRebooting: 'Redémarrage du Pi en cours…',
   },
 }
