@@ -579,17 +579,41 @@ onUnmounted(() => {
 
     <h2 v-if="store.downloads?.completed.length" class="mb-2 text-sm text-slate-400">{{ t('podcast.downloadedTitle') }}</h2>
     <ul v-if="store.downloads?.completed.length" class="divide-y divide-slate-800 overflow-hidden rounded-lg border border-slate-800">
-      <li v-for="completed in store.downloads.completed" :key="completed.episode_id" class="flex items-center justify-between gap-2 bg-slate-900 px-3 py-2 sm:px-4">
-        <div class="min-w-0">
-          <p class="truncate text-sm text-slate-100">{{ completed.episode?.title ?? completed.episode_id }}</p>
-          <p class="text-xs text-slate-500">
-            {{ fmtBytes(completed.bytes) }} · {{ fmtDate(completed.downloaded_at) }}
-            <span v-if="completed.episode" class="text-slate-600">· {{ completed.episode.podcast_title }}</span>
-          </p>
+      <li v-for="completed in store.downloads.completed" :key="completed.episode_id" class="bg-slate-900 px-3 py-2 sm:px-4">
+        <!-- Même gabarit que la liste des épisodes : les boutons
+             passent sous le titre sur mobile. -->
+        <div class="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between sm:gap-2">
+          <div class="min-w-0">
+            <p class="truncate text-sm text-slate-100">{{ completed.episode?.title ?? completed.episode_id }}</p>
+            <p class="text-xs text-slate-500">
+              {{ fmtBytes(completed.bytes) }} · {{ fmtDate(completed.downloaded_at) }}
+              <span v-if="completed.episode" class="text-slate-600">· {{ completed.episode.podcast_title }}</span>
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-1 sm:shrink-0 sm:justify-end">
+            <button
+              type="button"
+              class="rounded bg-slate-800 px-2 py-1 text-xs text-slate-100 hover:bg-slate-700"
+              :title="t('podcast.playNow')"
+              @click="store.play(completed.episode_id)"
+            >▶</button>
+            <button
+              type="button"
+              class="rounded bg-slate-800 px-2 py-1 text-xs text-slate-100 hover:bg-slate-700"
+              :title="t('podcast.enqueue')"
+              @click="store.enqueue(completed.episode_id)"
+            >{{ t('podcast.enqueueShort') }}</button>
+            <button
+              type="button"
+              class="rounded bg-slate-800 px-2 py-1 text-xs text-slate-100 hover:bg-slate-700"
+              :title="t('podcast.enqueueNext')"
+              @click="store.enqueueNext(completed.episode_id)"
+            >{{ t('podcast.nextShort') }}</button>
+            <button type="button" class="rounded px-1.5 py-1 text-xs text-slate-500 hover:text-red-300" :title="t('podcast.deleteDownload')" @click="store.deleteDownload(completed.episode_id)">
+              ×
+            </button>
+          </div>
         </div>
-        <button type="button" class="shrink-0 rounded px-1.5 py-1 text-xs text-slate-500 hover:text-red-300" :title="t('podcast.deleteDownload')" @click="store.deleteDownload(completed.episode_id)">
-          ×
-        </button>
       </li>
     </ul>
     <p v-else-if="!store.downloads?.active.length" class="rounded-lg border border-slate-800 bg-slate-900 p-6 text-center text-sm text-slate-500">

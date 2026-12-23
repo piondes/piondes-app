@@ -1,0 +1,184 @@
+# PiOndes — images SD prêtes à flasher (rpi-imager).
+#
+# NE SE DÉCLENCHE QUE SUR LA BRANCHE `release-image` (choix validé) :
+# pousser cette branche construit les deux images, puis publie une
+# release GitHub `image-v<version>` (les artefacts expirent, les
+# releases non) contenant les images + os_list.json (format
+# rpi-imager). workflow_dispatch permet de tester manuellement depuis
+# une branche de travail sans publier.
+#
+# Les deux architectures tournent sur runner ARM (ubuntu-24.04-arm,
+# gratuit sur dépôt public) : aarch64 natif, armhf émulé par
+# qemu-arm-static (paquet classique de 24.04 — ubuntu-latest 26.04
+# l'a renommé).
+
+name: release-image
+
+on:
+  push:
+    branches: [release-image]
+  workflow_dispatch:
+    inputs:
+      piondes_version:
+        description: "Version de piondes à embarquer (ex. 0.7.8 ; vide = dernière release)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    name: Résoudre la version piondes
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Dernière release v* (ou version explicite)
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.piondes_version }}
+        run: |
+          if [ -n "$INPUT_VERSION" ]; then
+            version="$INPUT_VERSION"
+          else
+            # Première release dont le tag est vX.Y.Z — jamais les tags
+            # image-v* (les releases d'images ne sont pas des releases
+            # logicielles).
+            version=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=30" \
+              --jq '[.[].tag_name | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))][0]')
+            version="${version#v}"
+          fi
+          if [ -z "$version" ]; then
+            echo "erreur : aucune release v* trouvée" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Version piondes : $version"
+
+  build:
+    name: Image ${{ matrix.arch }}
+    needs: resolve
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [aarch64, armhf]
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v4
+
+      - name: Dépendances (montage, qemu pour armhf, compression)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-user-static binfmt-support rsync xz-utils e2fsprogs
+
+      - name: Construire l'image ${{ matrix.arch }}
+        env:
+          PINDES_VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          args=(--arch "${{ matrix.arch }}" --workdir "$RUNNER_TEMP/image-build")
+          if [ -n "$PINDES_VERSION" ]; then
+            args+=(--piondes-version "$PINDES_VERSION")
+          fi
+          sudo install/image/build-image.sh "${args[@]}"
+          sudo mv "$RUNNER_TEMP/image-build"/piondes-*.img.xz "$RUNNER_TEMP/" 2>/dev/null || true
+          sudo mv "$RUNNER_TEMP/image-build"/*.sha256 "$RUNNER_TEMP/" 2>/dev/null || true
+
+      - name: Publier les artefacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: piondes-image-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/piondes-*.img.xz
+            ${{ runner.temp }}/piondes-*.img.xz.sha256
+          retention-days: 14
+          if-no-files-found: error
+
+  publish:
+    name: Release image-v${{ needs.resolve.outputs.version }}
+    needs: [resolve, build]
+    # Publication uniquement sur push de release-image : un
+    # workflow_dispatch depuis une branche de test ne publie rien.
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    timeout-minutes: 30
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v4
+
+      - name: Télécharger les images construites
+        uses: actions/download-artifact@v4
+        with:
+          pattern: piondes-image-*
+          merge-multiple: true
+          path: images
+
+      - name: Générer os_list.json (format rpi-imager)
+        run: |
+          version="${{ needs.resolve.outputs.version }}"
+          python3 install/image/make-oslist.py \
+            --version "$version" \
+            --aarch64  "images/piondes-${version}-aarch64.img.xz" \
+            --armhf    "images/piondes-${version}-armhf.img.xz" \
+            --tag "image-v${version}" \
+            --out images/os_list.json
+
+      - name: Créer la release image-v${{ needs.resolve.outputs.version }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          tag="image-v${VERSION}"
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY"; then
+            echo "Release $tag existante : remplacement des assets."
+          else
+            cat > /tmp/release-notes.md <<EOF
+          Images SD PiOndes ${VERSION} (aarch64 + armhf), prêtes à
+          flasher avec Raspberry Pi Imager.
+
+          Flash : rpi-imager --repo https://github.com/${GITHUB_REPOSITORY}/releases/download/images-latest/os_list.json
+          (ou liste personnalisée dans l'écran « Choose OS »).
+
+          Personnalisez bien utilisateur, mot de passe, WiFi et clé SSH
+          dans rpi-imager : le service piondes-firstboot attend
+          l'utilisateur créé au flashage pour installer le service
+          utilisateur piondes.
+          EOF
+            gh release create "$tag" -R "$GITHUB_REPOSITORY" \
+              --title "PiOndes images v${VERSION}" \
+              --notes-file /tmp/release-notes.md
+          fi
+          # --clobber : re-pusher release-image régénère la même version.
+          gh release upload "$tag" -R "$GITHUB_REPOSITORY" \
+            images/piondes-*.img.xz images/piondes-*.img.xz.sha256 images/os_list.json \
+            --clobber
+
+      - name: Pointer images-latest vers os_list.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          # Release à tag fixe : l'URL du os_list.json est stable
+          # (utile pour rpi-imager --repo) quel que soit le numéro de
+          # version. Le tag n'est pas un semver « vX.Y.Z » : il ne
+          # perturbe ni /releases/latest ni la résolution de version.
+          tag="images-latest"
+          if ! gh release view "$tag" -R "$GITHUB_REPOSITORY"; then
+            cat > /tmp/notes.md <<EOF
+          Release technique : ne contient que os_list.json, toujours à
+          jour avec la dernière version des images SD PiOndes.
+
+          À utiliser avec :
+          rpi-imager --repo https://github.com/${GITHUB_REPOSITORY}/releases/download/images-latest/os_list.json
+          EOF
+            gh release create "$tag" -R "$GITHUB_REPOSITORY" \
+              --title "PiOndes — images SD (liste rpi-imager)" \
+              --notes-file /tmp/notes.md
+          fi
+          gh release upload "$tag" -R "$GITHUB_REPOSITORY" images/os_list.json --clobber

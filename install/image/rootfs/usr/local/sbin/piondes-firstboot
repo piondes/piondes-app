@@ -1,0 +1,87 @@
+#!/bin/sh
+# piondes-firstboot — lie l'image PiOndes à l'utilisateur créé au
+# flashage par Raspberry Pi Imager (personnalisation : utilisateur,
+# mot de passe, clé SSH, WiFi).
+#
+# L'image est construite sans utilisateur : tout ce qui dépend du nom
+# de l'utilisateur (sudoers NOPASSWD, linger, service utilisateur) se
+# met en place ici, au premier démarrage, une fois que la
+# personnalisation rpi-imager a créé le compte. Le service se
+# désactive ensuite : un seul passage.
+
+set -eu
+
+MARKER=/var/lib/piondes/firstboot-done
+
+if [ -f "$MARKER" ]; then
+    exit 0
+fi
+
+# --- Attendre l'utilisateur (créé par la personnalisation rpi-imager,
+#     avant ce service ou pendant — 10 minutes de marge réseau/WiFi).
+USER_NAME=""
+i=0
+while [ "$i" -lt 120 ]; do
+    USER_NAME="$(awk -F: \
+        '$3 >= 1000 && $3 < 60000 && $7 !~ /(nologin|false|sync)/ {print $1; exit}' \
+        /etc/passwd)"
+    [ -n "$USER_NAME" ] && break
+    sleep 5
+    i=$((i + 1))
+done
+
+if [ -z "$USER_NAME" ]; then
+    echo "piondes-firstboot : aucun utilisateur trouvé — relance au prochain boot" >&2
+    # Pas de marqueur : réessayer après un redémarrage.
+    exit 1
+fi
+
+echo "piondes-firstboot : liaison à l'utilisateur ${USER_NAME}"
+
+# --- Helpers root sans mot de passe (même entrée que install.sh) :
+#    réglages DAC (config.txt), arrêt propre, mise à jour du binaire.
+echo "${USER_NAME} ALL=(root) NOPASSWD: /usr/local/bin/piondes-boot-config, /usr/local/bin/piondes-power, /usr/local/bin/piondes-update" \
+    > /etc/sudoers.d/piondes
+chmod 0440 /etc/sudoers.d/piondes
+visudo -cf /etc/sudoers.d/piondes
+
+# --- Configuration initiale si absente (le serveur complète les
+#     valeurs par défaut au premier lancement).
+USER_HOME="$(getent passwd "$USER_NAME" | cut -d: -f6)"
+CONFIG_DIR="${USER_HOME}/.config/piondes"
+mkdir -p "$CONFIG_DIR"
+if [ ! -f "${CONFIG_DIR}/config.toml" ]; then
+    install -m 0600 -o "$USER_NAME" \
+        /usr/local/share/piondes/config.example.toml \
+        "${CONFIG_DIR}/config.toml"
+fi
+chown -R "$USER_NAME:$USER_NAME" "$CONFIG_DIR"
+
+# --- Session utilisateur au boot, sans login (même logique que
+#     install.sh : PipeWire et piondes vivent dans la session).
+loginctl enable-linger "$USER_NAME"
+
+# --- Attendre le gestionnaire de session (user@UID) et son bus,
+#     puis activer le service utilisateur global.
+USER_ID="$(id -u "$USER_NAME")"
+i=0
+while [ "$i" -lt 60 ]; do
+    [ -e "/run/user/${USER_ID}/bus" ] && break
+    sleep 2
+    i=$((i + 1))
+done
+
+if [ -e "/run/user/${USER_ID}/bus" ]; then
+    runuser -u "$USER_NAME" -- \
+        env XDG_RUNTIME_DIR="/run/user/${USER_ID}" \
+            DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${USER_ID}/bus" \
+        systemctl --user enable --now piondes.service
+else
+    echo "piondes-firstboot : bus utilisateur absent — relance au prochain boot" >&2
+    exit 1
+fi
+
+mkdir -p /var/lib/piondes
+touch "$MARKER"
+systemctl disable --now piondes-firstboot.service
+echo "piondes-firstboot : terminé — piondes démarre avec la session ${USER_NAME}"

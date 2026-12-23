@@ -48,7 +48,7 @@
     # Priorité : piondes_binary (fichier local) > piondes_release > compilation
     # sur le Pi (piondes_release vide). Mettre à jour à chaque nouvelle
     # release, ou surcharger par -e piondes_release=v0.7.7.
-    piondes_release: "v0.7.7"
+    piondes_release: "v0.7.8"
     # Somme de contrôle optionnelle (SHA256SUMS de la release) ; vide = pas
     # de vérification.
     piondes_release_sha256: ""
