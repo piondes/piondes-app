@@ -1,4 +1,4 @@
-# Installing PiOndes — Raspberry Pi OS Trixie (Debian 13)
+# Installing PiOndes
 
 French version: [INSTALL_FR.md](INSTALL_FR.md).
 
@@ -17,7 +17,7 @@ For the general architecture, see the [README](README.md).
 
 | Item | Role | Required |
 |---|---|---|
-| Raspberry Pi 2 to 5 (prebuilt image) — other ARM boards: Trixie Lite 32/64-bit OS | host | yes |
+| Raspberry Pi 2 to 5 (prebuilt image) — other ARM boards: Debian 13 Trixie 32/64-bit OS | host | yes |
 | RTL-SDR RTL2832U dongle (e.g. RTL2832U + R820T2) | DAB+ radio | for DAB+ |
 | I2S DAC HAT (HiFiBerry, IQaudio, Allo…) | quality audio output | recommended |
 | Spotify Premium account | Spotify Connect | for Spotify |
@@ -84,7 +84,7 @@ Two playbooks (`ansible.builtin` collection only):
   same tasks, **armhf** Snapcast `.deb` packages, **arm32** Soloist
   tarball and the welle-cli compilation patch for armhf.
 
-**Brand-new Pi — SSH host key**: Ansible fails with
+**Brand-new board — SSH host key**: Ansible fails with
 `Host key verification failed` until the Pi's key is in
 `~/.ssh/known_hosts` (no interactive prompt, and `ssh-askpass` is not
 installed). Two options:
@@ -241,14 +241,14 @@ manual binary update.
 
 ## 4. Development
 
-The Ansible path is enough to install; this section gathers the
-manual path (OS preparation tool by tool, compiling on the Pi,
+The prebuilt image (or the Ansible playbook) is enough to install;
+this section gathers the manual path (OS preparation tool by tool, compiling on the Pi,
 cross-compiling from a PC) and build details.
 
 ### 4.1 Manual OS preparation (without Ansible)
 
 Manual equivalent of what the playbook does, for a freshly flashed
-Pi. On first boot:
+board. On first boot:
 
 ```sh
 sudo apt update && sudo apt full-upgrade -y

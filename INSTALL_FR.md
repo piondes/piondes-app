@@ -1,4 +1,4 @@
-# Installation de PiOndes — Raspberry Pi OS Trixie (Debian 13)
+# Installation de PiOndes
 
 Version anglaise : [INSTALL.md](INSTALL.md).
 
@@ -18,7 +18,7 @@ Pour l'architecture générale, voir le [README](README_FR.md).
 
 | Élément | Rôle | Obligatoire |
 |---|---|---|
-| Raspberry Pi 2 à 5 (image préconstruite) — autres cartes ARM : OS Trixie Lite 32/64 bits | hôte | oui |
+| Raspberry Pi 2 à 5 (image préconstruite) — autres cartes ARM : Debian 13 Trixie 32/64 bits | hôte | oui |
 | Dongle RTL-SDR RTL2832U (ex. RTL2832U + R820T2) | radio DAB+ | pour le DAB+ |
 | DAC I2S type HAT (HiFiBerry, IQaudio, Allo…) | sortie audio de qualité | recommandé |
 | Compte Spotify Premium | Spotify Connect | pour Spotify |
@@ -86,7 +86,7 @@ Deux playbooks (collection `ansible.builtin` uniquement) :
   mêmes tâches, paquets Snapcast `.deb` **armhf**, tarball Soloist
   **arm32** et patch de compilation welle-cli pour armhf.
 
-**Pi flambant neuf — clé d'hôte SSH** : Ansible échoue avec
+**Carte flambant neuve — clé d'hôte SSH** : Ansible échoue avec
 `Host key verification failed` tant que la clé du Pi n'est pas dans
 `~/.ssh/known_hosts` (pas de prompt interactif, et `ssh-askpass` n'est
 pas installé). Deux options :
@@ -224,7 +224,7 @@ dédiée), puis redémarre ; la page se recharge automatiquement. C'est
 le chemin recommandé.
 
 Sinon, relancez le playbook Ansible avec la release voulue
-(`-e piondes_release=v0.7.11`), ou voir la section Développement pour
+(`-e piondes_release=v0.7.11`), ou voyez la section Développement pour
 une mise à jour manuelle du binaire.
 
 ## 3. Dépannage
@@ -245,14 +245,14 @@ une mise à jour manuelle du binaire.
 
 ## 4. Développement
 
-Le chemin Ansible suffit pour installer ; cette section regroupe le
-chemin manuel (préparation de l'OS outil par outil, compilation sur le
+L'image préconstruite (ou le playbook Ansible) suffit pour installer ;
+cette section regroupe le chemin manuel (préparation de l'OS outil par outil, compilation sur le
 Pi, cross-compilation depuis un PC) et les détails de build.
 
 ### 4.1 Préparation manuelle de l'OS (sans Ansible)
 
-Équivalent manuel de ce que fait le playbook, pour un Pi fraîchement
-flashé. Au premier démarrage :
+Équivalent manuel de ce que fait le playbook, pour une carte
+fraîchement flashée. Au premier démarrage :
 
 ```sh
 sudo apt update && sudo apt full-upgrade -y
