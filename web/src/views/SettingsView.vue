@@ -612,7 +612,8 @@ async function save() {
     </span>
   </section>
 
-  <section :aria-label="t('settings.updateTitle')" class="mt-4 rounded-lg border border-slate-800 p-4">
+  <!-- id « update » : cible du bandeau de mise à jour (App.vue). -->
+  <section id="update" :aria-label="t('settings.updateTitle')" class="mt-4 scroll-mt-20 rounded-lg border border-slate-800 p-4">
     <h2 class="text-base font-medium text-slate-200">{{ t('settings.updateTitle') }}</h2>
     <p class="mt-1 text-xs text-slate-400">
       {{ t('settings.updateHint') }}

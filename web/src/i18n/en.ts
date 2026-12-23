@@ -120,6 +120,10 @@ export default {
   app: {
     menu: '← Menu',
     settings: 'Settings',
+    updateBanner: 'New version {version} available.',
+    updateBannerShort: 'v{version} available.',
+    updateBannerAction: 'Update now',
+    updateBannerDismiss: 'Hide banner',
     volume: 'Vol.',
     volumeDown: 'Volume down',
     volumeUp: 'Volume up',
