@@ -69,6 +69,24 @@ chown -R "$USER_NAME:$USER_NAME" "$CONFIG_DIR"
 # flash réel du .38).
 chown "$USER_NAME:$USER_NAME" "${USER_HOME}/.config"
 
+# --- WirePlumber headless (identique à install/install.sh) : sans
+#     session seat, le monitor BlueZ ne démarre pas et aucun endpoint
+#     A2DP n'est enregistré — le Bluetooth serait injoignable.
+WP_CONF_DIR="${USER_HOME}/.config/wireplumber/wireplumber.conf.d"
+mkdir -p "$WP_CONF_DIR"
+cat > "${WP_CONF_DIR}/50-bluez.conf" <<'WP_EOF'
+wireplumber.profiles = {
+  main = {
+    monitor.bluez.seat-monitoring = disabled
+  }
+}
+
+monitor.bluez.properties = {
+  bluez5.enable-hfphsp = false
+}
+WP_EOF
+chown -R "$USER_NAME:$USER_NAME" "$WP_CONF_DIR"
+
 # --- Session utilisateur au boot, sans login (même logique que
 #     install.sh : PipeWire et piondes vivent dans la session).
 loginctl enable-linger "$USER_NAME"
