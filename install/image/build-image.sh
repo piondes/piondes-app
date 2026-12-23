@@ -65,7 +65,10 @@ WELLE_VERSION="v2.7"
 SHAIRPORT_REPO="https://github.com/mikebrady/shairport-sync.git"
 SHAIRPORT_VERSION="5.9"
 
-PIONDES_REPO_API="https://api.github.com/repos/piondes/piondes-app/releases/latest"
+# Liste des releases (et non /releases/latest) : les tags image-v*
+# (releases d'images SD) ne sont pas des releases logicielles et ne
+# doivent jamais être retenus.
+PIONDES_REPO_API="https://api.github.com/repos/piondes/piondes-app/releases?per_page=30"
 PIONDES_DL="https://github.com/piondes/piondes-app/releases/download"
 
 ARCH=""
@@ -132,10 +135,11 @@ if [ "$(uname -m)" != "$ARCH" ]; then
   [ -x "$QEMU_BIN" ] || { echo "erreur : $QEMU_BIN absent — installer qemu-user-static" >&2; exit 1; }
 fi
 
-# Version de piondes : explicite ou dernière release.
+# Version de piondes : explicite ou dernière release vX.Y.Z.
 if [ "$PIONDES_VERSION" = "latest" ]; then
   PIONDES_VERSION="$(curl -fsSL "$PIONDES_REPO_API" \
-    | sed -n 's/.*"tag_name": "\([^"]*\)".*/\1/p' | head -1)"
+    | grep -o '"tag_name": "v[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*"' | head -1 \
+    | sed 's/.*"tag_name": "//;s/"$//')"
   PIONDES_VERSION="${PIONDES_VERSION#v}"
   [ -n "$PIONDES_VERSION" ] || { echo "erreur : version piondes introuvable (API GitHub)" >&2; exit 1; }
 fi

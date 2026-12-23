@@ -13,24 +13,38 @@ l'utilisateur créé au flashage.
 
 - `build-image.sh` — l'orchestrateur (à lire : l'en-tête documente
   chaque étape).
+- `make-oslist.py` — génère `os_list.json` (format rpi-imager) à
+  partir des images construites.
 - `rootfs/` — l'overlay injecté : service utilisateur global
   `piondes.service`, service first-boot `piondes-firstboot.service` +
   son script.
 - `.github/workflows/release-image.yml` — le build en CI.
 
-## Construire
+## Construire et publier
 
-Le build ne se déclenche **que sur la branche `release-image`**
-(pousser cette branche = construire et publier les deux images en
-artefacts). Le workflow accepte aussi `workflow_dispatch` pour tester
-manuellement depuis une branche de travail.
+Le build ne se déclenche **que sur la branche `release-image`**.
+Pousser cette branche :
+
+1. construit les deux images (aarch64 + armhf) et les expose en
+   artefacts (14 jours, pour débogage) ;
+2. publie une release GitHub **`image-v<version>`** — permanente,
+   contrairement aux artefacts — contenant les `.img.xz`, leurs
+   `.sha256` et `os_list.json` ;
+3. met à jour `os_list.json` de la release à tag fixe
+   **`images-latest`**, dont l'URL est stable quel que soit le
+   numéro de version.
+
+La version embarquée est la dernière release `vX.Y.Z` du dépôt (jamais
+les tags `image-v*`, qui sont des releases d'images) ; le
+`workflow_dispatch` permet de tester depuis une branche de travail
+avec une version explicite, sans rien publier.
 
 En local :
 
 ```sh
 sudo apt install qemu-user-static binfmt-support rsync xz-utils e2fsprogs
-sudo install/image/build-image.sh --arch aarch64            # dernière release
-sudo install/image/build-image.sh --arch armhf --piondes-version 0.7.7
+sudo install/image/build-image.sh --arch aarch64            # dernière release vX.Y.Z
+sudo install/image/build-image.sh --arch armhf --piondes-version 0.7.8
 ```
 
 Sortie : `piondes-<version>-<arch>.img.xz` + `.sha256`.
@@ -68,14 +82,31 @@ Spécificités image (différences avec l'installation Ansible) :
 
 ## Flasher
 
-1. Raspberry Pi Imager → *Choose OS* → *Use custom* → l'image
-   `piondes-<version>-<arch>.img.xz` (aarch64 pour Pi 3/4/5, armhf
-   pour Pi 1/2).
-2. Roue crantée : utilisateur + mot de passe, SSH (clé recommandée),
-   WiFi, hostname. **L'utilisateur créé ici est celui auquel
-   l'image se lie au premier boot.**
-3. Flasher, démarrer, attendre ~1 minute (first-boot) → l'interface
-   répond sur `http://<ip-du-pi>:8080/`.
+Deux chemins :
+
+**A. Depuis Raspberry Pi Imager (recommandé)** — PiOndes apparaît dans
+la liste des OS :
+
+```sh
+rpi-imager --repo https://github.com/piondes/piondes-app/releases/download/images-latest/os_list.json
+```
+
+Puis *Choose Device* (Pi 5/4/3 pour la 64 bits, Pi 2/3/4/5 pour la
+32 bits), *Choose OS* → PiOndes. Le JSON est régénéré à chaque build
+(hashes et tailles calculés par `make-oslist.py`), `init_format` vaut
+`cloudinit-rpi` comme les images officielles Trixie — la
+personnalisation (utilisateur, WiFi, SSH) s'appuie sur le mécanisme de
+l'image de base, que `piondes-firstboot` attend.
+
+**B. Image personnalisée** — *Choose OS* → *Use custom* → l'image
+`piondes-<version>-<arch>.img.xz` (aarch64 pour Pi 3/4/5, armhf pour
+Pi 2+ : le binaire piondes est armv7, pas armv6).
+
+Dans les deux cas, roue crantée : utilisateur + mot de passe, SSH
+(clé recommandée), WiFi, hostname. **L'utilisateur créé ici est celui
+auquel l'image se lie au premier boot.** Flasher, démarrer, attendre
+~1 minute (first-boot) → l'interface répond sur
+`http://<ip-du-pi>:8080/`.
 
 Vérification du téléchargement : `sha256sum -c
 piondes-<version>-<arch>.img.xz.sha256`.
@@ -89,18 +120,18 @@ piondes-<version>-<arch>.img.xz.sha256`.
   jour depuis l'indicateur de l'IHM (helper `piondes-update`).
 - **Composants compilés** (welle-cli, shairport-sync) : mêmes
   versions/pins que les playbooks — garder les deux en phase.
-- **Mise à jour de l'image** : pousser la branche `release-image`.
+- **Mise à jour de l'image** : pousser la branche `release-image`
+  (resynchronisée depuis `main`). La release `image-v<version>` est
+  recréée si besoin, les assets remplacés (`--clobber`).
 
 ## Limites connues (MVP)
 
-- Publication en **artefacts de workflow** (14 jours) — pas encore de
-  release GitHub dédiée ni de catalogue `os_list_v3.json` pour faire
-  apparaître « PiOndes » directement dans la liste des OS de
-  rpi-imager : étape suivante quand la chaîne est validée sur Pi
-  réel.
 - Compilation armhf sous qemu : lente (~1 h en CI). L'optimisation
   (artefacts `.deb` préconstruits réutilisés par les deux canaux)
   viendra si le temps de build gêne.
 - Pas encore de test automatisé post-flash : la validation
-  matérielle (Pi 1/2 et 3/4/5, service démarré sans login, DAB+ sur
+  matérielle (Pi 2 et 3/4/5, service démarré sans login, DAB+ sur
   armhf) reste manuelle.
+- L'image armhf ne couvre pas le Pi 1 (armv6) : le binaire piondes
+  est compilé pour armv7 (Pi 2 minimum), comme le workflow de
+  release.
