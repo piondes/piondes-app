@@ -5,11 +5,11 @@ Version anglaise : [INSTALL.md](INSTALL.md).
 Mise en service d'un Raspberry Pi : on flashe **l'image PiOndes
 préconstruite** (Raspberry Pi OS Lite avec tout déjà installé) avec
 [Raspberry Pi Imager](https://www.raspberrypi.com/software/) — pas
-d'Ansible, pas de compilation sur le Pi. Pour **d'autres cartes
-ARM** (Banana Pi, Orange Pi…), partez d'une image **Debian 13
-Trixie** pour votre carte et provisionnez avec un playbook
-**Ansible** : PipeWire,
-Snapcast, welle-cli, Soloist, mpv et le serveur piondes. Le chemin
+d'Ansible, pas de compilation sur le Pi. Le playbook **Ansible** est
+l'alternative pour un Raspberry Pi **déjà en place en serveur** (pas
+besoin de reflasher) et pour **d'autres cartes ARM** (Banana Pi,
+Orange Pi…) à partir d'une image **Debian 13 Trixie** : il installe
+PipeWire, Snapcast, welle-cli, Soloist, mpv et le serveur piondes. Le chemin
 manuel (compilation, cross-compilation, install.sh) est décrit en
 fin de document dans la **Méthode 3 (développement)** ([§4](#4-méthode-3-développement)).
 Pour l'architecture générale, voir le [README](README_FR.md).
@@ -34,8 +34,9 @@ Trois chemins, dans l'ordre recommandé :
 
 - **Méthode 1 (recommandée)** — flasher l'image préconstruite avec
   Raspberry Pi Imager, rien à installer à la main ([§2.1](#21-méthode-1-recommandée--flasher-limage-piondes)) ;
-- **Méthode 2 (avancée)** — Debian 13 Trixie + playbook Ansible, pour
-  les autres cartes ARM et les installations personnalisées ([§2.2](#22-méthode-2-avancée--autres-cartes-arm-provisionner-avec-ansible)) ;
+- **Méthode 2 (avancée)** — playbook Ansible, pour un Raspberry Pi
+déjà en place en serveur et pour les autres cartes ARM
+  ([§2.2](#22-méthode-2-avancée--autres-cartes-arm-provisionner-avec-ansible)) ;
 - **Méthode 3 (développement)** — construction manuelle, pour
   contribuer ([§4](#4-méthode-3-développement)).
 
@@ -94,9 +95,12 @@ l'URL `--repo`) ; contenu et détails de construction :
 
 ### 2.2 Méthode 2 (avancée) — autres cartes ARM, provisionner avec Ansible
 
-L'image préconstruite cible le matériel Raspberry Pi. Pour une autre
-carte ARM (Banana Pi, Orange Pi…), partez d'une image **Debian 13
-Trixie** pour votre carte (image du fabricant ou de la
+L'image préconstruite cible le matériel Raspberry Pi. Cette
+méthode convient aussi à un Raspberry Pi **déjà en place** — une
+machine qui tourne en serveur et que vous ne voulez pas reflasher :
+le playbook provisionne PiOndes sur le système existant. Pour une
+autre carte ARM (Banana Pi, Orange Pi…), partez d'une image
+**Debian 13 Trixie** pour votre carte (image du fabricant ou de la
 distribution) et laissez un playbook installer le reste.
 
 Deux playbooks (collection `ansible.builtin` uniquement) :
