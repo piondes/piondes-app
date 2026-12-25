@@ -7,8 +7,8 @@ use axum::{
 };
 use serde::Deserialize;
 
-use super::{ApiError, AppState};
-use crate::sources::spotify::{SpotifyError, SpotifyState};
+use super::{ws::Event, ApiError, AppState};
+use crate::sources::spotify::{InstallError, InstallReport, SpotifyError, SpotifyState};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -25,6 +25,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/spotify/shuffle", post(spotify_shuffle))
         .route("/api/spotify/repeat", post(spotify_repeat))
         .route("/api/spotify/activate", post(spotify_activate))
+        .route("/api/spotify/soloist/install", post(soloist_install))
 }
 
 #[utoipa::path(
@@ -288,6 +289,64 @@ pub(crate) async fn spotify_activate(
     State(state): State<AppState>,
 ) -> Result<Json<SpotifyState>, ApiError> {
     Ok(Json(state.spotify.command("activate", None).await?))
+}
+
+/// Télécharge Soloist depuis le CDN officiel de Spotify (sans root,
+/// vers `~/.local/bin/soloist`), met à jour `soloist_path` dans la
+/// configuration, puis démarre Soloist si la clé d'API est configurée.
+/// Les builds Soloist expirent 90 jours après leur construction : ce
+/// point d'entrée sert aussi au re-téléchargement depuis l'UI.
+#[utoipa::path(
+    post,
+    path = "/api/spotify/soloist/install",
+    tag = "spotify",
+    description = "Télécharge Soloist depuis le CDN officiel de Spotify (sans root, vers ~/.local/bin/soloist), met à jour soloist_path dans la configuration, puis démarre Soloist si la clé d'API est configurée.",
+    responses(
+        (status = 200, description = "Soloist installé", body = InstallReport),
+        (status = 400, description = "Architecture non supportée"),
+        (status = 503, description = "Téléchargement échoué")
+    )
+)]
+pub(crate) async fn soloist_install(
+    State(state): State<AppState>,
+) -> Result<Json<InstallReport>, ApiError> {
+    let http = crate::sources::podcast::feed::http_client();
+    let path = crate::sources::spotify::install::install(&http).await?;
+
+    // Le chemin d'installation (sans root) remplace l'ancien : la
+    // configuration doit suivre et persister.
+    {
+        let mut config = state.config.write().await;
+        config.soloist_path = path.display().to_string();
+        if let Err(err) = config.save(&state.config_path) {
+            return Err(ApiError::Persist(err.to_string()));
+        }
+    }
+
+    // Démarrage automatique seulement si Soloist est configuré : sans
+    // clé d'API il resterait « non connecté », l'utilisateur lance
+    // quand il veut depuis la page.
+    if state.config.read().await.soloist_api_key.is_some() {
+        let _ = state.spotify.start().await;
+    }
+
+    let _ = state.events.send(Event::ConfigChanged);
+    let _ = state.events.send(Event::SourceChanged);
+
+    let report = InstallReport {
+        path: path.display().to_string(),
+        version: crate::sources::spotify::install::version_of(&path).await,
+    };
+    Ok(Json(report))
+}
+
+impl From<InstallError> for ApiError {
+    fn from(err: InstallError) -> Self {
+        match &err {
+            InstallError::UnsupportedArch(_) => ApiError::Invalid(err.to_string()),
+            _ => ApiError::Unavailable(err.to_string()),
+        }
+    }
 }
 
 impl From<SpotifyError> for ApiError {

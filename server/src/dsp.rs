@@ -1406,6 +1406,7 @@ mod tests {
         let config = Arc::new(RwLock::new(crate::api::tests::test_config()));
         let spotify = Arc::new(crate::sources::spotify::SpotifyManager::new(
             config.clone(),
+            std::path::PathBuf::from("/tmp/piondes-test-config.toml"),
             events.clone(),
         ));
         let multiroom = MultiroomManager::new(

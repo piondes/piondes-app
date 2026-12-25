@@ -3,6 +3,7 @@ import { defineStore } from 'pinia'
 
 import {
   fetchSpotify,
+  installSoloist,
   spotifyActivate,
   spotifyNext,
   spotifyPause,
@@ -23,6 +24,10 @@ export const useSpotifyStore = defineStore('spotify', () => {
   const state = ref<SpotifyState | null>(null)
   const loading = ref(false)
   const error = ref<string | null>(null)
+  /** Téléchargement de Soloist en cours (page Spotify). */
+  const installing = ref(false)
+  /** Rapport du dernier téléchargement réussi (chemin, version). */
+  const installReport = ref<{ path: string; version: string | null } | null>(null)
 
   const isPlaying = computed(() => state.value?.status === 'playing' || state.value?.status === 'buffering')
 
@@ -90,6 +95,22 @@ export const useSpotifyStore = defineStore('spotify', () => {
     void run(spotifyActivate)
   }
 
+  /** Télécharge Soloist depuis le CDN officiel Spotify (sans root) et
+   * met à jour l'état : le serveur met à jour soloist_path dans la
+   * configuration et démarre Soloist si la clé d'API est configurée. */
+  async function install() {
+    installing.value = true
+    error.value = null
+    try {
+      installReport.value = await installSoloist()
+      await load()
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+    } finally {
+      installing.value = false
+    }
+  }
+
   /** Enregistre les paramètres Soloist ; redémarre Soloist s'il tourne.
    * N'envoie QUE les champs Soloist (patch partiel) : le serveur fusionne
    * avec l'état courant. Les champs texte vides deviennent null (sinon
@@ -129,8 +150,11 @@ export const useSpotifyStore = defineStore('spotify', () => {
     state,
     loading,
     error,
+    installing,
+    installReport,
     isPlaying,
     load,
+    install,
     start,
     stop,
     play,

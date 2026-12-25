@@ -63,9 +63,9 @@ DESCRIPTION = (
 # L'écran « CHOOSE DEVICE » de rpi-imager est alimenté par l'objet
 # top-level « imager » du même fichier (HWListModel) : sans lui, la
 # liste des appareils est vide. Reprend la liste officielle (tags et
-# icônes) ; Pi 1 / Zero restent proposés — l'image armhf (binaire
-# armv7) ne les matche pas, leur sélection affiche simplement aucun
-# OS. « No filtering » montre tout.
+# icônes), sans le Pi 1 ni le Zero (armv6) : ni la Trixie 32 bits de
+# Raspberry Pi OS ni le binaire piondes (armv7) ne les supportent.
+# « No filtering » montre tout.
 IMAGER_DEVICES = [
     {
         "name": "Raspberry Pi 5",
@@ -100,26 +100,10 @@ IMAGER_DEVICES = [
         "capabilities": [],
     },
     {
-        "name": "Raspberry Pi 1",
-        "tags": ["pi1-32bit"],
-        "icon": "https://downloads.raspberrypi.com/imager/icons/RPi_1B+.png",
-        "description": "Raspberry Pi 1 Model A / A+ / B / B+ and Compute Module 1",
-        "matching_type": "inclusive",
-        "capabilities": [],
-    },
-    {
         "name": "Raspberry Pi Zero 2 W",
         "tags": ["pi3-64bit", "pi3-32bit"],
         "icon": "https://downloads.raspberrypi.com/imager/icons/RPi_Zero_2_W.png",
         "description": "Raspberry Pi Zero 2 W",
-        "matching_type": "inclusive",
-        "capabilities": [],
-    },
-    {
-        "name": "Raspberry Pi Zero",
-        "tags": ["pi1-32bit"],
-        "icon": "https://downloads.raspberrypi.com/imager/icons/RPi_Zero.png",
-        "description": "Raspberry Pi Zero, Zero W, and Zero WH",
         "matching_type": "inclusive",
         "capabilities": [],
     },

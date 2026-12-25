@@ -1,66 +1,116 @@
-# Installing PiOndes — Raspberry Pi OS Trixie (Debian 13)
+# Installing PiOndes
 
 French version: [INSTALL_FR.md](INSTALL_FR.md).
 
-Setting up a Raspberry Pi: flash **Raspberry Pi OS Lite** (64-bit for
-a Pi 3/4/5, 32-bit for a Pi 1/2), then an **Ansible** playbook
-installs and configures everything else — PipeWire, Snapcast,
-welle-cli, Soloist, mpv and the piondes server. The manual path
-(compilation, cross-compilation, install.sh) is described at the end
-of this document in the **Development** section.
+Setting up a Raspberry Pi: flash the **prebuilt PiOndes image**
+(Raspberry Pi OS Lite with everything already installed) with
+[Raspberry Pi Imager](https://www.raspberrypi.com/software/) — no
+Ansible, no compilation on the Pi. The **Ansible** playbook is the
+alternative for a Raspberry Pi that is **already running as a server**
+(no reflash needed) and for **other ARM boards** (Banana Pi, Orange
+Pi…) starting from a **Debian 13 Trixie** image: it installs
+PipeWire, Snapcast, welle-cli, Soloist, mpv and the piondes server. The manual path (compilation,
+cross-compilation, install.sh) is described at the end of this
+document in **Method 3 (development)** ([§4](#4-method-3-development)).
 For the general architecture, see the [README](README.md).
 
 ## 1. Prerequisites
 
 | Item | Role | Required |
 |---|---|---|
-| Raspberry Pi 1 to 5 — Pi 1/2: Trixie Lite 32-bit OS; Pi 3/4/5: Trixie Lite 64-bit OS | host | yes |
+| Raspberry Pi 2 to 5 (prebuilt image) — other ARM boards: Debian 13 Trixie 32/64-bit OS | host | yes |
 | RTL-SDR RTL2832U dongle (e.g. RTL2832U + R820T2) | DAB+ radio | for DAB+ |
 | I2S DAC HAT (HiFiBerry, IQaudio, Allo…) | quality audio output | recommended |
 | Spotify Premium account | Spotify Connect | for Spotify |
 | An existing Snapcast server | multiroom | for multiroom |
-| Ansible on your PC (`pip install ansible` or distro package) | provisioning | yes |
+| Ansible on your PC (`pip install ansible` or distro package) | provisioning of other ARM boards | no (Raspberry Pi: prebuilt image) |
 
 The Pi needs network access (Ethernet or Wi-Fi): the web interface is
 served on port 8080.
 
 ## 2. Installation
 
-### 2.1 Flash the Raspberry Pi OS Lite image
+Three paths, in recommended order:
 
-With [Raspberry Pi Imager](https://www.raspberrypi.com/software/):
+- **Method 1 (recommended)** — flash the prebuilt image with
+  Raspberry Pi Imager: nothing to install by hand ([§2.1](#21-method-1-recommended--flash-the-piondes-image));
+- **Method 2 (advanced)** — Ansible playbook, for a Raspberry Pi
+  already running as a server and for other ARM boards
+  ([§2.2](#22-method-2-advanced--other-arm-boards-provision-with-ansible));
+- **Method 3 (development)** — manual build, for contributing
+  ([§4](#4-method-3-development)).
 
-- **Pi 3, 4, 5**: Raspberry Pi OS **Lite (Debian 13 Trixie) 64-bit**;
-- **Pi 1, 2**: Raspberry Pi OS **Lite (Debian 13 Trixie) 32-bit**.
+### 2.1 Method 1 (recommended) — flash the PiOndes image
 
-In the Imager, after choosing the image, click **Customise the OS**
-(gear icon / *EDIT SETTINGS*) and configure:
+The prebuilt image ships everything: Raspberry Pi OS Lite (Debian 13
+Trixie) plus PipeWire, Snapcast, welle-cli, shairport-sync
+and the piondes server — everything except **Soloist** (Spotify
+Connect): Spotify's terms forbid redistributing its binaries, and
+builds expire 90 days after their build date; the Spotify page of
+the interface downloads it in one click on first use. Step by step:
 
-- **General**: the **hostname** (e.g. `piondes-livingroom`), the
-  **username and its password** — this user becomes the piondes
-  service user —, locale and time zone;
-- **Services**: **SSH enabled**, preferably with your **public SSH
-  key** (paste the contents of `~/.ssh/id_ed25519.pub` or
-  `~/.ssh/id_rsa.pub`); without a key, enable password authentication
-  (the username/password from the General tab);
-- **Options**: the **Wi-Fi** if the Pi is not on Ethernet — SSID,
-  password and **country** (e.g. FR) — otherwise the Pi will be
-  unreachable on first boot.
+1. **Install** [Raspberry Pi Imager](https://www.raspberrypi.com/software/)
+   on your computer.
+2. **Launch it** with the PiOndes image list:
 
-On first boot, note the Pi's IP address (router or
-`ping <hostname>.local`). The public key configured here lets Ansible
-connect without `-k` (SSH password).
+```sh
+rpi-imager --repo https://github.com/piondes/piondes-app/releases/download/images-latest/os_list.json
+```
 
-### 2.2 Provision with Ansible
+3. **Choose the device** — your Raspberry Pi model — then the
+   **PiOndes** OS: **64-bit** for a Pi 3/4/5, **32-bit** for a Pi 2.
+   The Pi 1 and Zero are armv6: Raspberry Pi OS Trixie 32-bit does
+   not support them.
+4. **Customise the OS** (gear icon / *EDIT SETTINGS*) before writing:
+
+   - **General**: the **hostname** (e.g. `piondes-livingroom`), the
+     **username and its password** — this user becomes the piondes
+     service user —, locale and time zone;
+   - **Services**: **SSH enabled**, preferably with your **public SSH
+     key** (paste the contents of `~/.ssh/id_ed25519.pub` or
+     `~/.ssh/id_rsa.pub`);
+   - **Options**: the **Wi-Fi** if the Pi is not on Ethernet — SSID,
+     password and **country** (e.g. FR) — otherwise the Pi will be
+     unreachable on first boot.
+
+5. **Choose the storage** (the micro-SD card) and **write** the image;
+   wait for the write to finish, then insert the card into the Pi.
+6. **Power the Pi on**. On first boot, a dedicated service binds the
+   image to the user created at flash time (SSH keys, per-user
+   configuration) and starts the piondes service — allow **one to two
+   minutes**, after which the interface is up — and stays up across
+   reboots.
+7. **Find the IP address** of the Pi on the router page (or
+   `ping <hostname>.local`).
+8. **Open the interface**: `http://<pi-ip>:8080/` from any device on
+   the network; pick the language top right (FR/EN).
+9. **First checks** ([§2.3](#23-verification)): Settings page — every
+   tool must show "Installed"; the global volume slider proves
+   PipeWire is operational.
+
+The image is rebuilt and published for every release
+(`image-v<version>` release, plus the stable `images-latest` tag the
+`--repo` URL points at); contents and build details:
+[`install/image/README.md`](install/image/README.md).
+
+### 2.2 Method 2 (advanced) — other ARM boards, provision with Ansible
+
+The prebuilt image targets Raspberry Pi hardware. This method also
+suits a Raspberry Pi **already in place** — a box running as a
+server that you do not want to reflash: the playbook provisions
+PiOndes on the existing system. For another ARM board (Banana Pi,
+Orange Pi…), start from a **Debian 13 Trixie** image for your board
+(vendor or distro image) and let a playbook install the rest.
 
 Two playbooks (`ansible.builtin` collection only):
 
-- `install/ansible/piondes-aarch64.yml` — 64-bit Trixie (RPi 3/4/5);
-- `install/ansible/piondes-armhf.yml` — 32-bit Trixie (RPi 1/2): same
-  tasks, **armhf** Snapcast `.deb` packages, **arm32** Soloist tarball
-  and the welle-cli compilation patch for armhf.
+- `install/ansible/piondes-aarch64.yml` — 64-bit Trixie (aarch64
+  boards);
+- `install/ansible/piondes-armhf.yml` — 32-bit Trixie (armhf boards):
+  same tasks, **armhf** Snapcast `.deb` packages, **arm32** Soloist
+  tarball and the welle-cli compilation patch for armhf.
 
-**Brand-new Pi — SSH host key**: Ansible fails with
+**Brand-new board — SSH host key**: Ansible fails with
 `Host key verification failed` until the Pi's key is in
 `~/.ssh/known_hosts` (no interactive prompt, and `ssh-askpass` is not
 installed). Two options:
@@ -78,11 +128,11 @@ ANSIBLE_HOST_KEY_CHECKING=False ansible-playbook -i <pi-ip>, …
 Then, from the repository root:
 
 ```sh
-# 64-bit Pi (Pi 3/4/5):
+# 64-bit board:
 ansible-playbook -i <pi-ip>, install/ansible/piondes-aarch64.yml \
   -u <ssh-user> -K
 
-# 32-bit Pi (Pi 1/2):
+# 32-bit board:
 ansible-playbook -i <pi-ip>, install/ansible/piondes-armhf.yml -u <ssh-user> -K
 ```
 
@@ -97,8 +147,8 @@ passwords, everything can live in an inventory — see
 Without an SSH key, add `-k` (SSH password) or `ansible_ssh_pass`.
 
 **Variables**: `piondes_release` (GitHub release of the server,
-default `v0.5.1` — update it on each new release, or
-`-e piondes_release=v0.5.2`), `piondes_binary` (server binary already
+default `v0.7.11` — updated in the playbook on each new release, or
+overridden per run with `-e piondes_release=v0.7.10`), `piondes_binary` (server binary already
 compiled on the Ansible machine, takes priority over the release —
 handy to test a cross-compiled binary), `piondes_user` (default: SSH
 user), `piondes_reboot` (final Pi reboot, default `false`).
@@ -111,7 +161,7 @@ The playbook performs, in order:
 - **Snapcast** (GitHub v0.35.0 `.deb` with PipeWire, arm64 or armhf);
 - **Soloist** (official Spotify CDN tarball, arm64 or arm32);
 - **welle-cli**: clones welle.io v2.7, applies the armhf compilation
-  patch and flags (required on armhf — see Development), builds;
+  patch and flags (required on armhf — see §4.2), builds;
 - **piondes server**: GitHub release by default, or `piondes_binary`,
   or compiled on the Pi (`-e piondes_release=`);
 - **install.sh**: initial configuration
@@ -196,7 +246,7 @@ entry), then restarts; the page reloads automatically. This is the
 recommended path.
 
 Otherwise, re-run the Ansible playbook with the desired release
-(`-e piondes_release=v0.5.2`), or see the Development section for a
+(`-e piondes_release=v0.7.11`), or see Method 3 (development) for a
 manual binary update.
 
 ## 3. Troubleshooting
@@ -215,16 +265,16 @@ manual binary update.
 | Soloist "another session is running" | An orphan soloist survives a brutal stop; it is killed at piondes restart, otherwise `pkill -x soloist` |
 | Port 80 already taken / UNDOK does not see the server | piondes serves FSAPI on port 80 (required by UNDOK) thanks to the sysctl `net.ipv4.ip_unprivileged_port_start = 79` set by `install/install.sh` (`/etc/sysctl.d/99-piondes-fsapi.conf`); check `sysctl net.ipv4.ip_unprivileged_port_start` and that nothing occupies port 80 (`ss -ltn`) |
 
-## 4. Development
+## 4. Method 3 (development)
 
-The Ansible path is enough to install; this section gathers the
-manual path (OS preparation tool by tool, compiling on the Pi,
+The prebuilt image (or the Ansible playbook) is enough to install;
+this section gathers the manual path (OS preparation tool by tool, compiling on the Pi,
 cross-compiling from a PC) and build details.
 
 ### 4.1 Manual OS preparation (without Ansible)
 
 Manual equivalent of what the playbook does, for a freshly flashed
-Pi. On first boot:
+board. On first boot:
 
 ```sh
 sudo apt update && sudo apt full-upgrade -y
@@ -252,11 +302,14 @@ sudo install -m 0755 soloist /usr/local/bin/soloist
 sudo apt-get install -y mpv
 ```
 
-Soloist is not redistributable: the playbook and these commands
-download it from Spotify's official CDN. All its parameters (device
-name, API key, cache…) are configured in the interface, Spotify page;
-Soloist starts automatically with the server as soon as it is
-configured.
+Soloist is not redistributable: the playbook, these commands — or
+simply the interface, which downloads it in one click from the
+Spotify page into `~/.local/bin` without root — fetch it from
+Spotify's official CDN. All its parameters (device name, API key,
+cache…) are configured in the interface; Soloist starts
+automatically with the server as soon as it is configured. Builds
+expire 90 days after their build date: the interface detects the
+expiry (exit code 10) and re-downloads.
 
 ### 4.2 welle-cli (DAB+ radio) by hand
 
@@ -271,7 +324,7 @@ sudo apt install -y git build-essential cmake plocate libfaad-dev \
 git clone https://github.com/AlbrechtL/welle.io.git
 cd welle.io
 git checkout tags/v2.7
-# On a 32-bit Pi (armhf, Pi 1/2), two adjustments are required:
+# On a 32-bit Pi (armhf, Pi 2), two adjustments are required:
 # 1. libmpg123 (Trixie) only exports the _64 variant of
 #    mpg123_framebyframe_decode; welle.io forces the plain name via
 #    MPG123_NO_LARGENAME — remove that macro;

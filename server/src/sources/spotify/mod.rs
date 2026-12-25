@@ -7,12 +7,20 @@
 //!   lecture, morceau, position, volume, options) et maintient l'état ;
 //! - les commandes de l'UI partent sur des connexions ponctuelles.
 //!
-//! Le binaire Soloist n'est pas redistribuable : il est téléchargé depuis
-//! Spotify for Developers (credential d'appareil = clé d'API, configurable
-//! dans l'UI et masquée par l'API REST).
+//! Le binaire Soloist n'est pas redistribuable (terms Spotify) : il n'est
+//! ni embarqué dans l'image SD ni dans les releases, et se télécharge
+//! depuis le CDN officiel — en un clic depuis la page Spotify de l'UI
+//! (cf. `install`) ou via install.sh/playbook. Chaque build expire
+//! 90 jours après sa construction : le processus se termine alors avec
+//! le code de sortie 10 (cf. `SpotifyError::Expired`), le manager le
+//! re-télécharge et relance une fois avant de remonter l'erreur.
 
-mod protocol;
+pub mod install;
+pub mod protocol;
 
+pub use install::{InstallError, InstallReport, EXPIRED_EXIT_CODE};
+
+use std::path::PathBuf;
 use std::{sync::Arc, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
@@ -47,6 +55,8 @@ pub enum SpotifyError {
     NotRunning,
     #[error("commande rejetée par Soloist : {0}")]
     CommandRejected(String),
+    #[error("le build Soloist a expiré (90 jours) — re-téléchargez-le depuis la page Spotify")]
+    Expired,
 }
 
 /// La lecture vient-elle de démarrer ? Transition vers « playing » depuis
@@ -59,6 +69,9 @@ fn entered_playing(before: Option<&str>, after: Option<&str>) -> bool {
 /// WebSocket de ses événements et envoi des commandes.
 pub struct SpotifyManager {
     config: Arc<RwLock<Config>>,
+    /// Chemin du fichier de configuration : la réinstallation d'un
+    /// Soloist expiré met à jour `soloist_path` et doit persister.
+    config_path: PathBuf,
     events: broadcast::Sender<Event>,
     soloist: Mutex<Option<Child>>,
     state: Mutex<SpotifyState>,
@@ -67,6 +80,9 @@ pub struct SpotifyManager {
     /// jusqu'à 10 s, deux requêtes concurrentes ne doivent pas doubler
     /// le spawn (« another session » côté Soloist, référence perdue).
     starting: Mutex<()>,
+    /// Dernier échec de démarrage (message d'erreur), exposé par
+    /// `source_status` : distingue un Soloist expiré d'un simple arrêt.
+    last_start_error: Mutex<Option<String>>,
     /// Appelé quand Soloist passe en lecture (le plus souvent depuis
     /// l'application Spotify, pas depuis notre API) : exclusivité des
     /// sources, les radios doivent être coupées. Défini par le wiring
@@ -75,15 +91,21 @@ pub struct SpotifyManager {
 }
 
 impl SpotifyManager {
-    pub fn new(config: Arc<RwLock<Config>>, events: broadcast::Sender<Event>) -> Self {
+    pub fn new(
+        config: Arc<RwLock<Config>>,
+        config_path: PathBuf,
+        events: broadcast::Sender<Event>,
+    ) -> Self {
         Self {
             config,
+            config_path,
             events,
             soloist: Mutex::new(None),
             state: Mutex::new(SpotifyState::stopped()),
             listener: Mutex::new(None),
             playback_started_hook: Mutex::new(None),
             starting: Mutex::new(()),
+            last_start_error: Mutex::new(None),
         }
     }
 
@@ -127,6 +149,30 @@ impl SpotifyManager {
     pub async fn source_status(&self) -> SourceStatus {
         let state = self.status().await;
         if !state.running {
+            // Binaire absent : l'UI propose le téléchargement (sans root)
+            // depuis la page Spotify.
+            let soloist_path = self.config.read().await.soloist_path.clone();
+            if !crate::sources::binary_available(&soloist_path) {
+                return SourceStatus::coded(
+                    SourceKind::Spotify,
+                    false,
+                    format!("Soloist introuvable : {soloist_path}"),
+                    "soloist_not_installed",
+                    &[("path", soloist_path)],
+                );
+            }
+            // Dernier échec = build expiré (90 jours) : l'UI propose le
+            // re-téléchargement.
+            let last_error = self.last_start_error.lock().await.clone();
+            if let Some(error) = last_error.filter(|error| error.contains("expir")) {
+                return SourceStatus::coded(
+                    SourceKind::Spotify,
+                    false,
+                    error,
+                    "soloist_expired",
+                    &[],
+                );
+            }
             return SourceStatus::coded(
                 SourceKind::Spotify,
                 false,
@@ -169,6 +215,18 @@ impl SpotifyManager {
         // Un seul démarrage à la fois : une requête concurrente attend la
         // fin de celle-ci puis voit le processus et ne fait rien.
         let _guard = self.starting.lock().await;
+        let result = self.start_inner(0).await;
+        *self.last_start_error.lock().await = match &result {
+            Ok(_) => None,
+            Err(err) => Some(err.to_string()),
+        };
+        result
+    }
+
+    /// Démarrage. `attempt` borne la réinstallation d'un build expiré :
+    /// au premier échec d'expiration, Soloist est re-téléchargé et
+    /// relancé **une seule fois** — pas de boucle de téléchargements.
+    async fn start_inner(self: &Arc<Self>, attempt: u8) -> Result<SpotifyState, SpotifyError> {
         if self.is_running().await {
             return Ok(self.status().await);
         }
@@ -212,8 +270,29 @@ impl SpotifyManager {
         // respawne pas.
         *self.soloist.lock().await = Some(child);
 
+        // Le build Soloist expire 90 jours après sa construction : le
+        // processus se termine immédiatement avec le code de sortie 10.
+        let mut expired = false;
         let connected = timeout(Duration::from_secs(10), async {
             loop {
+                {
+                    let mut soloist = self.soloist.lock().await;
+                    if let Some(child) = soloist.as_mut() {
+                        match child.try_wait() {
+                            Ok(Some(status)) => {
+                                soloist.take();
+                                if status.code() == Some(EXPIRED_EXIT_CODE) {
+                                    expired = true;
+                                    return;
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(_) => {
+                                soloist.take();
+                            }
+                        }
+                    }
+                }
                 if tokio_tungstenite::connect_async(self.ws_url(ws_port))
                     .await
                     .is_ok()
@@ -224,6 +303,27 @@ impl SpotifyManager {
             }
         })
         .await;
+        if expired {
+            // Expiration : re-téléchargement (une fois) puis relance.
+            // L'ancien binaire — installé en root ou dans ~/.local/bin —
+            // est remplacé et `soloist_path` mis à jour si besoin.
+            if attempt == 0 {
+                tracing::warn!(
+                    "Soloist : build expiré (code {EXPIRED_EXIT_CODE}), re-téléchargement"
+                );
+                match self.reinstall().await {
+                    Ok(path) => {
+                        tracing::info!(path = %path.display(), "Soloist re-téléchargé");
+                        // Box::pin : la récursion async doit être boxée
+                        return Box::pin(self.start_inner(1)).await;
+                    }
+                    Err(err) => {
+                        tracing::warn!(error = %err, "re-téléchargement de Soloist échoué");
+                    }
+                }
+            }
+            return Err(SpotifyError::Expired);
+        }
         if connected.is_err() {
             // Trop long : on libère le processus.
             let mut soloist = self.soloist.lock().await;
@@ -240,6 +340,22 @@ impl SpotifyManager {
 
         self.emit_source_changed();
         Ok(self.status().await)
+    }
+
+    /// Re-télécharge Soloist depuis le CDN officiel (build expiré) et
+    /// met à jour `soloist_path` dans la configuration persistée. Le
+    /// binaire atterrit dans `~/.local/bin` : sans root, même si
+    /// l'ancien vivait dans /usr/local/bin.
+    async fn reinstall(&self) -> Result<std::path::PathBuf, InstallError> {
+        let http = crate::sources::podcast::feed::http_client();
+        let path = install::install(&http).await?;
+        let mut config = self.config.write().await;
+        config.soloist_path = path.to_string_lossy().to_string();
+        if let Err(err) = config.save(&self.config_path) {
+            tracing::warn!(error = %err, "sauvegarde de soloist_path échouée");
+        }
+        let _ = self.events.send(Event::ConfigChanged);
+        Ok(path)
     }
 
     /// Arrête Soloist et détache le listener.
@@ -409,6 +525,7 @@ mod tests {
         let (events, _rx) = broadcast::channel(16);
         Arc::new(SpotifyManager::new(
             Arc::new(RwLock::new(crate::api::tests::test_config())),
+            std::env::temp_dir().join("piondes-spotify-test.toml"),
             events,
         ))
     }

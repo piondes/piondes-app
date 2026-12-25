@@ -187,6 +187,7 @@ mod tests {
         );
         let spotify = SpotifyManager::new(
             std::sync::Arc::new(tokio::sync::RwLock::new(crate::config::Config::default())),
+            std::env::temp_dir().join("piondes-spotify-sources-test.toml"),
             events.clone(),
         );
         let radio = RadioManager::new(

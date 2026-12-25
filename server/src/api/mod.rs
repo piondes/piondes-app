@@ -464,7 +464,11 @@ pub mod tests {
             config_path.clone(),
             events.clone(),
         ));
-        let spotify = Arc::new(SpotifyManager::new(config.clone(), events.clone()));
+        let spotify = Arc::new(SpotifyManager::new(
+            config.clone(),
+            config_path.clone(),
+            events.clone(),
+        ));
         let radio = Arc::new(RadioManager::new(
             config.clone(),
             config_path.clone(),
@@ -611,6 +615,42 @@ pub mod tests {
             .expect("welle-cli dans la liste");
         assert_eq!(welle["available"], false);
         assert!(welle["path"].as_str().unwrap().contains("nonexistent"));
+    }
+
+    #[tokio::test]
+    async fn standby_stops_every_source_and_is_serialized() {
+        // La veille (UNDOK sys.power=0) passe par le coordinateur :
+        // toutes les sources passent Stopped (Spotify Paused) et plus
+        // rien n'est actif. Répéter la transition ne casse rien.
+        let state = test_state();
+        for _ in 0..2 {
+            state
+                .coordinator
+                .transition(sources::coordinator::SourceOp::Standby)
+                .await
+                .expect("transition de veille");
+        }
+        let snapshot = state.coordinator.snapshot().await;
+        // Invariant : après la veille, aucune source n'est en cours de
+        // lecture ou de démarrage (au repos : tout Stopped ; depuis un
+        // état actif : Stopped, sauf Spotify qui peut être Paused).
+        for (kind, phase) in snapshot.phases.iter() {
+            assert!(
+                !matches!(
+                    phase,
+                    sources::coordinator::Phase::Playing
+                        | sources::coordinator::Phase::Starting
+                        | sources::coordinator::Phase::Stopping
+                ),
+                "phase de {kind:?} invalide après veille : {phase:?}"
+            );
+        }
+        assert!(
+            snapshot.active.is_none(),
+            "aucune source active après veille"
+        );
+        assert!(!state.radio.status().await.playing.is_some());
+        assert!(!state.spotify.status().await.running);
     }
 
     #[tokio::test]
