@@ -750,7 +750,11 @@ mod tests {
             ))
         };
         let dab = Arc::new(DabManager::new(config.clone(), path("dab"), events.clone()));
-        let spotify = Arc::new(SpotifyManager::new(config.clone(), events.clone()));
+        let spotify = Arc::new(SpotifyManager::new(
+            config.clone(),
+            std::path::PathBuf::from("/tmp/piondes-test-config.toml"),
+            events.clone(),
+        ));
         let radio = Arc::new(RadioManager::new(
             config.clone(),
             path("radio"),
