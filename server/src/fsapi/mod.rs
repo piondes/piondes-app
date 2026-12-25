@@ -1031,16 +1031,17 @@ async fn set_node(state: &FsapiState, node: &str, value: Option<&str>) -> SetRes
             }
         }
         "netRemote.sys.power" => {
-            // Standby : tout est coupé (radios arrêtées, Spotify en pause,
-            // Bluetooth déconnecté, multiroom stoppé), comme le ferait l'UI.
+            // Standby : tout est coupé (radios et podcasts arrêtés,
+            // Spotify en pause, Bluetooth déconnecté, AirPlay arrêté,
+            // multiroom stoppé), comme le ferait l'UI. Passé par le
+            // coordinateur : la veille est sérialisée avec les
+            // changements de sources en cours (l'appel direct aux
+            // managers contournait la file d'attente).
             if value == "0" {
                 tracing::info!("FSAPI : veille demandée, sources coupées");
-                state.app.dab.stop_playback().await;
-                state.app.radio.stop_playback().await;
-                state.app.spotify.pause_if_playing().await;
-                state.app.bluetooth.stop_playback().await;
-                state.app.airplay.stop_playback().await;
-                state.app.multiroom.stop().await;
+                if let Err(err) = state.app.coordinator.transition(SourceOp::Standby).await {
+                    tracing::warn!(error = %err, "FSAPI : échec de la mise en veille");
+                }
                 let _ = state.app.events.send(crate::api::ws::Event::SourceChanged);
             }
         }
@@ -1068,6 +1069,11 @@ async fn set_node(state: &FsapiState, node: &str, value: Option<&str>) -> SetRes
                 }
                 ("2", SourceKind::Bluetooth) => {
                     state.app.bluetooth.stop_playback().await;
+                }
+                ("2", SourceKind::Podcast) => {
+                    // Pause (position conservée) plutôt qu'arrêt :
+                    // reprise depuis l'UI ou UNDOK.
+                    let _ = state.app.podcasts.pause().await;
                 }
                 _ => {}
             }
