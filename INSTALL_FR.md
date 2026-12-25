@@ -151,7 +151,7 @@ la saisie, tout peut vivre dans un inventaire — voir
 Sans clé SSH, ajoutez `-k` (mot de passe SSH) ou `ansible_ssh_pass`.
 
 **Variables** : `piondes_release` (release GitHub du serveur, défaut
-`v0.7.11` — mise à jour dans le playbook à chaque nouvelle release, ou
+`v0.7.12` — mise à jour dans le playbook à chaque nouvelle release, ou
 `-e piondes_release=v0.7.10`), `piondes_binary` (binaire serveur déjà
 compilé sur la machine Ansible, prioritaire sur la release — utile
 pour tester un binaire cross-compilé), `piondes_user` (défaut :
@@ -252,7 +252,7 @@ dédiée), puis redémarre ; la page se recharge automatiquement. C'est
 le chemin recommandé.
 
 Sinon, relancez le playbook Ansible avec la release voulue
-(`-e piondes_release=v0.7.11`), ou voyez la Méthode 3 (développement)
+(`-e piondes_release=v0.7.12`), ou voyez la Méthode 3 (développement)
 pour une mise à jour manuelle du binaire.
 
 ## 3. Dépannage
