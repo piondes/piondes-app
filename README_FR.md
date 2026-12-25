@@ -140,7 +140,7 @@ ansible-playbook -i <ip-du-pi>, install/ansible/piondes-armhf.yml -u <user-ssh>
 Le playbook installe tout : paquets système (PipeWire, WirePlumber,
 BlueZ, mpv), Snapcast, Soloist, welle-cli (compilé, avec le patch
 armhf sur 32 bits) et le serveur piondes — par défaut le binaire de
-la **release GitHub** (`-e piondes_release=v0.7.11` pour changer,
+la **release GitHub** (`-e piondes_release=v0.7.12` pour changer,
 `-e piondes_binary=…` pour tester un binaire compilé soi-même). Il
 pose aussi le service systemd utilisateur, les helpers sudo
 (`config.txt`, arrêt propre, mise à jour depuis l'interface) et
