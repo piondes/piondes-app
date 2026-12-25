@@ -43,8 +43,12 @@ déjà en place en serveur et pour les autres cartes ARM
 ### 2.1 Méthode 1 (recommandée) — flasher l'image PiOndes
 
 L'image préconstruite embarque tout : Raspberry Pi OS Lite (Debian 13
-Trixie) plus PipeWire, Snapcast, Soloist, welle-cli, shairport-sync
-et le serveur piondes. Pas à pas :
+Trixie) plus PipeWire, Snapcast, welle-cli, shairport-sync et le
+serveur piondes — tout **sauf Soloist** (Spotify Connect) : les
+termes de Spotify interdisent la redistribution de ses binaires et
+les builds expirent 90 jours après leur construction ; la page
+Spotify de l'interface le télécharge en un clic au premier usage.
+Pas à pas :
 
 1. **Installez** [Raspberry Pi Imager](https://www.raspberrypi.com/software/)
    sur votre ordinateur.
@@ -304,11 +308,14 @@ sudo install -m 0755 soloist /usr/local/bin/soloist
 sudo apt-get install -y mpv
 ```
 
-Soloist n'est pas redistribuable : le playbook et ces commandes le
-téléchargent depuis le CDN officiel de Spotify. Tous ses paramètres
-(nom d'appareil, clé d'API, cache…) se règlent dans l'interface, page
-Spotify ; Soloist démarre automatiquement avec le serveur dès qu'il
-est configuré.
+Soloist n'est pas redistribuable : le playbook, ces commandes — ou
+simplement l'interface, qui le télécharge en un clic depuis la page
+Spotify dans `~/.local/bin` sans root — le récupèrent depuis le CDN
+officiel de Spotify. Tous ses paramètres (nom d'appareil, clé d'API,
+cache…) se règlent dans l'interface ; Soloist démarre automatiquement
+avec le serveur dès qu'il est configuré. Les builds expirent 90 jours
+après leur construction : l'interface détecte l'expiration (code de
+sortie 10) et re-télécharge.
 
 ### 4.2 welle-cli (radio DAB+) à la main
 
