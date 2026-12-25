@@ -34,7 +34,7 @@ pub struct InstallReport {
 
 #[derive(Debug, thiserror::Error)]
 pub enum InstallError {
-    #[error("architecture non supportée pour Soloist : {0} (arm64 ou arm32 attendu)")]
+    #[error("architecture non supportée pour Soloist : {0} (arm64, arm32 ou x86_64 attendu)")]
     UnsupportedArch(String),
     #[error("téléchargement échoué : {0}")]
     Download(String),
@@ -51,6 +51,9 @@ pub fn archive_url_for(arch: &str) -> Result<&'static str, InstallError> {
     match arch {
         "aarch64" => Ok("https://soloist-builds.spotifycdn.com/soloist_release_arm64.tar.gz"),
         "arm" => Ok("https://soloist-builds.spotifycdn.com/soloist_release_arm32.tar.gz"),
+        // Pas de build Pi : le tarball x86_64 du CDN sert à tester
+        // l'installation et Spotify Connect sur la machine de dev.
+        "x86_64" => Ok("https://soloist-builds.spotifycdn.com/soloist_release_x86_64.tar.gz"),
         other => Err(InstallError::UnsupportedArch(other.to_string())),
     }
 }
@@ -199,7 +202,7 @@ mod tests {
                 let bytes = name.as_bytes();
                 header.as_gnu_mut().unwrap().name[..bytes.len()].copy_from_slice(bytes);
                 header.set_cksum();
-                builder.append(&mut header, *data).unwrap();
+                builder.append(&header, *data).unwrap();
             } else {
                 header.set_cksum();
                 builder.append_data(&mut header, name, *data).unwrap();
@@ -219,7 +222,10 @@ mod tests {
         assert!(archive_url_for("arm")
             .unwrap()
             .contains("soloist_release_arm32.tar.gz"));
-        assert!(archive_url_for("x86_64").is_err());
+        assert!(archive_url_for("x86_64")
+            .unwrap()
+            .contains("soloist_release_x86_64.tar.gz"));
+        assert!(archive_url_for("riscv64").is_err());
     }
 
     #[test]
