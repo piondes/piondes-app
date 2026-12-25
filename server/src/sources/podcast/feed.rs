@@ -80,6 +80,10 @@ pub async fn fetch_and_parse(http: &reqwest::Client, url: &str) -> Result<Parsed
     }
     let response = http
         .get(url)
+        // Le flux XML est petit : délai total propre à la requête —
+        // le client n'a plus que des délais de connexion/lecture
+        // depuis que les téléchargements d'épisodes peuvent être longs.
+        .timeout(Duration::from_secs(30))
         .send()
         .await
         .map_err(|err| FeedError::Fetch(err.to_string()))?;
@@ -346,10 +350,23 @@ fn parse_atom_entry(entry: &Node<'_, '_>, feed_image: &Option<String>) -> Option
     })
 }
 
-/// Client HTTP avec les délais attendus par les flux.
+/// Client HTTP avec les délais attendus par les flux **et** les
+/// téléchargements d'épisodes.
+///
+/// Pas de délai global : l'ancien `timeout(30 s)` couvrait aussi le
+/// corps des réponses, et tout épisode mettant plus de 30 s à se
+/// télécharger échouait. Le client est désormais borné par phase :
+///
+/// - `connect_timeout` : 10 s pour établir la connexion ;
+/// - `read_timeout` : 30 s **entre deux lectures réseau** — un
+///   téléchargement lent mais progressif aboutit, un serveur mort
+///   échoue vite ;
+/// - les petits téléchargements bornés (flux XML) posent leur propre
+///   délai total sur la requête (cf. `fetch_and_parse`).
 pub fn http_client() -> reqwest::Client {
     reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(Duration::from_secs(30))
         .build()
         .expect("client HTTP toujours constructible")
 }

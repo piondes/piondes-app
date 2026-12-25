@@ -1,6 +1,10 @@
 import type fr from './fr'
 
-/** English catalogue — must mirror the fr catalogue key tree exactly. */
+/**
+ * English catalogue — must mirror the fr catalogue key tree exactly.
+ * `satisfies typeof fr` makes the type-check (vue-tsc, part of
+ * `npm run build`) fail on any key missing compared to `fr`.
+ */
 export default {
   /** Source status codes (SourceStatus.code) for the home page. */
   source: {
@@ -513,4 +517,4 @@ export default {
     bootRebootNow: 'Restart the Pi now',
     bootRebooting: 'Pi is restarting…',
   },
-} as typeof fr
+} satisfies typeof fr
