@@ -3,8 +3,9 @@
 #
 # Identique au playbook 64 bits (piondes-aarch64.yml) : seules les variables
 # d'architecture changent — Snapcast en .deb armhf et Soloist en tarball
-# arm32 (cf. les commentaires « for 32bit » de INSTALL_FR.md §4.1). Convient aux
-# Raspberry Pi 1 et 2 (armhf).
+# arm32 (cf. INSTALL.md §4.1, commentaires « 32 bits »). Convient aux
+# Raspberry Pi 2 (armhf) — les cartes armhf tierces à base d'armv7
+# (Banana Pi, Orange Pi…) passent aussi par ce playbook.
 #
 # Usage :
 #   ansible-playbook -i <ip-du-pi>, install/ansible/piondes-armhf.yml \
@@ -17,7 +18,7 @@
 #   piondes_user    utilisateur du service piondes (défaut : user SSH)
 #   piondes_binary  binaire serveur cross-compilé sur le PC — prioritaire
 #                   sur la release GitHub s'il est fourni
-#   piondes_release release GitHub à télécharger (défaut : v0.7.5 ; mettre à
+#   piondes_release release GitHub à télécharger (défaut : v0.7.12 ; mettre à
 #                   jour à chaque release, ou vider pour compiler sur le Pi)
 #   piondes_release_sha256  somme de contrôle du binaire (SHA256SUMS de la
 #                   release) — optionnelle
@@ -51,12 +52,12 @@
     # Release GitHub du serveur à télécharger (cf. page Releases du dépôt).
     # Priorité : piondes_binary (fichier local) > piondes_release > compilation
     # sur le Pi (piondes_release vide). Mettre à jour à chaque nouvelle
-    # release, ou surcharger par -e piondes_release=v0.7.5.
-    piondes_release: "v0.7.5"
+    # release, ou surcharger par -e piondes_release=v0.7.10.
+    piondes_release: "v0.7.12"
     # Somme de contrôle optionnelle (SHA256SUMS de la release) ; vide = pas
     # de vérification.
     piondes_release_sha256: ""
-    # URL de l'artefact pour cette architecture (armv7 : Pi 1/2).
+    # URL de l'artefact pour cette architecture (armv7 : Pi 2).
     piondes_release_url: >-
       {{ "https://github.com/piondes/piondes-app/releases/download/" ~ piondes_release
          ~ "/piondes-" ~ (piondes_release | regex_replace("^v", "")) ~ "-" ~ 'armv7' }}
@@ -82,7 +83,7 @@
     snapcast_base: https://github.com/snapcast/snapcast/releases/download/v0.35.0
     snapserver_deb: "{{ snapcast_base }}/snapserver_0.35.0-1_armhf_trixie_with-pipewire.deb"
     snapclient_deb: "{{ snapcast_base }}/snapclient_0.35.0-1_armhf_trixie_with-pipewire.deb"
-    # Soloist (Spotify Connect), tarball officiel 32 bits (RPi 1 et 2) :
+    # Soloist (Spotify Connect), tarball officiel 32 bits (RPi 2) :
     #   64 bits : soloist_release_arm64.tar.gz
     soloist_tarball: https://soloist-builds.spotifycdn.com/soloist_release_arm32.tar.gz
     # -------------------------------------------------------------------------
@@ -263,7 +264,7 @@
     # --- shairport-sync (AirPlay) : backend PipeWire natif, on compile ------
     # Le paquet Debian n'inclut pas le backend PipeWire (choix du
     # mainteneur) : même version 5.x compilée avec --with-pipewire.
-    # Le décodeur Hammerton est retenu (léger, adapté aux Pi 1/2) ;
+    # Le décodeur Hammerton est retenu (léger, adapté aux Pi 2) ;
     # FFmpeg, devenu le défaut en 5.x, est explicitement écarté.
     - name: shairport-sync — cloner les sources
       ansible.builtin.git:

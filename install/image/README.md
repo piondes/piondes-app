@@ -58,7 +58,7 @@ L'équivalent du playbook Ansible (`install/ansible/` — non modifié) :
 | Raspberry Pi OS Lite Trixie | téléchargement officiel, SHA256 pinné | base |
 | PipeWire, mpv, BlueZ, Avahi | apt (dans le chroot) | paquets |
 | snapclient + snapserver v0.35.0 | release GitHub snapcast, `.deb` with-pipewire | paquets |
-| soloist (Spotify Connect) | tarball officiel Spotify | binaire |
+| soloist (Spotify Connect) | **non embarqué** — terms Spotify : « Do not redistribute Spotify Soloist archives or binaries directly », et builds expirant 90 jours après leur build | téléchargé depuis la page Spotify de l'interface (ou install.sh/playbook) |
 | welle-cli v2.7 | sources welle.io | compilé dans le chroot (flags armhf : retrait `MPG123_NO_LARGENAME` + `-D_FILE_OFFSET_BITS=64`) |
 | shairport-sync 5.9 | sources | compilé `--with-pipewire` (le paquet Debian n'a pas ce backend) |
 | piondes | release GitHub de ce dépôt | binaire |

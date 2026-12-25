@@ -63,6 +63,7 @@ fn op_timeout(op: &SourceOp) -> Duration {
         SourceOp::SpotifyStart | SourceOp::SpotifyPlay { .. } => Duration::from_secs(20),
         SourceOp::PodcastPlay { .. } => Duration::from_secs(15),
         SourceOp::Stop(_) | SourceOp::SpotifyPause => Duration::from_secs(10),
+        SourceOp::Standby => Duration::from_secs(15),
         #[cfg(test)]
         SourceOp::TestHang => Duration::from_millis(200),
     }
@@ -96,6 +97,10 @@ pub enum SourceOp {
     SpotifyPause,
     /// Lecture d'un épisode de podcast (`POST /api/podcasts/play`).
     PodcastPlay { episode_id: String },
+    /// Mise en veille (UNDOK `sys.power=0`, fin de minuterie) : tout
+    /// est coupé — radios et podcasts arrêtés, Spotify en pause,
+    /// Bluetooth déconnecté, AirPlay arrêté, multiroom stoppé.
+    Standby,
     /// Variant de test : bloque jusqu'au délai de l'opération.
     #[cfg(test)]
     #[allow(dead_code)]
@@ -112,6 +117,10 @@ impl SourceOp {
                 SourceKind::Spotify
             }
             SourceOp::PodcastPlay { .. } => SourceKind::Podcast,
+            // La veille coupe toutes les sources : le kind ne sert
+            // qu'au comptage de génération (branche dédiée de
+            // run_command).
+            SourceOp::Standby => SourceKind::Dab,
             SourceOp::Stop(kind) => *kind,
             #[cfg(test)]
             SourceOp::TestHang => SourceKind::Dab,
@@ -429,6 +438,19 @@ async fn execute_op(managers: &Managers, op: &SourceOp) -> Result<SourceResult, 
             managers.podcast.stop_playback().await;
             Ok(SourceResult::Ack)
         }
+        SourceOp::Standby => {
+            // Mise en veille : tout est coupé, Spotify en pause
+            // (reprenable), multiroom stoppé — sémantique identique à
+            // celle de l'arrêt depuis l'UI.
+            managers.dab.stop_playback().await;
+            managers.radio.stop_playback().await;
+            managers.spotify.pause_if_playing().await;
+            managers.bluetooth.stop_playback().await;
+            managers.airplay.stop_playback().await;
+            managers.podcast.stop_playback().await;
+            managers.multiroom.stop().await;
+            Ok(SourceResult::Ack)
+        }
         // Multiroom : pas d'arrêt générique (flux piloté côté snapclient).
         SourceOp::Stop(_) => Ok(SourceResult::Ack),
         #[cfg(test)]
@@ -469,7 +491,8 @@ async fn run_command(
         }
         Command::Transition { op, reply } => {
             let kind = op.kind();
-            let is_stop = matches!(op, SourceOp::Stop(_));
+            let is_standby = matches!(op, SourceOp::Standby);
+            let is_stop = is_standby || matches!(op, SourceOp::Stop(_));
             let generation = if is_stop {
                 begin_transition(shared, kind, Phase::Stopping).await
             } else {
@@ -492,6 +515,24 @@ async fn run_command(
             {
                 let mut state = shared.write().await;
                 match &result {
+                    Ok(_) if is_standby => {
+                        // Toutes les sources sont coupées : phases à
+                        // l'arrêt (Spotify en pause, reprenable), plus
+                        // rien d'actif.
+                        for (stopped_kind, phase) in state.phases.iter_mut() {
+                            match phase {
+                                Phase::Playing | Phase::Starting | Phase::Stopping => {
+                                    *phase = if *stopped_kind == SourceKind::Spotify {
+                                        Phase::Paused
+                                    } else {
+                                        Phase::Stopped
+                                    };
+                                }
+                                _ => {}
+                            }
+                        }
+                        state.active = None;
+                    }
                     Ok(_) if is_stop => {
                         state.phases.insert(kind, Phase::Stopped);
                         if state.active == Some(kind) {
@@ -709,7 +750,11 @@ mod tests {
             ))
         };
         let dab = Arc::new(DabManager::new(config.clone(), path("dab"), events.clone()));
-        let spotify = Arc::new(SpotifyManager::new(config.clone(), events.clone()));
+        let spotify = Arc::new(SpotifyManager::new(
+            config.clone(),
+            std::path::PathBuf::from("/tmp/piondes-test-config.toml"),
+            events.clone(),
+        ));
         let radio = Arc::new(RadioManager::new(
             config.clone(),
             path("radio"),

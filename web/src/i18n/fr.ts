@@ -10,6 +10,8 @@ export default {
     unsynced: 'réception non synchronisée',
     dab_stopped: 'réception DAB+ arrêtée',
     soloist_stopped: 'Soloist arrêté',
+    soloist_not_installed: 'Soloist introuvable ({path}) — à télécharger depuis la page Spotify',
+    soloist_expired: 'build Soloist expiré (90 jours) — re-téléchargez-le depuis la page Spotify',
     spotify_not_logged_in: 'Soloist lancé, Spotify non connecté',
     playing_track: 'en lecture : {name}',
     paused_track: 'en pause : {name}',
@@ -387,6 +389,16 @@ export default {
   },
   spotify: {
     nowPlaying: 'Lecture en cours',
+    soloistMissingTitle: 'Soloist n’est pas installé',
+    soloistMissingText:
+      'Les termes de Spotify interdisent d’embarquer Soloist dans l’image : téléchargez-le depuis le CDN officiel Spotify, sans droits root (vers ~/.local/bin/soloist).',
+    soloistExpiredTitle: 'Build Soloist expiré',
+    soloistExpiredText:
+      'Les builds Soloist expirent 90 jours après leur construction : re-téléchargez-le pour retrouver Spotify Connect.',
+    soloistDownload: 'Télécharger Soloist',
+    soloistRedownload: 'Re-télécharger Soloist',
+    soloistInstalling: 'Téléchargement et installation de Soloist…',
+    soloistInstalled: 'Soloist installé ({path}) — le chemin a été mis à jour dans la configuration.',
     statusAria: 'État Spotify',
     startSoloist: 'Démarrer Soloist',
     stopSoloist: 'Arrêter Soloist',

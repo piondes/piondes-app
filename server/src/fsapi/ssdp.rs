@@ -57,6 +57,34 @@ fn try_setup_socket(mcast: &Ipv4Addr) -> Result<tokio::net::UdpSocket, std::io::
     tokio::net::UdpSocket::from_std(std_socket)
 }
 
+/// LOCATION du manifest : http://<ip>:<port>/dd.xml.
+fn location_of(ip: Ipv4Addr, port: u16) -> String {
+    format!("http://{ip}:{port}/dd.xml")
+}
+
+/// Message NOTIFY alive complet (cache 1800 s, comme une radio
+/// Frontier).
+fn alive_msg(location: &str, name: &str, uuid: &str, room: &str, web_port: u16) -> String {
+    format!(
+        "NOTIFY * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nCACHE-CONTROL: max-age=1800\r\nLOCATION: {location}\r\nNT: {FSAPI_ST}\r\nNTS: ssdp:alive\r\nUSN: uuid:{uuid}::{FSAPI_ST}\r\nSPEAKER-NAME: {name}\r\nPIODES-LOCATION: {room}\r\nPIODES-WEBPORT: {web_port}\r\n\r\n"
+    )
+}
+
+/// Réponse à un M-SEARCH avec le ST demandé.
+fn msearch_response(
+    location: &str,
+    st: &str,
+    name: &str,
+    uuid: &str,
+    room: &str,
+    web_port: u16,
+) -> String {
+    format!(
+        "HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=1800\r\nEXT:\r\nLOCATION: {location}\r\nSERVER: piondes/{} UPnP/1.0\r\nST: {st}\r\nUSN: uuid:{uuid}::{st}\r\nSPEAKER-NAME: {name}\r\nPIODES-LOCATION: {room}\r\nPIODES-WEBPORT: {web_port}\r\n\r\n",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
 /// Rejoint le groupe multicast SSDP (239.255.255.250:1900), répond aux
 /// M-SEARCH pour les URN UNDOK et émet des NOTIFY alive périodiques.
 /// Best-effort : en cas d'échec (multicast filtré, port occupé), le
@@ -65,6 +93,13 @@ fn try_setup_socket(mcast: &Ipv4Addr) -> Result<tokio::net::UdpSocket, std::io::
 /// peut encore le tenir quelques instants — la préparation de la
 /// socket est donc **retentée indéfiniment** (5 s puis 30 s) au lieu
 /// d'abandonner, sinon la découverte ne reviendrait jamais.
+///
+/// **L'IP est recalculée à chaque cycle** : un serveur démarré avant
+/// l'association WiFi (ou dont l'IP change) ne doit jamais annoncer
+/// 127.0.0.1 aux autres appareils. Tant qu'aucune adresse utilisable
+/// n'existe, l'annonce est suspendue (rien de faux envoyé) et
+/// revérifiée toutes les 5 s ; dès qu'une IP apparaît, l'annonce
+/// (re)part avec les messages reconstruits.
 ///
 /// `room` et `web_port` alimentent les headers propriétaires
 /// `PIODES-LOCATION` / `PIODES-WEBPORT` : ignorés par UNDOK, lus par la
@@ -104,24 +139,41 @@ pub async fn spawn(
         }
     };
 
-    let location = format!("http://{ip}:{port}/dd.xml");
     // L'USN identifie l'appareil : dérivé du dmruuid unique par
     // installation, sinon UNDOK fusionne plusieurs piondes en une
     // seule SmartRadio.
-    let alive = format!(
-        "NOTIFY * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nCACHE-CONTROL: max-age=1800\r\nLOCATION: {location}\r\nNT: {FSAPI_ST}\r\nNTS: ssdp:alive\r\nUSN: uuid:{uuid}::{FSAPI_ST}\r\nSPEAKER-NAME: {name}\r\nPIODES-LOCATION: {room}\r\nPIODES-WEBPORT: {web_port}\r\n\r\n"
-    );
-    tracing::info!(%ip, port, %name, "SSDP : annonce UNDOK active");
+    let mut current = ip;
+    tracing::info!(%current, port, %name, "SSDP : annonce UNDOK active");
 
     let alive_socket = tokio::net::UdpSocket::bind("0.0.0.0:0")
         .await
         .expect("bind UDP éphémère");
     let alive_target: std::net::SocketAddr = "239.255.255.250:1900".parse().expect("adresse SSDP");
-    let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
     let mut buf = vec![0u8; 4096];
     loop {
+        // Pas d'IP utilisable : re-vérification rapide (WiFi en cours
+        // d'association) et aucun message envoyé.
+        let wait = if current.is_loopback() {
+            std::time::Duration::from_secs(5)
+        } else {
+            std::time::Duration::from_secs(30)
+        };
         tokio::select! {
-            _ = interval.tick() => {
+            _ = tokio::time::sleep(wait) => {
+                let now = detect_lan_ip();
+                if now != current {
+                    if now.is_loopback() {
+                        tracing::warn!("SSDP : plus d'adresse réseau utilisable, annonce suspendue");
+                    } else {
+                        tracing::info!(ip = %now, "SSDP : adresse réseau changée, annonce mise à jour");
+                    }
+                    current = now;
+                }
+                if current.is_loopback() {
+                    continue;
+                }
+                let location = location_of(current, port);
+                let alive = alive_msg(&location, &name, &uuid, &room, web_port);
                 let _ = alive_socket.send_to(alive.as_bytes(), alive_target).await;
             }
             result = socket.recv_from(&mut buf) => {
@@ -132,9 +184,19 @@ pub async fn spawn(
                 if !matches.contains(&st.as_str()) {
                     continue;
                 }
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=1800\r\nEXT:\r\nLOCATION: {location}\r\nSERVER: piondes/{} UPnP/1.0\r\nST: {st}\r\nUSN: uuid:{uuid}::{st}\r\nSPEAKER-NAME: {name}\r\nPIODES-LOCATION: {room}\r\nPIODES-WEBPORT: {web_port}\r\n\r\n",
-                    env!("CARGO_PKG_VERSION")
+                // Sans IP utilisable, ne pas répondre : une LOCATION
+                // en 127.0.0.1 empoisonnerait le switcher des autres
+                // piondes jusqu'à l'expiration de leur cache.
+                if current.is_loopback() {
+                    continue;
+                }
+                let response = msearch_response(
+                    &location_of(current, port),
+                    &st,
+                    &name,
+                    &uuid,
+                    &room,
+                    web_port,
                 );
                 let _ = socket.send_to(response.as_bytes(), peer).await;
                 tracing::debug!(%st, %peer, "SSDP : M-SEARCH répondu");
@@ -163,5 +225,43 @@ mod tests {
             msearch_st("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n\r\n"),
             None
         );
+    }
+
+    use super::{alive_msg, location_of, msearch_response, FSAPI_ST};
+
+    #[test]
+    fn location_utilise_lip_passee_en_argument() {
+        assert_eq!(
+            location_of("127.0.0.1".parse().unwrap(), 80),
+            "http://127.0.0.1:80/dd.xml"
+        );
+        assert_eq!(
+            location_of("192.168.1.38".parse().unwrap(), 8080),
+            "http://192.168.1.38:8080/dd.xml"
+        );
+    }
+
+    #[test]
+    fn alive_contient_location_et_identifiants() {
+        let location = location_of("192.168.1.38".parse().unwrap(), 80);
+        let alive = alive_msg(&location, "Salon", "uuid-42", "Salon", 8080);
+        assert!(alive.contains("LOCATION: http://192.168.1.38:80/dd.xml\r\n"));
+        assert!(alive.contains(&format!("NT: {FSAPI_ST}\r\n")));
+        assert!(alive.contains("USN: uuid:uuid-42::"));
+        assert!(alive.contains("SPEAKER-NAME: Salon\r\n"));
+        assert!(alive.contains("PIODES-WEBPORT: 8080\r\n"));
+    }
+
+    #[test]
+    fn msearch_reponse_reflete_lip_courante() {
+        // Simule un changement d'IP : la réponse doit porter la
+        // nouvelle adresse, pas celle du démarrage.
+        let location = location_of("192.168.1.99".parse().unwrap(), 80);
+        let response = msearch_response(&location, FSAPI_ST, "Salon", "uuid-42", "Salon", 8080);
+        assert!(response.contains("LOCATION: http://192.168.1.99:80/dd.xml\r\n"));
+        assert!(response.contains(&format!("ST: {FSAPI_ST}\r\n")));
+        assert!(response.contains("USN: uuid:uuid-42::"));
+        // Aucune trace de l'ancienne IP du boot.
+        assert!(!response.contains("127.0.0.1"));
     }
 }

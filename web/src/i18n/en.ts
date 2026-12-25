@@ -1,6 +1,10 @@
 import type fr from './fr'
 
-/** English catalogue — must mirror the fr catalogue key tree exactly. */
+/**
+ * English catalogue — must mirror the fr catalogue key tree exactly.
+ * `satisfies typeof fr` makes the type-check (vue-tsc, part of
+ * `npm run build`) fail on any key missing compared to `fr`.
+ */
 export default {
   /** Source status codes (SourceStatus.code) for the home page. */
   source: {
@@ -12,6 +16,8 @@ export default {
     unsynced: 'reception not synchronized',
     dab_stopped: 'DAB+ reception stopped',
     soloist_stopped: 'Soloist stopped',
+    soloist_not_installed: 'Soloist not found ({path}) — download it from the Spotify page',
+    soloist_expired: 'Soloist build expired (90 days) — re-download it from the Spotify page',
     spotify_not_logged_in: 'Soloist running, Spotify not connected',
     playing_track: 'playing: {name}',
     paused_track: 'paused: {name}',
@@ -386,6 +392,16 @@ export default {
   },
   spotify: {
     nowPlaying: 'Now playing',
+    soloistMissingTitle: 'Soloist is not installed',
+    soloistMissingText:
+      'Spotify’s terms forbid bundling Soloist in the image: download it from Spotify’s official CDN, no root required (to ~/.local/bin/soloist).',
+    soloistExpiredTitle: 'Soloist build expired',
+    soloistExpiredText:
+      'Soloist builds expire 90 days after they are built: re-download it to get Spotify Connect back.',
+    soloistDownload: 'Download Soloist',
+    soloistRedownload: 'Re-download Soloist',
+    soloistInstalling: 'Downloading and installing Soloist…',
+    soloistInstalled: 'Soloist installed ({path}) — the path was updated in the configuration.',
     statusAria: 'Spotify status',
     startSoloist: 'Start Soloist',
     stopSoloist: 'Stop Soloist',
@@ -513,4 +529,4 @@ export default {
     bootRebootNow: 'Restart the Pi now',
     bootRebooting: 'Pi is restarting…',
   },
-} as typeof fr
+} satisfies typeof fr

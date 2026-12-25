@@ -572,6 +572,21 @@ export function spotifyActivate(): Promise<SpotifyState> {
   return postJson<SpotifyState>('/api/spotify/activate', {})
 }
 
+// --- Installation de Soloist (sans root, CDN officiel Spotify) ---
+
+export interface SoloistInstallReport {
+  path: string
+  version: string | null
+}
+
+/** Télécharge Soloist depuis le CDN officiel Spotify vers ~/.local/bin
+ * (les termes de Spotify interdisent de l'embarquer dans l'image).
+ * Met à jour soloist_path dans la configuration ; sert aussi au
+ * re-téléchargement d'un build expiré (90 jours). */
+export function installSoloist(): Promise<SoloistInstallReport> {
+  return postJson<SoloistInstallReport>('/api/spotify/soloist/install', {})
+}
+
 // --- Source radio internet (playlists VLC / M3U) ---
 
 export interface RadioStation {
