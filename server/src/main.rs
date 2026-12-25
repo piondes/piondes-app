@@ -64,6 +64,7 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     ));
     let spotify = Arc::new(sources::spotify::SpotifyManager::new(
         config.clone(),
+        config_path.clone(),
         event_tx.clone(),
     ));
     let radio = Arc::new(sources::radio::RadioManager::new(

@@ -464,7 +464,11 @@ pub mod tests {
             config_path.clone(),
             events.clone(),
         ));
-        let spotify = Arc::new(SpotifyManager::new(config.clone(), events.clone()));
+        let spotify = Arc::new(SpotifyManager::new(
+            config.clone(),
+            config_path.clone(),
+            events.clone(),
+        ));
         let radio = Arc::new(RadioManager::new(
             config.clone(),
             config_path.clone(),

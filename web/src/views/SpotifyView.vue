@@ -38,6 +38,7 @@ async function saveSettings() {
 
 onMounted(async () => {
   await spotify.load()
+  void sources.resync()
   pollTimer = setInterval(() => void spotify.load(), 2000)
   tickTimer = setInterval(() => (now.value = Date.now()), 500)
 })
@@ -64,6 +65,19 @@ const progressPercent = computed(() => {
 
 const isLastRepeat = computed(() => spotify.state?.repeat === 'track')
 
+/** Statut de la source Spotify dans la liste générale (rafraîchi par le
+ * WebSocket) : pilote la bannière de téléchargement de Soloist. */
+const sourceStatus = computed(() => sources.statuses.find((status) => status.kind === 'spotify'))
+const soloistMissing = computed(() => sourceStatus.value?.code === 'soloist_not_installed')
+const soloistExpired = computed(() => sourceStatus.value?.code === 'soloist_expired')
+
+/** Télécharge Soloist puis rafraîchit sources et état : la bannière
+ * disparaît dès que le binaire est en place. */
+async function onInstallSoloist() {
+  await spotify.install()
+  await sources.resync()
+}
+
 function formatTime(ms: number): string {
   const totalSeconds = Math.floor(ms / 1000)
   const minutes = Math.floor(totalSeconds / 60)
@@ -81,6 +95,49 @@ function onSeek(event: Event) {
 <template>
   <div v-if="spotify.error" class="mb-4 rounded border border-red-500/50 bg-red-500/10 p-3 text-sm text-red-300">
     {{ spotify.error }}
+  </div>
+
+  <!-- Soloist absent ou expiré : téléchargement sans root depuis le CDN
+       officiel Spotify (les termes interdisent de l'embarquer dans
+       l'image ; les builds expirent 90 jours après construction). -->
+  <div
+    v-if="!spotify.installing && (soloistMissing || soloistExpired)"
+    class="mb-4 rounded-lg border p-4"
+    :class="soloistExpired ? 'border-amber-500/50 bg-amber-500/10' : 'border-sky-500/50 bg-sky-500/10'"
+  >
+    <p class="text-sm font-medium" :class="soloistExpired ? 'text-amber-300' : 'text-sky-300'">
+      {{ soloistExpired ? t('spotify.soloistExpiredTitle') : t('spotify.soloistMissingTitle') }}
+    </p>
+    <p class="mt-1 text-sm text-slate-300">
+      {{ soloistExpired ? t('spotify.soloistExpiredText') : t('spotify.soloistMissingText') }}
+    </p>
+    <button
+      type="button"
+      class="mt-3 rounded bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+      @click="onInstallSoloist"
+    >
+      {{ soloistExpired ? t('spotify.soloistRedownload') : t('spotify.soloistDownload') }}
+    </button>
+  </div>
+
+  <!-- Téléchargement en cours : le téléversement prend quelques secondes. -->
+  <div
+    v-if="spotify.installing"
+    class="mb-4 flex items-center gap-3 rounded-lg border border-sky-500/50 bg-sky-500/10 p-4 text-sm text-sky-300"
+  >
+    <svg class="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
+      <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
+    </svg>
+    {{ t('spotify.soloistInstalling') }}
+  </div>
+
+  <!-- Installation réussie : chemin et version du binaire en place. -->
+  <div
+    v-if="!spotify.installing && spotify.installReport"
+    class="mb-4 rounded-lg border border-emerald-500/50 bg-emerald-500/10 p-4 text-sm text-emerald-300"
+  >
+    {{ t('spotify.soloistInstalled', { path: spotify.installReport.path }) }}
   </div>
 
   <!-- État de la source -->
