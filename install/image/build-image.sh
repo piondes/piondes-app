@@ -10,7 +10,9 @@
 #   - pile audio PipeWire + mpv + BlueZ + Avahi ;
 #   - snapclient/snapserver : .deb with-pipewire v0.35.0 (release
 #     GitHub snapcast), services système désactivés (piondes pilote) ;
-#   - soloist (Spotify Connect) : tarball officiel Spotify ;
+#   - soloist (Spotify Connect) : PAS embarqué — terms Spotify :
+#     pas de redistribution des binaires + builds expirant à 90 j ;
+#     il se télécharge depuis la page Spotify de l'interface ;
 #   - welle-cli v2.7 : compilé dans le chroot (flags armhf : retrait
 #     de MPG123_NO_LARGENAME + -D_FILE_OFFSET_BITS=64) ;
 #   - shairport-sync 5.9 : compilé --with-pipewire (le paquet Debian
@@ -58,8 +60,6 @@ GROW_GIB=4
 
 # Binaires préconstruits — mêmes sources que les playbooks.
 SNAPCAST_BASE="https://github.com/snapcast/snapcast/releases/download/v0.35.0"
-SOLOIST_AARCH64="https://soloist-builds.spotifycdn.com/soloist_release_arm64.tar.gz"
-SOLOIST_ARMHF="https://soloist-builds.spotifycdn.com/soloist_release_arm32.tar.gz"
 WELLE_REPO="https://github.com/AlbrechtL/welle.io.git"
 WELLE_VERSION="v2.7"
 SHAIRPORT_REPO="https://github.com/mikebrady/shairport-sync.git"
@@ -115,7 +115,6 @@ case "$ARCH" in
     PIONDES_SUFFIX="aarch64"
     SNAPCLIENT_DEB="${SNAPCAST_BASE}/snapclient_0.35.0-1_arm64_trixie_with-pipewire.deb"
     SNAPSERVER_DEB="${SNAPCAST_BASE}/snapserver_0.35.0-1_arm64_trixie_with-pipewire.deb"
-    SOLOIST_URL="$SOLOIST_AARCH64"
     EMULATED_BIN="/usr/bin/qemu-aarch64-static"
     ;;
   armhf)
@@ -123,7 +122,6 @@ case "$ARCH" in
     PIONDES_SUFFIX="armv7"
     SNAPCLIENT_DEB="${SNAPCAST_BASE}/snapclient_0.35.0-1_armhf_trixie_with-pipewire.deb"
     SNAPSERVER_DEB="${SNAPCAST_BASE}/snapserver_0.35.0-1_armhf_trixie_with-pipewire.deb"
-    SOLOIST_URL="$SOLOIST_ARMHF"
     EMULATED_BIN="/usr/bin/qemu-arm-static"
     ;;
 esac
@@ -250,11 +248,6 @@ apt-get install -y /tmp/snapclient.deb /tmp/snapserver.deb
 systemctl disable snapclient.service 2>/dev/null || true
 systemctl disable snapserver.service 2>/dev/null || true
 
-echo "--> chroot : soloist (Spotify Connect)"
-curl -fsSL --retry 3 -o /tmp/soloist.tar.gz "${SOLOIST_URL}"
-tar -xzf /tmp/soloist.tar.gz -C /tmp soloist
-install -m 0755 /tmp/soloist /usr/local/bin/soloist
-
 echo "--> chroot : welle-cli ${WELLE_VERSION} (compilation)"
 git clone --depth 1 --branch "${WELLE_VERSION}" "${WELLE_REPO}" /usr/local/src/welle.io
 EOF
@@ -294,7 +287,7 @@ make install
 
 echo "--> chroot : nettoyage"
 rm -rf /usr/local/src/welle.io /usr/local/src/shairport-sync
-rm -f /tmp/snapclient.deb /tmp/snapserver.deb /tmp/soloist.tar.gz /tmp/soloist
+rm -f /tmp/snapclient.deb /tmp/snapserver.deb
 apt-get purge -y \\
   build-essential cmake pkg-config autoconf automake libtool git \\
   libasound2-dev libfaad-dev libmpg123-dev libfftw3-dev librtlsdr-dev \\
