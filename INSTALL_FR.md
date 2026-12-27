@@ -171,8 +171,11 @@ Le playbook effectue, dans l'ordre :
 - **Soloist** (tarball officiel Spotify CDN, arm64 ou arm32) ;
 - **welle-cli** : clonage de welle.io v2.7, patch et flags de
   compilation (indispensables sur armhf — voir §4.2), build ;
-- **redsea** (RDS FM) : clonage de windytan/redsea v1.3.1, build
-  meson — optionnel au runtime (la FM marche sans métadonnées RDS) ;
+- **libsndfile1** : bibliothèque runtime du binaire `redsea`
+  (RDS FM) — redsea lui-même **n'est pas installé ici** : il se
+  télécharge depuis la page FM de l'interface (bouton, binaire
+  préconstruit de la release redsea-v* du dépôt piondes,
+  `~/.local/bin`, sans root) ;
 - **serveur piondes** : release GitHub par défaut, ou `piondes_binary`,
   ou compilation sur le Pi (`-e piondes_release=`) ;
 - **install.sh** : configuration initiale
@@ -195,9 +198,11 @@ Le playbook effectue, dans l'ordre :
 4. Page DAB+ : lancez le scan, ajoutez des favoris.
 5. Page FM : accordez une station locale (87,5–108 MHz, pas de
    100 kHz) — le dongle RTL-SDR est partagé avec le DAB+ (l'un ou
-   l'autre) ; avec **redsea** installé, le nom de la station (RDS)
-   apparaît après quelques secondes. Un scan de bande (`rtl_power`)
-   trouve les stations reçues.
+   l'autre). Les noms de stations RDS viennent de `redsea`,
+   **non préinstallé** : si la vue indique « RDS indisponible »,
+   cliquez sur le bouton d'installation — il télécharge le binaire
+   préconstruit (release redsea-v*) vers `~/.local/bin` sans root.
+   Un scan de bande (`rtl_power`) trouve les stations reçues.
 6. Page Multiroom : démarrez le serveur local, activez le partage —
    l'audio du Pi est poussé vers les autres pièces.
 
@@ -365,8 +370,11 @@ la disponibilité de chaque outil.
 
 #### redsea (RDS FM) à la main
 
-Optionnel : sans lui, la FM fonctionne sans noms de stations. Petit
-build meson, dépendances toutes dans Trixie :
+Optionnel : sans lui, la FM fonctionne sans noms de stations.
+Le chemin recommandé est le bouton d'installation de la vue
+FM (binaire préconstruit, sans root). Pour un build manuel
+(développement), petit build meson, dépendances toutes dans
+Trixie :
 
 ```sh
 sudo apt install -y meson ninja-build libliquid-dev libsndfile1-dev nlohmann-json3-dev

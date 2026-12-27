@@ -7,6 +7,7 @@ import {
   fetchFmPresets,
   fetchFmScan,
   fetchFmStatus,
+  installRedsea,
   removeFmPreset,
   seekFm,
   startFm,
@@ -22,6 +23,7 @@ export const useFmStore = defineStore('fm', () => {
   const presets = ref<FmPreset[]>([])
   const scan = ref<FmScanStatus | null>(null)
   const loading = ref(false)
+  const installing = ref(false)
   const error = ref<string | null>(null)
 
   const running = computed(() => status.value?.running ?? false)
@@ -126,11 +128,26 @@ export const useFmStore = defineStore('fm', () => {
     }
   }
 
+  /** Installe redsea (RDS) depuis la release piondes, sans root. */
+  async function installRedseaBinary() {
+    installing.value = true
+    error.value = null
+    try {
+      await installRedsea()
+      await loadStatus()
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+    } finally {
+      installing.value = false
+    }
+  }
+
   return {
     status,
     presets,
     scan,
     loading,
+    installing,
     error,
     running,
     scanning,
@@ -144,5 +161,6 @@ export const useFmStore = defineStore('fm', () => {
     scanBand,
     cancelScan,
     seek,
+    installRedsea: installRedseaBinary,
   }
 })

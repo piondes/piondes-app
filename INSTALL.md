@@ -166,8 +166,11 @@ The playbook performs, in order:
 - **Soloist** (official Spotify CDN tarball, arm64 or arm32);
 - **welle-cli**: clones welle.io v2.7, applies the armhf compilation
   patch and flags (required on armhf — see §4.2), builds;
-- **redsea** (FM RDS): clones windytan/redsea v1.3.1, builds with
-  meson — optional at runtime (FM works without RDS metadata);
+- **libsndfile1**: runtime library of the `redsea` binary (FM
+  RDS) — redsea itself is **not installed here**: it is downloaded
+  from the FM page of the interface (button, prebuilt binary of
+  the redsea-v* release of the piondes repo, `~/.local/bin`, no
+  root needed);
 - **piondes server**: GitHub release by default, or `piondes_binary`,
   or compiled on the Pi (`-e piondes_release=`);
 - **install.sh**: initial configuration
@@ -187,9 +190,12 @@ The playbook performs, in order:
 3. Working global volume (slider, top right): PipeWire is operational.
 4. DAB+ page: run the scan, add favourites.
 5. FM page: tune a local station (87.5–108 MHz, 100 kHz steps) —
-   the RTL-SDR dongle is shared with DAB+ (one at a time); with
-   **redsea** installed, the station name (RDS) shows up after a few
-   seconds. A band scan (`rtl_power`) finds the receivable stations.
+   the RTL-SDR dongle is shared with DAB+ (one at a time). RDS
+   station names come from `redsea`, **not preinstalled**: if the
+   view reports "RDS unavailable", click the install button — it
+   downloads the prebuilt binary (redsea-v* release) to
+   `~/.local/bin` without root. A band scan (`rtl_power`) finds
+   the receivable stations.
 6. Multiroom page: start the local server, enable sharing — the Pi's
    audio is pushed to the other rooms.
 
@@ -358,7 +364,9 @@ tool's availability.
 
 #### redsea (FM RDS) by hand
 
-Optional: without it, FM works without station names. Small meson
+Optional: without it, FM works without station names. The
+recommended path is the install button of the FM view (prebuilt
+binary, no root). For a manual build (development), a small meson
 build, dependencies all in Trixie:
 
 ```sh
