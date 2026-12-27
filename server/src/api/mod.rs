@@ -57,6 +57,8 @@ pub struct AppState {
     pub coordinator: Arc<sources::coordinator::SourceCoordinator>,
     /// Bibliothèque de podcasts (abonnements, épisodes, progression).
     pub podcasts: Arc<sources::podcast::PodcastManager>,
+    /// Analyseur de spectre (FFT maison, activable).
+    pub spectrum: Arc<crate::dsp::spectrum::SpectrumManager>,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -518,6 +520,10 @@ pub mod tests {
             coordinator.clone(),
             multiroom.clone(),
         ));
+        let spectrum = Arc::new(crate::dsp::spectrum::SpectrumManager::new(
+            config.clone(),
+            events.clone(),
+        ));
         AppState {
             config_path,
             config,
@@ -533,6 +539,7 @@ pub mod tests {
             alarm,
             coordinator,
             podcasts,
+            spectrum,
         }
     }
 

@@ -143,6 +143,11 @@ pub struct Config {
     /// sont refusées tant que la main n'est pas reprise.
     #[serde(default)]
     pub dsp_advanced_mode: bool,
+    /// Analyseur de spectre (FFT maison, monitor du sink par
+    /// défaut) : désactivé par défaut — aucun processus ni cycle
+    /// CPU tant que l'utilisateur ne l'active pas dans la vue DSP.
+    #[serde(default)]
+    pub dsp_spectrum_enabled: bool,
     /// Réveils programmés (cf. module `alarm`).
     #[serde(default)]
     pub alarms: Vec<Alarm>,
@@ -252,6 +257,7 @@ impl Default for Config {
             camilladsp_path: default_camilladsp_path(),
             camilladsp_ws_port: default_camilladsp_ws_port(),
             dsp_advanced_mode: false,
+            dsp_spectrum_enabled: false,
             alarms: Vec::new(),
             podcast_refresh_minutes: 360,
             podcast_storage_dir: None,

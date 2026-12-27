@@ -86,8 +86,11 @@ export default {
       'camillaDSP engine: band changes apply on the fly, no audio interruption.',
     camillaRunning: 'camillaDSP running',
     camillaIdle: 'camillaDSP installed, stopped',
-    camillaMissing:
-      'camillaDSP not found — install it (PiOndes image, Ansible playbook or GitHub release) or keep the internal engine.',
+    camillaMissing: 'camillaDSP not found —',
+    camillaInstall: 'Install camillaDSP',
+    camillaInstalling: 'Downloading…',
+    camillaInstallDone: 'camillaDSP {version} installed',
+    camillaInstallDoneNoVersion: 'camillaDSP installed',
     cutWarning:
       'Warning: every activation or change cuts the audio for about 3 seconds (PipeWire session restart).',
     applying: 'Applying (restarting PipeWire)…',
@@ -147,6 +150,9 @@ export default {
     yamlApply: 'Apply (advanced mode)',
     yamlAdvancedNote:
       'While advanced mode is on, the file is no longer regenerated on restart and the band editor is read-only. “Take back control” regenerates the YAML from the bands.',
+    spectrumToggle: 'Spectrum analyzer',
+    spectrumHint:
+      'Real-time signal analysis (64 bands, 20 Hz to 20 kHz) — on-demand, works with either engine.',
     irTitle: 'IR convolver',
     irHint:
       'Upload an impulse WAV (room correction, convolution): it is applied after the equalizer, on both channels. Resampled automatically to the stream rate.',

@@ -181,6 +181,15 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             dsp.reconcile_at_startup().await;
         });
     }
+    // Analyseur de spectre : démarre seulement si activé dans la
+    // configuration (défaut : off — aucun processus ni cycle CPU).
+    let spectrum = std::sync::Arc::new(dsp::spectrum::SpectrumManager::new(
+        config.clone(),
+        event_tx.clone(),
+    ));
+    if config.read().await.dsp_spectrum_enabled {
+        spectrum.enable().await;
+    }
     let state = AppState {
         config_path,
         config,
@@ -196,6 +205,7 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         alarm,
         coordinator,
         podcasts,
+        spectrum,
     };
 
     // Exclusivité des sources, côté Bluetooth : quand un téléphone démarre
@@ -407,6 +417,8 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     state.spotify.stop().await;
     // camillaDSP (moteur DSP avancé) : processus + sink virtuel.
     state.dsp.shutdown().await;
+    // Analyseur de spectre : tap pw-record.
+    state.spectrum.shutdown().await;
     state.radio.stop_playback().await;
     // Le partage coupe AVANT le client : le sink virtuel est déchargé et
     // le sink matériel restauré.

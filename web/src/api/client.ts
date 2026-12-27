@@ -340,6 +340,20 @@ export function fetchCamillaConfig(): Promise<CamillaConfigStatus> {
   return requestJson<CamillaConfigStatus>('/api/dsp/camilla/config')
 }
 
+export interface CamillaInstallReport {
+  path: string
+  version: string | null
+}
+
+/**
+ * Télécharge et installe camillaDSP (release du dépôt piondes) vers
+ * ~/.local/bin/camilladsp — sans root. Met à jour camilladsp_path :
+ * le moteur devient sélectionnable au retour.
+ */
+export function installCamilla(): Promise<CamillaInstallReport> {
+  return requestJson<CamillaInstallReport>('/api/dsp/camilla/install', { method: 'POST' })
+}
+
 /**
  * Dépose un YAML camillaDSP avancé : validé par camillaDSP puis
  * appliqué à chaud si `apply`. Active le mode avancé (l'éditeur de
@@ -375,6 +389,30 @@ export function searchAutoEq(query: string): Promise<AutoEqProfile[]> {
 /** Récupère le contenu d'un profil AutoEq au format AutoEq/APO. */
 export function fetchAutoEqProfile(sha: string): Promise<{ content: string }> {
   return requestJson<{ content: string }>(`/api/dsp/autoeq/profile?sha=${encodeURIComponent(sha)}`)
+}
+
+// --- Analyseur de spectre (FFT maison, activable) ---
+
+export interface SpectrumStatus {
+  enabled: boolean
+  running: boolean
+  detail: string | null
+  /** 64 bandes log (20 Hz à 20 kHz) en dBFS, plancher -60 dB. */
+  bands: number[]
+}
+
+/** État de l'analyseur + dernier frame (poll ~10 Hz quand actif). */
+export function fetchSpectrum(): Promise<SpectrumStatus> {
+  return requestJson<SpectrumStatus>('/api/dsp/spectrum')
+}
+
+/** Active ou arrête l'analyseur (persisté, effet immédiat). */
+export function updateSpectrum(enabled: boolean): Promise<SpectrumStatus> {
+  return requestJson<SpectrumStatus>('/api/dsp/spectrum', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled }),
+  })
 }
 
 // --- Arrêt propre du Pi (helper root piondes-power) ---

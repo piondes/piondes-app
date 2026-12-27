@@ -9,7 +9,9 @@ import {
   fetchCamillaConfig,
   fetchDsp,
   fetchDspPresets,
+  fetchSpectrum,
   importDspApo,
+  installCamilla,
   putCamillaConfig,
   releaseCamillaControl,
   removeDspIr,
@@ -17,12 +19,15 @@ import {
   saveDspPreset,
   searchAutoEq,
   updateDsp,
+  updateSpectrum,
   uploadDspIr,
   type AutoEqProfile,
+  type CamillaInstallReport,
   type DspBand,
   type DspImportResult,
   type DspPreset,
   type DspStatus,
+  type SpectrumStatus,
 } from '@/api/client'
 
 const { t } = useI18n({ useScope: 'global' })
@@ -57,7 +62,9 @@ async function loadDsp() {
     dspBands.value = status.bands.map((band) => ({ ...band }))
     dspPreamp.value = status.preamp
     dspPresets.value = presets
+    spectrum.value = await fetchSpectrum().catch(() => null)
     syncMetersWatch()
+    syncSpectrumWatch()
   } catch (err) {
     dspError.value = err instanceof Error ? err.message : String(err)
   }
@@ -135,6 +142,28 @@ const engineIsCamilla = computed(() => dsp.value?.engine === 'camilladsp')
  * interne : le drapeau persiste côté serveur). */
 const advancedMode = computed(() => dsp.value?.advanced ?? false)
 
+// --- Installation de camillaDSP (sans root, depuis la release piondes) ---
+
+const camillaInstalling = ref(false)
+const camillaInstallReport = ref<CamillaInstallReport | null>(null)
+
+/** Télécharge le binaire (backend PipeWire) de l'architecture
+ * courante vers ~/.local/bin/camilladsp : le moteur camillaDSP
+ * devient utilisable au retour, sans droit root. */
+async function installCamillaDsp() {
+  camillaInstalling.value = true
+  dspError.value = null
+  camillaInstallReport.value = null
+  try {
+    camillaInstallReport.value = await installCamilla()
+    await loadDsp()
+  } catch (err) {
+    dspError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    camillaInstalling.value = false
+  }
+}
+
 // --- Mesures camillaDSP (VU-mètres, écrêtage, charge) ---
 
 /** dB → pourcentage de barre : -60 dB (silence) à 0 dB (pleine
@@ -185,6 +214,120 @@ async function resetClipping() {
   } finally {
     dspBusy.value = false
   }
+}
+
+// --- Analyseur de spectre (FFT maison, activable) ---
+
+const spectrum = ref<SpectrumStatus | null>(null)
+const spectrumCanvas = ref<HTMLCanvasElement | null>(null)
+let spectrumTimer: ReturnType<typeof setInterval> | null = null
+
+/** Hauteur d'une barre : dBFS (-60..0) → 0..100 %. */
+function bandHeight(db: number): number {
+  return Math.max(0, Math.min(1, (db + 60) / 60)) * 100
+}
+
+/** Scrutation légère (~10 Hz) : le serveur sert le dernier frame
+ * calculé — les frames ne passent pas par le bus WebSocket. */
+function syncSpectrumWatch() {
+  const shouldRun = spectrum.value?.enabled ?? false
+  if (shouldRun && !spectrumTimer) {
+    spectrumTimer = setInterval(async () => {
+      const status = await fetchSpectrum().catch(() => null)
+      if (status) {
+        spectrum.value = status
+        drawSpectrum()
+      }
+    }, 100)
+  } else if (!shouldRun && spectrumTimer) {
+    clearInterval(spectrumTimer)
+    spectrumTimer = null
+  }
+}
+
+async function toggleSpectrum() {
+  const target = !spectrum.value?.enabled
+  dspBusy.value = true
+  dspError.value = null
+  try {
+    spectrum.value = await updateSpectrum(target)
+    syncSpectrumWatch()
+  } catch (err) {
+    dspError.value = err instanceof Error ? err.message : String(err)
+    spectrum.value = await fetchSpectrum().catch(() => spectrum.value)
+  } finally {
+    dspBusy.value = false
+  }
+}
+
+/** Position X d'une fréquence dans le spectre : les bandes sont
+ * log-espacées (20 Hz → 20 kHz sur 64 bandes), la barre k couvre
+ * [edges[k], edges[k+1]] — la fréquence f tombe dans la barre
+ * 64·log10(f/20)/3, positionnée au centre de la barre. */
+function spectrumXOf(f: number, barWidth: number, barCount: number): number {
+  const index = (barCount * Math.log10(f / 20)) / 3
+  const gap = 1.5
+  const clamped = Math.max(0, Math.min(barCount - 0.01, index))
+  return clamped * (barWidth + gap) + barWidth / 2
+}
+
+/** Dessine les barres : une par bande log, dégradé selon le niveau,
+ * avec axes légendés (dB à gauche, fréquences en bas). */
+function drawSpectrum() {
+  const canvas = spectrumCanvas.value
+  if (!canvas) return
+  const dpr = window.devicePixelRatio || 1
+  const width = canvas.clientWidth
+  const height = canvas.clientHeight
+  if (canvas.width !== width * dpr || canvas.height !== height * dpr) {
+    canvas.width = width * dpr
+    canvas.height = height * dpr
+  }
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.clearRect(0, 0, width, height)
+  const bands = spectrum.value?.bands ?? []
+  if (!bands.length) return
+  // Bande de légende X en bas : les barres ne l'occupent pas.
+  const legendHeight = 14
+  const plotHeight = height - legendHeight
+  const gap = 1.5
+  const barWidth = (width - gap * (bands.length - 1)) / bands.length
+
+  // Grille horizontale : 0, -20, -40, -60 dBFS.
+  ctx.strokeStyle = '#334155'
+  ctx.lineWidth = 1
+  ctx.fillStyle = '#64748b'
+  ctx.font = '9px sans-serif'
+  for (const db of [0, -20, -40, -60]) {
+    const y = (bandHeight(db) / 100) * plotHeight
+    ctx.beginPath()
+    ctx.moveTo(0, y)
+    ctx.lineTo(width, y)
+    ctx.stroke()
+    ctx.fillText(`${db}`, 2, Math.max(9, y - 2))
+  }
+  // Grille verticale : 20, 100, 1k, 10k, 20k (échelle log des bandes).
+  for (const f of [20, 100, 1000, 10000, 20000]) {
+    const x = spectrumXOf(f, barWidth, bands.length)
+    ctx.beginPath()
+    ctx.moveTo(x, 0)
+    ctx.lineTo(x, plotHeight)
+    ctx.stroke()
+    const label = f >= 1000 ? `${f / 1000}k` : `${f}`
+    ctx.fillText(label, Math.min(Math.max(x - 6, 2), width - 18), height - 3)
+  }
+
+  bands.forEach((db, index) => {
+    const barHeight = (bandHeight(db) / 100) * plotHeight
+    if (barHeight <= 0.5) return
+    const x = index * (barWidth + gap)
+    // Dégradé : emerald dans les niveaux bas, ambre en approche 0 dB.
+    const level = bandHeight(db) / 100
+    ctx.fillStyle = level > 0.85 ? '#f59e0b' : '#34d399'
+    ctx.fillRect(x, plotHeight - barHeight, barWidth, barHeight)
+  })
 }
 
 const dspBandsDirty = computed(() => {
@@ -608,7 +751,7 @@ function onCurvePointerDown(event: PointerEvent) {
     if (!band) continue
     const handle = bandHandle(band)
     if (!handle) continue
-    if (Math.hypot(handle.x - x, handle.y - y) <= 14) {
+    if (Math.hypot(handle.x - x, handle.y - y) <= 22) {
       draggingBand.value = index
       canvas.setPointerCapture(event.pointerId)
       event.preventDefault()
@@ -653,7 +796,7 @@ function onCurveWheel(event: WheelEvent) {
     if (!band) continue
     const handle = bandHandle(band)
     if (!handle) continue
-    if (Math.hypot(handle.x - x, handle.y - y) <= 14) {
+    if (Math.hypot(handle.x - x, handle.y - y) <= 22) {
       const factor = event.deltaY < 0 ? 1.1 : 1 / 1.1
       band.q = Math.round(Math.max(0.1, Math.min(20, band.q * factor)) * 10) / 10
       event.preventDefault()
@@ -726,7 +869,7 @@ function drawCurve() {
     const handle = bandHandle(band)
     if (!handle) return
     ctx.beginPath()
-    ctx.arc(handle.x, handle.y, draggingBand.value === index ? 7 : 5, 0, 2 * Math.PI)
+    ctx.arc(handle.x, handle.y, draggingBand.value === index ? 9 : 7, 0, 2 * Math.PI)
     ctx.fillStyle = draggingBand.value === index ? '#fbbf24' : '#34d399'
     ctx.fill()
     ctx.strokeStyle = '#052e16'
@@ -745,6 +888,7 @@ onMounted(async () => {
 onUnmounted(() => {
   if (dspPollTimer) clearInterval(dspPollTimer)
   if (metersTimer) clearInterval(metersTimer)
+  if (spectrumTimer) clearInterval(spectrumTimer)
 })
 </script>
 
@@ -802,7 +946,24 @@ onUnmounted(() => {
           </span>
           <span v-else class="text-slate-400">{{ t('dsp.camillaIdle') }}</span>
         </template>
-        <span v-else class="text-amber-400">{{ t('dsp.camillaMissing') }}</span>
+        <span v-else class="flex flex-wrap items-center gap-2">
+          <span class="text-amber-400">{{ t('dsp.camillaMissing') }}</span>
+          <button
+            type="button"
+            class="rounded bg-emerald-600 px-2 py-1 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+            :disabled="camillaInstalling || dspBusy"
+            @click="installCamillaDsp"
+          >
+            {{ camillaInstalling ? t('dsp.camillaInstalling') : t('dsp.camillaInstall') }}
+          </button>
+          <span v-if="camillaInstallReport" class="text-emerald-400">
+            {{
+              camillaInstallReport.version
+                ? t('dsp.camillaInstallDone', { version: camillaInstallReport.version })
+                : t('dsp.camillaInstallDoneNoVersion')
+            }}
+          </span>
+        </span>
       </span>
     </div>
     <p v-if="dsp?.applying" class="mt-1 text-xs text-emerald-300">
@@ -1007,6 +1168,29 @@ onUnmounted(() => {
         @pointerup="onCurvePointerUp"
         @pointercancel="onCurvePointerUp"
         @wheel="onCurveWheel"
+      ></canvas>
+    </div>
+
+    <!-- Analyseur de spectre : FFT côté serveur sur le monitor du
+         sink par défaut — activable, fonctionne tous moteurs. -->
+    <div class="mt-4 flex flex-col gap-2">
+      <label class="flex items-center gap-2 text-sm text-slate-300">
+        <input
+          type="checkbox"
+          class="h-4 w-4 accent-emerald-600"
+          :checked="spectrum?.enabled ?? false"
+          :disabled="dspBusy"
+          @change="toggleSpectrum"
+        />
+        {{ t('dsp.spectrumToggle') }}
+      </label>
+      <p class="text-xs text-slate-500">{{ t('dsp.spectrumHint') }}</p>
+      <p v-if="spectrum?.detail" class="text-xs text-amber-400">{{ spectrum.detail }}</p>
+      <canvas
+        v-if="spectrum?.enabled"
+        ref="spectrumCanvas"
+        class="h-28 w-full rounded border border-slate-800 bg-slate-950"
+        :aria-label="t('dsp.spectrumToggle')"
       ></canvas>
     </div>
 
