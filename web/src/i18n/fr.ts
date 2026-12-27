@@ -276,7 +276,7 @@ export default {
     noPresetsHint:
       'Accordez une fréquence puis mémorisez-la : elle survivra aux redémarrages.',
     rdsUnavailable:
-      'RDS indisponible : redesa n’est pas installé — la radio fonctionne, sans nom de station ni texte dynamique.',
+      'RDS indisponible : redsea n’est pas installé — la radio fonctionne, sans nom de station ni texte dynamique.',
     stereo: 'Stéréo',
     mono: 'Mono',
     scan: 'Scanner la bande FM',
@@ -508,7 +508,7 @@ export default {
     toolNames: {
       welle_cli: 'welle-cli (radio DAB+)',
       rtl_fm: 'rtl_fm (radio FM)',
-      redsea: 'redesa (RDS FM)',
+      redsea: 'redsea (RDS FM)',
       soloist: 'soloist (Spotify)',
       snapclient: 'snapclient (multiroom, client)',
       snapserver: 'snapserver (multiroom, serveur local)',

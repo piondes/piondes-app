@@ -29,7 +29,7 @@ export interface AppConfig {
   /** Radio FM : bornes de la bande (MHz). */
   fm_min_freq_mhz: number
   fm_max_freq_mhz: number
-  /** Radio FM : chemins des outils (rtl-sdr, redesa, pw-play). */
+  /** Radio FM : chemins des outils (rtl-sdr, redsea, pw-play). */
   fm_rtl_fm_path: string
   fm_redsea_path: string
   fm_player_path: string
@@ -649,9 +649,9 @@ export interface FmStatus {
   freq_mhz: number
   /** Décodage stéréo actif (mono tant que le DSP stéréo n'est pas là). */
   stereo: boolean
-  /** Dernier état RDS consolidé (champs null sans décodage ou sans redesa). */
+  /** Dernier état RDS consolidé (champs null sans décodage ou sans redsea). */
   rds: FmRds
-  /** redesa est-il installé ? (sinon : FM sans métadonnées) */
+  /** redsea est-il installé ? (sinon : FM sans métadonnées) */
   rds_available: boolean
   error: string | null
 }

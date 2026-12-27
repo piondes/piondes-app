@@ -228,7 +228,7 @@ use utoipa::OpenApi;
         (name = "configuration", description = "Configuration persistée"),
         (name = "sources", description = "État de toutes les sources audio. Règles de priorité : une seule source principale à la fois — quand une source démarre (radio, DAB+, Spotify) ou commence à streamer (Bluetooth A2DP, AirPlay, Spotify depuis l'app, flux snapcast reçu), les autres sont coupées. Spotify est mis en pause (reprenable), les radios et AirPlay arrêtées, le Bluetooth déconnecté. Un flux snapcast reçu coupe toutes les sources locales. Un échec de démarrage ramène l'état à « rien ne joue ». Les transitions sont sérialisées (file d'attente) et chaque source expose sa phase : stopped / starting / playing / paused / stopping / error."),
         (name = "dab", description = "Radio DAB+ (welle-cli)"),
-        (name = "fm", description = "Radio FM 87,5–108 MHz (RTL-SDR via rtl_fm, RDS via redesa)"),
+        (name = "fm", description = "Radio FM 87,5–108 MHz (RTL-SDR via rtl_fm, RDS via redsea)"),
         (name = "radio", description = "Radio internet (playlists, favoris, lecture)"),
         (name = "podcasts", description = "Podcasts : abonnements RSS/Atom, épisodes, actualisation, file de lecture ordonnée, lecture MPV avec reprise de position, téléchargements hors ligne."),
         (name = "spotify", description = "Spotify Connect (Soloist)"),

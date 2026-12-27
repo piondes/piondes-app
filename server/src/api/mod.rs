@@ -155,7 +155,7 @@ pub(crate) async fn get_tools(State(state): State<AppState>) -> Json<Vec<ToolSta
         ),
         (
             "redsea",
-            "redesa (RDS FM, optionnel)",
+            "redsea (RDS FM, optionnel)",
             config.fm_redsea_path.clone(),
         ),
         ("soloist", "soloist (Spotify)", config.soloist_path.clone()),

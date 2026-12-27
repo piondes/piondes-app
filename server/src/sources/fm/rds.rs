@@ -1,6 +1,6 @@
-//! RDS FM : consolidation des lignes JSON de `redesa`.
+//! RDS FM : consolidation des lignes JSON de `redsea`.
 //!
-//! redesa (windytan) consomme le MPX brut (`--input mpx -r 171k`, s16
+//! redsea (windytan) consomme le MPX brut (`--input mpx -r 171k`, s16
 //! LE — exactement ce que sort rtl_fm) et émet du JSON Lines : une
 //! ligne par groupe RDS décodé. Ce module en extrait les champs utiles
 //! à l'interface (PI, PS, RadioText, PTY) et consolide l'état : chaque
@@ -21,7 +21,7 @@ pub struct FmRds {
     pub prog_type: Option<String>,
 }
 
-/// Applique une ligne JSON de redesa à l'état RDS.
+/// Applique une ligne JSON de redsea à l'état RDS.
 /// Renvoie `true` si l'état a changé (le front rafraîchit alors).
 pub fn apply_line(rds: &mut FmRds, line: &str) -> bool {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {

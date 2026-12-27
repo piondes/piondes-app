@@ -12,8 +12,8 @@
   `/api/fm*`, MCP `fm`, FSAPI minimal. 281 tests, fumée x86_64 sans
   dongle (503 honnête).
 - **Phase 2 (IHM)** : `FmView.vue` (`/fm`), store pinia, carte source
-  à l'accueil, chemins rtl_fm/redesa dans Réglages, i18n FR+EN.
-- **Phase 3 (RDS)** : redesa v1.3.1 compilé dans l'image (job meson,
+  à l'accueil, chemins rtl_fm/redsea dans Réglages, i18n FR+EN.
+- **Phase 3 (RDS)** : redsea v1.3.1 compilé dans l'image (job meson,
   purge des deps) et les deux playbooks — optionnel au runtime.
 - **Phase 4 (stéréo)** : `FmDecoder` — passe-bande RBJ pilote, PLL,
   démodulation DSB-SC 2·sin(2φ), matrice avec fondu mono/stéréo
@@ -27,7 +27,7 @@
   dongle, aucun processus résiduel.
 - **Phase 6 (déploiement + docs)** : paquet `rtl-sdr` dans l'image,
   les playbooks et install.sh ; INSTALL FR/EN (vérifications,
-  dépannage, build manuel redesa), README FR/EN (fonctionnalités,
+  dépannage, build manuel redsea), README FR/EN (fonctionnalités,
   tableau comparatif, matériel), CLAUDE.md (module fm + pièges),
   ce plan. 297 tests, clippy 0, build front vert.
 
@@ -85,7 +85,7 @@ coordinateur de sources (`server/src/sources/coordinator.rs`).
   toutes dans Trixie (`libliquid-dev`, `libsndfile1-dev`,
   `nlohmann-json3-dev`, `meson`). Petit projet — job de build image
   dans l'esprit de welle-cli, mais beaucoup plus léger.
-- **Dégradation gracieuse possible** : si `redesa` est absent du
+- **Dégradation gracieuse possible** : si `redsea` est absent du
   système, la FM fonctionne sans RDS. On en fait une dépendance
   *optionnelle* au runtime (comme camillaDSP l'est devenue).
 
@@ -112,7 +112,7 @@ coordinateur de sources (`server/src/sources/coordinator.rs`).
 1. **Un seul processus de capture** : `rtl_fm -f <freq>M -s 171k -E dc`
    (offset DC à activer si nécessaire), stdout = MPX 171 kHz.
    Le serveur lit ce stdout depuis un thread dédié et **distribue** :
-   - un enfant `redesa --input mpx -r 171k` alimenté par le même flux
+   - un enfant `redsea --input mpx -r 171k` alimenté par le même flux
      (le serveur duplique les octets vers son stdin) → RDS ;
    - le **DSP maison** (mono d'abord, stéréo ensuite) → audio.
 2. **Audio vers PipeWire comme le DAB+** : le pattern de la source
@@ -127,11 +127,11 @@ coordinateur de sources (`server/src/sources/coordinator.rs`).
    vers 48 kHz. Le passage à la stéréo (phase 4) ne change **pas** la
    topologie du pipeline : seul le bloc DSP s'enrichit. On ne commence
    pas par `-M wbfm` : cela éviterait de tout remanier ensuite.
-4. **RDS optionnel** : `redesa` absent → la vue FM affiche la
+4. **RDS optionnel** : `redsea` absent → la vue FM affiche la
    fréquence et le niveau, sans métadonnées ; un badge « RDS non
    disponible » pointe vers l'installation (même esprit que le bouton
    « Installer camillaDSP », mais ici installation par image/playbook,
-   pas par téléchargement IHM — `redesa` est GPL, redistribuable, donc
+   pas par téléchargement IHM — `redsea` est GPL, redistribuable, donc
    embarquable).
 5. **Exclusivité du dongle via le coordinateur** : nouveau
    `SourceKind::Fm` + opérations `FmStart { freq_mhz }`,
@@ -158,12 +158,12 @@ coordinateur de sources (`server/src/sources/coordinator.rs`).
 
 ```
 server/src/sources/fm/
-├── mod.rs      — FmManager : spawn/supervision rtl_fm + redesa + pw-play,
+├── mod.rs      — FmManager : spawn/supervision rtl_fm + redsea + pw-play,
 │                état (fréquence, RSSI, stéréo, RDS), presets, erreurs
 ├── dsp.rs      — DSP maison : FIR passe-bas, deemphasis 50/75 µs,
 │                décimation → 48 kHz ; phase stéréo : PLL pilote,
 │                démod DSB-SC 38 kHz, matrice L/R
-├── rds.rs      — parse des lignes JSON redesa → état RDS (PS, PI, PTY,
+├── rds.rs      — parse des lignes JSON redsea → état RDS (PS, PI, PTY,
 │                Radiotext, horloge), lissage (le PS arrive par fragments)
 └── scan.rs     — rtl_power : scan de bande CSV → stations détectées,
                  mesure RSSI unitaire (seek)
@@ -200,7 +200,7 @@ server/src/sources/fm/
 
 - **Paquet `rtl-sdr`** (runtime) : ajouté à l'image, aux deux playbooks
   et à `install.sh` — quelques centaines de Ko, aucun risque ;
-- **redesa** : compilé dans l'image (job type welle-cli : clone, meson,
+- **redsea** : compilé dans l'image (job type welle-cli : clone, meson,
   install, purge des deps de build) et dans les deux playbooks ;
   **optionnel** au runtime ;
 - pas de dépendance Rust nouvelle (DSP maison, serde déjà là).
@@ -210,12 +210,12 @@ server/src/sources/fm/
 ### Phase 1 — Socle backend mono (branche `feat/fm-backend`)
 
 - `SourceKind::Fm`, opérations coordinateur, timeouts ;
-- `FmManager` : spawn `rtl_fm` (MPX 171k) + tee vers `redesa` (si
+- `FmManager` : spawn `rtl_fm` (MPX 171k) + tee vers `redsea` (si
   présent) + DSP mono (FIR + deemphasis + décimation) + spawn `pw-play`
   (stdin s16 48k) — pattern du module dab ;
 - détection disponibilité (binaire `rtl_fm`, dongle, conflit DAB+) ;
 - config + persistance presets/fréquence ;
-- arrêt propre : SIGTERM rtl_fm/redesa/pw-play, relâchement du dongle,
+- arrêt propre : SIGTERM rtl_fm/redsea/pw-play, relâchement du dongle,
   réveil DAB+ possible.
 
 **Validation** : `cargo test` (DSP unitaire sur MPX synthétique :
@@ -237,15 +237,15 @@ langues.
 
 ### Phase 3 — RDS (branche `feat/fm-rds`)
 
-- parse JSON Lines redesa (`rds.rs`), lissage PS par fragments,
+- parse JSON Lines redsea (`rds.rs`), lissage PS par fragments,
   exposition dans `/api/fm/status` ;
-- IHM : PS + Radiotext + PTY, badge « RDS indisponible » si redesa
+- IHM : PS + Radiotext + PTY, badge « RDS indisponible » si redsea
   absent ;
-- build redesa dans l'image + playbooks (+ purge des deps de build
+- build redsea dans l'image + playbooks (+ purge des deps de build
   dans l'image, cf. welle-cli).
 
 **Validation** : sur le Pi, PS et Radiotext d'une station nationale
-cohérents avec ce qu'affiche un récepteur du commerce ; sans redesa,
+cohérents avec ce qu'affiche un récepteur du commerce ; sans redsea,
 dégradation vérifiée.
 
 ### Phase 4 — Stéréo maison (branche `feat/fm-stereo`)
@@ -271,7 +271,7 @@ locales connues ; le seek s'arrête sur la station suivante.
 
 ### Phase 6 — Déploiement et documentation (branche `docs/fm`)
 
-- paquet `rtl-sdr` + build redesa : image, playbooks aarch64/armhf,
+- paquet `rtl-sdr` + build redsea : image, playbooks aarch64/armhf,
   `install.sh` ;
 - `INSTALL.md` / `INSTALL_FR.md` (prérequis : l'antenne compte en FM
   broadcast, bande 87,5–108, table de dépannage : « FM muette »,
@@ -311,10 +311,10 @@ audit des liens, équivalence FR/EN.
 - **Timeouts coordinateur** : `FmStart`/`FmPlay` ≠ 30 s par défaut —
   raisonner par opération ;
 - **image/playbooks armhf et aarch64** : le DSP maison est du Rust pur,
-  zéro divergence de build entre architectures ; seul redesa se
+  zéro divergence de build entre architectures ; seul redsea se
   compile (meson, deps `any` arch) ;
 - **paquets de build purgés** dans l'image après compilation de
-  redesa (cf. welle-cli), sinon l'image gonfle ;
-- **pas de téléchargement IHM pour redesa** (contrairement à
+  redsea (cf. welle-cli), sinon l'image gonfle ;
+- **pas de téléchargement IHM pour redsea** (contrairement à
   camillaDSP/Soloist) : GPL, donc redistribuable — embarquable dans
   l'image et les playbooks sans souci de licence.

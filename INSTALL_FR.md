@@ -171,7 +171,7 @@ Le playbook effectue, dans l'ordre :
 - **Soloist** (tarball officiel Spotify CDN, arm64 ou arm32) ;
 - **welle-cli** : clonage de welle.io v2.7, patch et flags de
   compilation (indispensables sur armhf — voir §4.2), build ;
-- **redesa** (RDS FM) : clonage de windytan/redsea v1.3.1, build
+- **redsea** (RDS FM) : clonage de windytan/redsea v1.3.1, build
   meson — optionnel au runtime (la FM marche sans métadonnées RDS) ;
 - **serveur piondes** : release GitHub par défaut, ou `piondes_binary`,
   ou compilation sur le Pi (`-e piondes_release=`) ;
@@ -195,7 +195,7 @@ Le playbook effectue, dans l'ordre :
 4. Page DAB+ : lancez le scan, ajoutez des favoris.
 5. Page FM : accordez une station locale (87,5–108 MHz, pas de
    100 kHz) — le dongle RTL-SDR est partagé avec le DAB+ (l'un ou
-   l'autre) ; avec **redesa** installé, le nom de la station (RDS)
+   l'autre) ; avec **redsea** installé, le nom de la station (RDS)
    apparaît après quelques secondes. Un scan de bande (`rtl_power`)
    trouve les stations reçues.
 6. Page Multiroom : démarrez le serveur local, activez le partage —
@@ -363,7 +363,7 @@ Branchez le dongle RTL-SDR, puis vérifiez dans l'interface (page DAB+)
 que la source apparaît « disponible » — la page Réglages affiche aussi
 la disponibilité de chaque outil.
 
-#### redesa (RDS FM) à la main
+#### redsea (RDS FM) à la main
 
 Optionnel : sans lui, la FM fonctionne sans noms de stations. Petit
 build meson, dépendances toutes dans Trixie :
@@ -373,7 +373,7 @@ sudo apt install -y meson ninja-build libliquid-dev libsndfile1-dev nlohmann-jso
 git clone https://github.com/windytan/redsea.git
 cd redsea && git checkout v1.3.1
 meson setup build && ninja -C build
-sudo install -m 0755 build/redesa /usr/local/bin/redesa
+sudo install -m 0755 build/redsea /usr/local/bin/redsea
 ```
 
 ### 4.3 Installation de PiOndes sans cross-compilation
