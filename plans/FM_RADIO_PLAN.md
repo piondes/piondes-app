@@ -5,18 +5,35 @@
 > `feat/fm-*` distinctes, une par phase, chacune validée avant la
 > suivante.
 
-## Statut — phase 1 IMPLÉMENTÉE (branche `feat/fm-backend`)
+## Statut — les six phases IMPLÉMENTÉES
 
-Socle backend mono : `server/src/sources/fm/` (FmManager + DSP +
-RDS), `SourceKind::Fm` dans le coordinateur (exclusivité, veille,
-réconciliation), routes `/api/fm*`, MCP `fm`, FSAPI minimal (la FM
-vit sous le mode DAB d'UNDOK), 8 outils dans `/api/tools`
-(rtl_fm, redesa). Validation : 281 tests (dont DSP sur MPX
-synthétique : gain DC unitaire, rejet du 57 kHz, cadence 48 kHz
-exacte, tonalité préservée, désaccentuation une pôle), test de
-fumée sur machine de dev x86_64 sans dongle (503 honnête
-« pipeline arrêté immédiatement », aucun processus résiduel).
-Réception réelle non encore certifiée : exige le Pi avec antenne.
+- **Phase 1 (socle backend)** : `server/src/sources/fm/` (FmManager
+  + DSP + RDS), `SourceKind::Fm` dans le coordinateur, routes
+  `/api/fm*`, MCP `fm`, FSAPI minimal. 281 tests, fumée x86_64 sans
+  dongle (503 honnête).
+- **Phase 2 (IHM)** : `FmView.vue` (`/fm`), store pinia, carte source
+  à l'accueil, chemins rtl_fm/redesa dans Réglages, i18n FR+EN.
+- **Phase 3 (RDS)** : redesa v1.3.1 compilé dans l'image (job meson,
+  purge des deps) et les deux playbooks — optionnel au runtime.
+- **Phase 4 (stéréo)** : `FmDecoder` — passe-bande RBJ pilote, PLL,
+  démodulation DSB-SC 2·sin(2φ), matrice avec fondu mono/stéréo
+  (hystérésis, ~0,5 s), `fm_force_mono`. Vérifié sur MPX synthétique
+  (opposition L=−R, identité L=R, mono sans pilote).
+- **Phase 5 (scan/seek)** : `rtl_power` en tâche de fond (annulable,
+  ~10 s), détection de pics par saut (médiane + 12 dB, grille
+  100 kHz), seek suivant/précédent avec bouclage et reprise de la
+  fréquence si rien trouvé ; routes `/api/fm/scan`, `/api/fm/seek`,
+  IHM ▲▼ + liste des stations. Fumée x86_64 : échec honnête sans
+  dongle, aucun processus résiduel.
+- **Phase 6 (déploiement + docs)** : paquet `rtl-sdr` dans l'image,
+  les playbooks et install.sh ; INSTALL FR/EN (vérifications,
+  dépannage, build manuel redesa), README FR/EN (fonctionnalités,
+  tableau comparatif, matériel), CLAUDE.md (module fm + pièges),
+  ce plan. 297 tests, clippy 0, build front vert.
+
+**Non certifié sans le Pi** : réception réelle (audio, séparation
+stéréo, gain MONO_GAIN à l'écoute), PS/RadioText réels, liste des
+stations locales au scan — à valider sur le matériel avec antenne.
 
 ## 0. Objectif
 

@@ -17,6 +17,7 @@ PiOndes ne poursuit pas le même but que les lecteurs « audiophiles » : il vis
 | Bibliothèque musicale locale / NAS | — | oui (MPD) | oui (MPD) | — |
 | Radio internet | oui (playlists VLC/M3U) | oui (annuaires intégrés) | oui (annuaires intégrés) | oui |
 | **Radio DAB+** (dongle RTL-SDR) | **oui** | — | — | — |
+| **Radio FM** (dongle RTL-SDR, RDS) | **oui** | — | — | — |
 | Spotify Connect | oui (Soloist) | oui (Soloist) | oui (plugin) | oui (librespot) |
 | Enceinte Bluetooth (réception A2DP) | **oui** | oui (rendu Bluetooth) | — | oui |
 | AirPlay / UPnP | **oui** (shairport-sync) / — | oui / oui | oui / oui | oui / oui |
@@ -33,6 +34,7 @@ En bref : pour une bibliothèque locale audiophile (FLAC/DSD, tri, UPnP, AirPlay
 ## Fonctionnalités
 
 - **Radio DAB+** — réception via un dongle RTL-SDR (RTL2832U) et `welle-cli`. Scan de toute la bande III (canaux 5A–13F) avec progression, stations mémorisées après redémarrage, favoris persistés. Le canal DAB+ n'est jamais exposé dans l'interface : la commutation entre stations est transparente.
+- **Radio FM** — même dongle RTL-SDR, 87,5–108 MHz : accordage au pas de 100 kHz, seek station suivante/précédente, scan de bande (`rtl_power`), presets persistants. Le décodage est fait par le serveur lui-même (stéréo par PLL pilote et démodulation DSB-SC maison, en Rust pur) ; les noms de stations RDS et le RadioText viennent de `redesa` (optionnel : sans lui, la FM marche sans métadonnées). Le dongle est partagé avec le DAB+ — l'un après l'autre, géré par le coordinateur de sources.
 - **Spotify Connect** — via **Soloist**, le client headless officiel de Spotify. Non embarqué dans l'image (les termes de Spotify interdisent sa redistribution et les builds expirent après 90 jours) : la page Spotify de l'interface le télécharge en un clic, sans root, et le re-télécharge automatiquement à l'expiration. Tous les paramètres (chemin du binaire, nom d'appareil, clé d'API, cache...) sont configurables dans l'interface et persistés.
 - **Enceinte Bluetooth** — le Pi se comporte comme une enceinte A2DP : les téléphones s'y connectent sans confirmation (appairage automatique). Nom visible, visibilité et appairage se règlent depuis l'interface ; codecs haute qualité (SBC, AAC, aptX, LDAC selon le matériel) négociés par PipeWire/WirePlumber.
 - **AirPlay** — le Pi apparaît comme une enceinte AirPlay pour iPhone/iPad/Mac via shairport-sync, compilé avec son backend PipeWire natif et piloté par le serveur : activable depuis l'interface, nom annoncé configurable, exclusivité des sources dans les deux sens (un flux AirPlay entrant coupe les radios, lancer une radio termine la session AirPlay). Également sélectionnable comme source dans l'app UNDOK.
@@ -106,7 +108,7 @@ jamais renvoyée par l'API).
 
 | Source | Équipement |
 |---|---|
-| Radio DAB+ | dongle RTL-SDR (RTL2832U, ex. avec R820T2) + antenne |
+| Radio DAB+ et FM | dongle RTL-SDR (RTL2832U, ex. avec R820T2) + antenne |
 | Spotify Connect | compte Spotify Premium + clé d'API Soloist (gratuite, depuis Spotify for Developers) |
 | Enceinte Bluetooth | le Bluetooth intégré du Pi, ou un dongle USB |
 | AirPlay | rien de plus |

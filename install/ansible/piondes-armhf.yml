@@ -127,6 +127,9 @@
           - libspa-0.2-bluetooth
           - rfkill
           - mpv
+          # RTL-SDR : outils de la radio FM (rtl_fm, rtl_power) ; le
+          # paquet de dev sert à compiler welle-cli.
+          - rtl-sdr
           # welle.io : dépendances de compilation
           - git
           - curl

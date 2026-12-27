@@ -19,7 +19,7 @@ Pour l'architecture générale, voir le [README](README_FR.md).
 | Élément | Rôle | Obligatoire |
 |---|---|---|
 | Raspberry Pi 2 à 5 (image préconstruite) — autres cartes ARM : Debian 13 Trixie 32/64 bits | hôte | oui |
-| Dongle RTL-SDR RTL2832U (ex. RTL2832U + R820T2) | radio DAB+ | pour le DAB+ |
+| Dongle RTL-SDR RTL2832U (ex. RTL2832U + R820T2) | radio DAB+ et FM (partagé, l'une après l'autre) | pour le DAB+/FM |
 | DAC I2S type HAT (HiFiBerry, IQaudio, Allo…) | sortie audio de qualité | recommandé |
 | Compte Spotify Premium | Spotify Connect | pour Spotify |
 | Un serveur Snapcast existant | multiroom | pour le multiroom |
@@ -164,12 +164,15 @@ utilisateur SSH), `piondes_reboot` (redémarrage final du Pi, défaut
 Le playbook effectue, dans l'ordre :
 
 - **paquets système** : mises à jour, PipeWire + WirePlumber, BlueZ et
-  les codecs A2DP (`libspa-0.2-bluetooth`), `mpv`, outils USB, rfkill ;
+  les codecs A2DP (`libspa-0.2-bluetooth`), `mpv`, outils USB, rfkill,
+  `rtl-sdr` (rtl_fm + rtl_power, radio FM) ;
 - **règle udev** pour l'accès au dongle RTL-SDR sans root ;
 - **Snapcast** (`.deb` GitHub v0.35.0 avec PipeWire, arm64 ou armhf) ;
 - **Soloist** (tarball officiel Spotify CDN, arm64 ou arm32) ;
 - **welle-cli** : clonage de welle.io v2.7, patch et flags de
   compilation (indispensables sur armhf — voir §4.2), build ;
+- **redesa** (RDS FM) : clonage de windytan/redsea v1.3.1, build
+  meson — optionnel au runtime (la FM marche sans métadonnées RDS) ;
 - **serveur piondes** : release GitHub par défaut, ou `piondes_binary`,
   ou compilation sur le Pi (`-e piondes_release=`) ;
 - **install.sh** : configuration initiale
@@ -189,8 +192,13 @@ Le playbook effectue, dans l'ordre :
    « Installé ».
 3. Volume global fonctionnel (curseur en haut à droite) : PipeWire est
    opérationnel.
-4. Page DAB+ : lancez un scan de la bande III, ajoutez des favoris.
-5. Page Multiroom : démarrez le serveur local, activez le partage —
+4. Page DAB+ : lancez le scan, ajoutez des favoris.
+5. Page FM : accordez une station locale (87,5–108 MHz, pas de
+   100 kHz) — le dongle RTL-SDR est partagé avec le DAB+ (l'un ou
+   l'autre) ; avec **redesa** installé, le nom de la station (RDS)
+   apparaît après quelques secondes. Un scan de bande (`rtl_power`)
+   trouve les stations reçues.
+6. Page Multiroom : démarrez le serveur local, activez le partage —
    l'audio du Pi est poussé vers les autres pièces.
 
 ### 2.4 Pilotage : UNDOK et agents IA (MCP)
@@ -266,6 +274,7 @@ pour une mise à jour manuelle du binaire.
 | Pas de logs avec `journalctl -u piondes` | piondes est une unité **utilisateur** : il faut `journalctl --user -u piondes -f` (depuis l'utilisateur d'installation). Logs perdus au redémarrage ? journal persistant : `sudo mkdir -p /var/log/journal && sudo systemctl restart systemd-journald` (install.sh le fait) |
 | Une source reste « Indisponible » | Page Réglages : le chemin de l'outil est-il correct ? badge « Introuvable » ? |
 | Le DAB+ ne capte rien | Antenne branchée ? `journalctl --user -u piondes` ; le dongle apparaît avec `lsusb` ? |
+| La FM ne démarre pas ou reste muette | Même dongle que le DAB+ : le DAB+ n'est-il pas déjà en lecture ? Antenne branchée (en FM broadcast, elle compte) ? `rtl_fm` présent (`apt install rtl-sdr`) ? `rtl_fm` visible dans Réglages → outils ? |
 | Pas de son alors que la lecture avance | DAC actif ? `pactl info` et `pactl list short sinks` ; le réglage config.txt est-il appliqué (redémarrage) ? |
 | Impossible d'écrire config.txt depuis l'UI | `/etc/sudoers.d/piondes` existe ? relancez `install/install.sh` |
 | Snapcast se connecte puis coupe | Latence trop basse en Wi-Fi : augmentez-la dans la page Multiroom |
@@ -290,6 +299,8 @@ sudo apt update && sudo apt full-upgrade -y
 sudo apt install --no-install-recommends pipewire pipewire-alsa pipewire-pulse wireplumber
 sudo apt install libspa-0.2-bluetooth
 sudo apt install -y rfkill
+# Outils RTL-SDR (radio FM : rtl_fm, rtl_power)
+sudo apt install -y rtl-sdr
 
 # Snapcast (.deb GitHub avec PipeWire)
 # 32 bits : remplacer arm64 par armhf ci-dessous
@@ -351,6 +362,19 @@ sudo install -m 0755 build/welle-cli /usr/local/bin/welle-cli
 Branchez le dongle RTL-SDR, puis vérifiez dans l'interface (page DAB+)
 que la source apparaît « disponible » — la page Réglages affiche aussi
 la disponibilité de chaque outil.
+
+#### redesa (RDS FM) à la main
+
+Optionnel : sans lui, la FM fonctionne sans noms de stations. Petit
+build meson, dépendances toutes dans Trixie :
+
+```sh
+sudo apt install -y meson ninja-build libliquid-dev libsndfile1-dev nlohmann-json3-dev
+git clone https://github.com/windytan/redsea.git
+cd redsea && git checkout v1.3.1
+meson setup build && ninja -C build
+sudo install -m 0755 build/redesa /usr/local/bin/redesa
+```
 
 ### 4.3 Installation de PiOndes sans cross-compilation
 
