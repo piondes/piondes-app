@@ -30,12 +30,6 @@ on:
         description: "Version camillaDSP (tag de HEnquist/camilladsp, ex. 4.1.3)"
         required: true
         default: "4.1.3"
-  # TEMPORAIRE — validation de la compilation sur cette branche avant
-  # le merge (workflow_dispatch exige le workflow sur la branche
-  # par défaut). À retirer après validation ; le job « release » ne
-  # tourne de toute façon que sur workflow_dispatch.
-  push:
-    branches: [feat/camilladsp-install]
 
 permissions:
   contents: read
