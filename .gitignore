@@ -26,3 +26,5 @@ piondes.github.io/
 # Spike
 spike/undok-stub/target/
 spike/undok-stub/undok-stub.log
+# Fichiers de config locaux (expérimentations DAC, non versionnés)
+install/config*.txt
