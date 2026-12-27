@@ -45,11 +45,13 @@ use tokio::time::error::Elapsed;
 
 use crate::api::ws::Event;
 use crate::sources::{
-    airplay::AirplayManager, bluetooth::BluetoothManager, dab::DabManager, podcast::PodcastManager,
-    radio::RadioManager, snapcast::MultiroomManager, spotify::SpotifyManager, SourceKind,
+    airplay::AirplayManager, bluetooth::BluetoothManager, dab::DabManager, fm::FmManager,
+    podcast::PodcastManager, radio::RadioManager, snapcast::MultiroomManager,
+    spotify::SpotifyManager, SourceKind,
 };
 
 use super::dab::DabError;
+use super::fm::FmError;
 use super::radio::RadioError;
 use super::spotify::SpotifyError;
 
@@ -59,6 +61,9 @@ use super::spotify::SpotifyError;
 fn op_timeout(op: &SourceOp) -> Duration {
     match op {
         SourceOp::DabStart { .. } | SourceOp::DabPlay { .. } => Duration::from_secs(30),
+        // rtl_fm démarre vite ; le contrôle post-lancement (dongle
+        // absent/occupé) est borné à ~400 ms.
+        SourceOp::FmStart { .. } => Duration::from_secs(15),
         SourceOp::RadioPlay { .. } => Duration::from_secs(15),
         SourceOp::SpotifyStart | SourceOp::SpotifyPlay { .. } => Duration::from_secs(20),
         SourceOp::PodcastPlay { .. } => Duration::from_secs(15),
@@ -85,6 +90,10 @@ pub enum SourceOp {
         channel: Option<String>,
         sid: String,
     },
+    /// Réception FM (`POST /api/fm`) : accorde la fréquence et joue —
+    /// l'accord EST la lecture (pas de liste de services intermédiaire
+    /// comme en DAB+). `None` = dernière fréquence persistée.
+    FmStart { freq_mhz: Option<f64> },
     /// Lecture d'une station radio internet (`POST /api/radio/play`).
     RadioPlay { url: String },
     /// Démarrage de Soloist (`POST /api/spotify`).
@@ -112,6 +121,7 @@ impl SourceOp {
     fn kind(&self) -> SourceKind {
         match self {
             SourceOp::DabStart { .. } | SourceOp::DabPlay { .. } => SourceKind::Dab,
+            SourceOp::FmStart { .. } => SourceKind::Fm,
             SourceOp::RadioPlay { .. } => SourceKind::Radio,
             SourceOp::SpotifyStart | SourceOp::SpotifyPlay { .. } | SourceOp::SpotifyPause => {
                 SourceKind::Spotify
@@ -132,6 +142,7 @@ impl SourceOp {
 #[derive(Debug, Clone)]
 pub enum SourceResult {
     Dab(super::dab::DabStatus),
+    Fm(super::fm::FmStatus),
     Radio(super::radio::RadioStatus),
     Spotify(super::spotify::SpotifyState),
     Ack,
@@ -144,6 +155,8 @@ pub enum SourceResult {
 pub enum SourceError {
     #[error("{0}")]
     Dab(#[from] DabError),
+    #[error("{0}")]
+    Fm(#[from] FmError),
     #[error("{0}")]
     Radio(#[from] RadioError),
     #[error("{0}")]
@@ -209,6 +222,7 @@ impl Shared {
             busy: false,
             phases: [
                 SourceKind::Dab,
+                SourceKind::Fm,
                 SourceKind::Spotify,
                 SourceKind::Bluetooth,
                 SourceKind::Multiroom,
@@ -259,6 +273,7 @@ enum Command {
 /// réconciliation doit voir.
 struct Managers {
     dab: Arc<DabManager>,
+    fm: Arc<FmManager>,
     spotify: Arc<SpotifyManager>,
     radio: Arc<RadioManager>,
     bluetooth: Arc<BluetoothManager>,
@@ -278,6 +293,7 @@ impl SourceCoordinator {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         dab: Arc<DabManager>,
+        fm: Arc<FmManager>,
         spotify: Arc<SpotifyManager>,
         radio: Arc<RadioManager>,
         bluetooth: Arc<BluetoothManager>,
@@ -290,6 +306,7 @@ impl SourceCoordinator {
         let shared = Arc::new(RwLock::new(Shared::new()));
         let managers = Managers {
             dab,
+            fm,
             spotify,
             radio,
             bluetooth,
@@ -357,6 +374,9 @@ async fn stop_others(managers: &Managers, active: SourceKind) {
     if active != SourceKind::Dab {
         managers.dab.stop_playback().await;
     }
+    if active != SourceKind::Fm {
+        managers.fm.stop().await;
+    }
     if active != SourceKind::Radio {
         managers.radio.stop_playback().await;
     }
@@ -388,6 +408,12 @@ async fn execute_op(managers: &Managers, op: &SourceOp) -> Result<SourceResult, 
             .await
             .map(SourceResult::Dab)
             .map_err(SourceError::Dab),
+        SourceOp::FmStart { freq_mhz } => managers
+            .fm
+            .start(*freq_mhz)
+            .await
+            .map(SourceResult::Fm)
+            .map_err(SourceError::Fm),
         SourceOp::RadioPlay { url } => managers
             .radio
             .play(url)
@@ -412,6 +438,7 @@ async fn execute_op(managers: &Managers, op: &SourceOp) -> Result<SourceResult, 
         SourceOp::Stop(SourceKind::Dab) => {
             Ok(SourceResult::Dab(managers.dab.stop_playback().await))
         }
+        SourceOp::Stop(SourceKind::Fm) => Ok(SourceResult::Fm(managers.fm.stop().await)),
         SourceOp::Stop(SourceKind::Radio) => {
             Ok(SourceResult::Radio(managers.radio.stop_playback().await))
         }
@@ -443,6 +470,7 @@ async fn execute_op(managers: &Managers, op: &SourceOp) -> Result<SourceResult, 
             // (reprenable), multiroom stoppé — sémantique identique à
             // celle de l'arrêt depuis l'UI.
             managers.dab.stop_playback().await;
+            managers.fm.stop().await;
             managers.radio.stop_playback().await;
             managers.spotify.pause_if_playing().await;
             managers.bluetooth.stop_playback().await;
@@ -587,6 +615,13 @@ async fn actual_state(managers: &Managers, kind: SourceKind) -> Actual {
     match kind {
         SourceKind::Dab => {
             if managers.dab.status().await.current.is_some() {
+                Actual::Playing
+            } else {
+                Actual::Idle
+            }
+        }
+        SourceKind::Fm => {
+            if managers.fm.status().await.running {
                 Actual::Playing
             } else {
                 Actual::Idle
@@ -750,6 +785,7 @@ mod tests {
             ))
         };
         let dab = Arc::new(DabManager::new(config.clone(), path("dab"), events.clone()));
+        let fm = Arc::new(FmManager::new(config.clone(), path("fm"), events.clone()));
         let spotify = Arc::new(SpotifyManager::new(
             config.clone(),
             std::path::PathBuf::from("/tmp/piondes-test-config.toml"),
@@ -773,9 +809,46 @@ mod tests {
             events.clone(),
         ));
         let coordinator = SourceCoordinator::new(
-            dab, spotify, radio, bluetooth, airplay, multiroom, podcast, events,
+            dab, fm, spotify, radio, bluetooth, airplay, multiroom, podcast, events,
         );
         (coordinator, rx)
+    }
+
+    #[tokio::test]
+    async fn fm_start_without_rtl_fm_marks_error_and_stop_recovers() {
+        let coordinator = coordinator();
+        // rtl_fm absent de la machine de test : le démarrage FM échoue,
+        // aucune source n'est active, et un arrêt suivant recoud l'état.
+        let failed = coordinator
+            .transition(SourceOp::FmStart {
+                freq_mhz: Some(98.5),
+            })
+            .await;
+        assert!(failed.is_err(), "sans rtl_fm, le démarrage FM échoue");
+        let snapshot = coordinator.snapshot().await;
+        assert!(matches!(snapshot.phases[&SourceKind::Fm], Phase::Error(_)));
+        assert_eq!(snapshot.active, None);
+
+        coordinator
+            .transition(SourceOp::Stop(SourceKind::Fm))
+            .await
+            .expect("stop après échec");
+        let snapshot = coordinator.snapshot().await;
+        assert_eq!(snapshot.phases[&SourceKind::Fm], Phase::Stopped);
+        assert_eq!(snapshot.active, None);
+    }
+
+    #[tokio::test]
+    async fn fm_stop_is_processed_and_marks_phase_stopped() {
+        let coordinator = coordinator();
+        let (generation, result) = coordinator
+            .transition(SourceOp::Stop(SourceKind::Fm))
+            .await
+            .expect("stop traité");
+        assert_eq!(generation, 1);
+        assert!(matches!(result, SourceResult::Fm(_)));
+        let snapshot = coordinator.snapshot().await;
+        assert_eq!(snapshot.phases[&SourceKind::Fm], Phase::Stopped);
     }
 
     #[tokio::test]

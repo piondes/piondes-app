@@ -5,6 +5,7 @@ pub mod boot;
 pub mod dab;
 pub mod docs;
 pub mod dsp;
+pub mod fm;
 pub mod mcp;
 pub mod multiroom;
 pub mod podcasts;
@@ -31,7 +32,7 @@ use crate::{
     config::Config,
     dsp::DspManager,
     sources::{
-        self, bluetooth::BluetoothManager, dab::DabManager, radio::RadioManager,
+        self, bluetooth::BluetoothManager, dab::DabManager, fm::FmManager, radio::RadioManager,
         snapcast::MultiroomManager, spotify::SpotifyManager,
     },
 };
@@ -42,6 +43,8 @@ pub struct AppState {
     pub config: Arc<RwLock<Config>>,
     pub events: broadcast::Sender<ws::Event>,
     pub dab: Arc<DabManager>,
+    /// Radio FM (RTL-SDR via rtl_fm).
+    pub fm: Arc<FmManager>,
     pub spotify: Arc<SpotifyManager>,
     pub radio: Arc<RadioManager>,
     pub bluetooth: Arc<BluetoothManager>,
@@ -77,6 +80,7 @@ pub fn router(state: AppState) -> Router {
         .merge(system::routes())
         .merge(update::routes())
         .merge(dab::routes())
+        .merge(fm::routes())
         .merge(dsp::routes())
         .merge(mcp::routes())
         .merge(multiroom::routes())
@@ -143,6 +147,16 @@ pub(crate) async fn get_tools(State(state): State<AppState>) -> Json<Vec<ToolSta
             "welle_cli",
             "welle-cli (radio DAB+)",
             config.welle_cli_path.clone(),
+        ),
+        (
+            "rtl_fm",
+            "rtl_fm (radio FM, paquet rtl-sdr)",
+            config.fm_rtl_fm_path.clone(),
+        ),
+        (
+            "redsea",
+            "redesa (RDS FM, optionnel)",
+            config.fm_redsea_path.clone(),
         ),
         ("soloist", "soloist (Spotify)", config.soloist_path.clone()),
         (
@@ -264,6 +278,9 @@ pub(crate) async fn put_config(
                 // Le DSP passe par /api/dsp : son application redémarre
                 // PipeWire, ce ne doit pas survenir d'une fusion générique.
                 "dab_favorites" | "dab_last_scan" | "dab_channel" => {}
+                // Presets FM : route dédiée /api/fm/presets (validation
+                // de la bande et persistance).
+                "fm_presets" => {}
                 // Réveils : routes dédiées /api/alarms (validation des
                 // stations favorites, ordonnanceur à réveiller).
                 "alarms" => {}
@@ -327,6 +344,7 @@ pub(crate) async fn list_sources(
     let snapshot = state.coordinator.snapshot().await;
     let mut statuses = sources::all_statuses(
         &state.dab,
+        &state.fm,
         &state.spotify,
         &state.bluetooth,
         &state.multiroom,
@@ -363,6 +381,7 @@ impl From<sources::coordinator::SourceError> for ApiError {
     fn from(err: sources::coordinator::SourceError) -> Self {
         match err {
             sources::coordinator::SourceError::Dab(inner) => inner.into(),
+            sources::coordinator::SourceError::Fm(inner) => inner.into(),
             sources::coordinator::SourceError::Radio(inner) => inner.into(),
             sources::coordinator::SourceError::Spotify(inner) => inner.into(),
             sources::coordinator::SourceError::Podcast(inner) => inner.into(),
@@ -466,6 +485,11 @@ pub mod tests {
             config_path.clone(),
             events.clone(),
         ));
+        let fm = Arc::new(FmManager::new(
+            config.clone(),
+            config_path.clone(),
+            events.clone(),
+        ));
         let spotify = Arc::new(SpotifyManager::new(
             config.clone(),
             config_path.clone(),
@@ -505,6 +529,7 @@ pub mod tests {
         ));
         let coordinator = sources::coordinator::SourceCoordinator::new(
             dab.clone(),
+            fm.clone(),
             spotify.clone(),
             radio.clone(),
             bluetooth.clone(),
@@ -529,6 +554,7 @@ pub mod tests {
             config,
             events,
             dab,
+            fm,
             spotify,
             radio,
             bluetooth,
@@ -568,6 +594,7 @@ pub mod tests {
             "/api/sources",
             "/api/dab",
             "/api/dab/play",
+            "/api/fm",
             "/api/radio/stations",
             "/api/spotify",
             "/api/bluetooth",
@@ -613,7 +640,7 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn tools_report_all_six_with_availability() {
+    async fn tools_report_all_eight_with_availability() {
         let app = router(test_state());
         let response = app.oneshot_get("/api/tools").await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -622,7 +649,7 @@ pub mod tests {
             .expect("corps de réponse");
         let tools: serde_json::Value = serde_json::from_slice(&body).expect("JSON valide");
         let tools = tools.as_array().expect("liste d'outils");
-        assert_eq!(tools.len(), 6);
+        assert_eq!(tools.len(), 8);
         // Le welle-cli de la configuration de test n'existe pas :
         // l'outil est correctement signalé introuvable.
         let welle = tools
@@ -700,7 +727,7 @@ pub mod tests {
             .await
             .expect("corps de réponse");
         let statuses: serde_json::Value = serde_json::from_slice(&body).expect("JSON valide");
-        assert_eq!(statuses.as_array().map(Vec::len), Some(7));
+        assert_eq!(statuses.as_array().map(Vec::len), Some(8));
         // Chaque source expose un code d'état stable pour l'i18n du front
         // (la page d'accueil traduit le détail via ce code).
         for status in statuses.as_array().expect("liste de statuts") {

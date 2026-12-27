@@ -1,9 +1,22 @@
 # Radio FM RTL-SDR — plan de tâches
 
 > Branche : `plan/fm-radio`. Ce document est le plan de référence de la
-> fonctionnalité. Rien n'est implémenté ici : les phases seront
-> réalisées sur des branches `feat/fm-*` distinctes, une par phase,
-> chacune validée avant la suivante.
+> fonctionnalité. Les phases sont réalisées sur des branches
+> `feat/fm-*` distinctes, une par phase, chacune validée avant la
+> suivante.
+
+## Statut — phase 1 IMPLÉMENTÉE (branche `feat/fm-backend`)
+
+Socle backend mono : `server/src/sources/fm/` (FmManager + DSP +
+RDS), `SourceKind::Fm` dans le coordinateur (exclusivité, veille,
+réconciliation), routes `/api/fm*`, MCP `fm`, FSAPI minimal (la FM
+vit sous le mode DAB d'UNDOK), 8 outils dans `/api/tools`
+(rtl_fm, redesa). Validation : 281 tests (dont DSP sur MPX
+synthétique : gain DC unitaire, rejet du 57 kHz, cadence 48 kHz
+exacte, tonalité préservée, désaccentuation une pôle), test de
+fumée sur machine de dev x86_64 sans dongle (503 honnête
+« pipeline arrêté immédiatement », aucun processus résiduel).
+Réception réelle non encore certifiée : exige le Pi avec antenne.
 
 ## 0. Objectif
 

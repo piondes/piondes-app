@@ -696,7 +696,10 @@ fn mode_key(kind: SourceKind) -> u32 {
     match kind {
         SourceKind::Radio => 0,
         SourceKind::Spotify => 1,
-        SourceKind::Dab => 2,
+        // La FM est portée par le mode DAB d'UNDOK (même récepteur
+        // RTL-SDR) : l'état de lecture et les infos RDS restent
+        // justes ; la navigation dédiée (presets FM) viendra plus tard.
+        SourceKind::Dab | SourceKind::Fm => 2,
         SourceKind::Bluetooth | SourceKind::Multiroom => 3,
         SourceKind::Airplay | SourceKind::Podcast => 4,
     }
@@ -733,6 +736,7 @@ async fn play_status(state: &FsapiState) -> u8 {
             }
         }
         SourceKind::Radio => u8::from(state.app.radio.status().await.playing.is_some()) * 2,
+        SourceKind::Fm => u8::from(state.app.fm.status().await.running) * 2,
         SourceKind::Bluetooth => {
             u8::from(state.app.bluetooth.status().await.streaming.is_some()) * 2
         }
@@ -869,6 +873,22 @@ async fn node_value(state: &FsapiState, node: &str) -> Option<NodeValue> {
                     .await
                     .playing
                     .map(|current| current.name),
+                // FM : nom du programme RDS (PS) ou fréquence ; le
+                // RadioText en info complémentaire.
+                SourceKind::Fm => {
+                    let status = state.app.fm.status().await;
+                    Some(match node {
+                        "netRemote.play.info.name" => status
+                            .rds
+                            .ps
+                            .unwrap_or_else(|| format!("{:.1} MHz", status.freq_mhz)),
+                        _ => status
+                            .rds
+                            .radiotext
+                            .or(status.rds.ps)
+                            .unwrap_or_else(|| format!("{:.1} MHz", status.freq_mhz)),
+                    })
+                }
                 SourceKind::Bluetooth => state
                     .app
                     .bluetooth
