@@ -64,11 +64,10 @@ GROW_GIB=4
 # Binaires préconstruits — mêmes sources que les playbooks.
 SNAPCAST_BASE="https://github.com/snapcast/snapcast/releases/download/v0.35.0"
 WELLE_REPO="https://github.com/AlbrechtL/welle.io.git"
-# camillaDSP (moteur DSP avancé, backend PipeWire) : prébuilt aarch64
-# uniquement — pas de build pipewire armv7 publié (le Pi 2 garde le
-# moteur DSP interne).
-CAMILLADSP_VERSION="4.1.3"
-CAMILLADSP_URL_AARCH64="https://github.com/HEnquist/camilladsp/releases/download/v${CAMILLADSP_VERSION}/camilladsp-linux-pipewire-aarch64.tar.gz"
+# camillaDSP (moteur DSP avancé, backend PipeWire) : NON embarqué —
+# téléchargeable depuis l'IHM (vue DSP, bouton « Installer
+# camillaDSP », release camilladsp-v* du dépôt piondes : aarch64,
+# armv7 et x86_64), sans droit root.
 WELLE_VERSION="v2.7"
 SHAIRPORT_REPO="https://github.com/mikebrady/shairport-sync.git"
 SHAIRPORT_VERSION="5.9"
@@ -123,7 +122,6 @@ case "$ARCH" in
     PIONDES_SUFFIX="aarch64"
     SNAPCLIENT_DEB="${SNAPCAST_BASE}/snapclient_0.35.0-1_arm64_trixie_with-pipewire.deb"
     SNAPSERVER_DEB="${SNAPCAST_BASE}/snapserver_0.35.0-1_arm64_trixie_with-pipewire.deb"
-    CAMILLADSP_TARBALL="$CAMILLADSP_URL_AARCH64"
     EMULATED_BIN="/usr/bin/qemu-aarch64-static"
     ;;
   armhf)
@@ -131,8 +129,6 @@ case "$ARCH" in
     PIONDES_SUFFIX="armv7"
     SNAPCLIENT_DEB="${SNAPCAST_BASE}/snapclient_0.35.0-1_armhf_trixie_with-pipewire.deb"
     SNAPSERVER_DEB="${SNAPCAST_BASE}/snapserver_0.35.0-1_armhf_trixie_with-pipewire.deb"
-    # Pas de prébuilt pipewire armv7 : le Pi 2 garde le moteur DSP interne.
-    CAMILLADSP_TARBALL=""
     EMULATED_BIN="/usr/bin/qemu-arm-static"
     ;;
 esac
@@ -258,13 +254,6 @@ apt-get install -y /tmp/snapclient.deb /tmp/snapserver.deb
 # piondes pilote les processus : pas de services système autonomes.
 systemctl disable snapclient.service 2>/dev/null || true
 systemctl disable snapserver.service 2>/dev/null || true
-
-if [ -n "${CAMILLADSP_TARBALL}" ]; then
-  echo "--> chroot : camillaDSP ${CAMILLADSP_VERSION} (moteur DSP avancé)"
-  curl -fsSL --retry 3 -o /tmp/camilladsp.tar.gz "${CAMILLADSP_TARBALL}"
-  tar -xzf /tmp/camilladsp.tar.gz -C /tmp
-  install -m 0755 /tmp/camilladsp /usr/local/bin/camilladsp
-fi
 
 echo "--> chroot : welle-cli ${WELLE_VERSION} (compilation)"
 git clone --depth 1 --branch "${WELLE_VERSION}" "${WELLE_REPO}" /usr/local/src/welle.io

@@ -43,12 +43,14 @@ Three paths, in recommended order:
 ### 2.1 Method 1 (recommended) — flash the PiOndes image
 
 The prebuilt image ships everything: Raspberry Pi OS Lite (Debian 13
-Trixie) plus PipeWire, Snapcast, welle-cli, shairport-sync,
-camillaDSP (advanced DSP engine, 64-bit image) and the piondes
-server — everything except **Soloist** (Spotify
+Trixie) plus PipeWire, Snapcast, welle-cli, shairport-sync and the
+piondes server — everything except **Soloist** (Spotify
 Connect): Spotify's terms forbid redistributing its binaries, and
 builds expire 90 days after their build date; the Spotify page of
-the interface downloads it in one click on first use. Step by step:
+the interface downloads it in one click on first use. Same for
+**camillaDSP** (advanced DSP engine): the DSP view of the interface
+installs it in one click when needed (no root, `~/.local/bin`).
+Step by step:
 
 1. **Install** [Raspberry Pi Imager](https://www.raspberrypi.com/software/)
    on your computer.
@@ -161,9 +163,6 @@ The playbook performs, in order:
 - **udev rule** for rootless access to the RTL-SDR dongle;
 - **Snapcast** (GitHub v0.35.0 `.deb` with PipeWire, arm64 or armhf);
 - **Soloist** (official Spotify CDN tarball, arm64 or arm32);
-- **camillaDSP** (advanced DSP engine, PipeWire backend — aarch64
-  only: no pipewire armv7 build is published, a Pi 2 keeps the
-  internal engine);
 - **welle-cli**: clones welle.io v2.7, applies the armhf compilation
   patch and flags (required on armhf — see §4.2), builds;
 - **piondes server**: GitHub release by default, or `piondes_binary`,
