@@ -13,12 +13,14 @@ const freqInput = ref<string>('')
 
 onMounted(async () => {
   await fm.loadStatus()
+  await fm.loadScan()
   await fm.loadPresets()
   freqInput.value = (fm.status?.freq_mhz ?? 98.5).toFixed(1)
   // Rafraîchit la réception (RDS : PS, RadioText) toutes les 2,5 s —
-  // le RadioText évolue au fil des titres.
+  // le RadioText évolue au fil des titres — et la progression du scan.
   pollTimer = setInterval(() => {
     void fm.loadStatus()
+    if (fm.scanning) void fm.loadScan()
   }, 2500)
 })
 
@@ -59,6 +61,10 @@ function savePreset() {
 
 function isPlaying(preset: { name: string; freq_mhz: number }): boolean {
   return fm.running && fm.status?.freq_mhz === preset.freq_mhz
+}
+
+function isPlayingFreq(freqMhz: number): boolean {
+  return fm.running && fm.status?.freq_mhz === freqMhz
 }
 
 /** Affichage du PS : le nom du programme RDS, sinon la fréquence. */
@@ -133,11 +139,96 @@ const stationName = computed(() => {
       >
         {{ fm.running ? t('fm.retune') : t('common.listen') }}
       </button>
+      <span class="flex overflow-hidden rounded border border-slate-600">
+        <button
+          type="button"
+          class="px-2 py-1 text-sm text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+          :title="t('fm.seekPrev')"
+          :disabled="fm.loading || fm.scanning"
+          @click="fm.seek(false)"
+        >
+          ▼
+        </button>
+        <button
+          type="button"
+          class="border-l border-slate-600 px-2 py-1 text-sm text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+          :title="t('fm.seekNext')"
+          :disabled="fm.loading || fm.scanning"
+          @click="fm.seek(true)"
+        >
+          ▲
+        </button>
+      </span>
       <span v-if="freqMhz === null" class="text-xs text-amber-400">{{ t('fm.frequencyInvalid') }}</span>
     </div>
     <p v-if="fm.status && !fm.status.rds_available" class="mt-3 text-xs text-slate-500">
       {{ t('fm.rdsUnavailable') }}
     </p>
+  </section>
+
+  <!-- Scan de bande -->
+  <section :aria-label="t('fm.scan')" class="mt-4">
+    <div class="flex flex-wrap items-center gap-3">
+      <button
+        v-if="!fm.scanning"
+        type="button"
+        class="rounded border border-slate-600 px-3 py-1 text-sm text-slate-200 hover:border-slate-400 disabled:opacity-50"
+        :disabled="fm.loading"
+        @click="fm.scanBand()"
+      >
+        {{ fm.scan?.hits.length ? t('fm.scanNew') : t('fm.scan') }}
+      </button>
+      <template v-else>
+        <button
+          type="button"
+          class="rounded border border-slate-600 px-3 py-1 text-sm text-slate-200 hover:border-slate-400"
+          @click="fm.cancelScan()"
+        >
+          {{ t('dab.cancelScan') }}
+        </button>
+        <span class="inline-flex items-center gap-2 text-sm text-slate-400">
+          <span class="inline-block h-2 w-2 animate-pulse rounded-full bg-emerald-500"></span>
+          {{ t('fm.scanning') }}
+        </span>
+      </template>
+      <span v-if="fm.scan?.phase === 'done' && !fm.scanning" class="text-sm text-slate-500">
+        {{ t('fm.scanDone') }}
+      </span>
+    </div>
+    <p v-if="fm.scan?.error" class="mt-2 text-sm text-amber-400">{{ fm.scan.error }}</p>
+    <ul v-if="!fm.scanning && fm.scan?.hits.length" class="mt-3 divide-y divide-slate-800 overflow-hidden rounded-lg border border-slate-800">
+      <li
+        v-for="hit in fm.scan.hits"
+        :key="hit.freq_mhz"
+        class="flex items-center justify-between bg-slate-900 px-4 py-2"
+        :class="{ 'bg-emerald-500/10': isPlayingFreq(hit.freq_mhz) }"
+      >
+        <span class="min-w-0 truncate text-sm tabular-nums">
+          {{ hit.freq_mhz.toFixed(1) }} MHz
+          <span class="ml-2 text-xs text-slate-500">{{ hit.power_db.toFixed(0) }} dB</span>
+        </span>
+        <span class="flex shrink-0 items-center gap-2">
+          <button
+            v-if="!isPlayingFreq(hit.freq_mhz)"
+            type="button"
+            class="rounded bg-slate-800 px-2 py-1 text-xs text-slate-100 hover:bg-slate-700 disabled:opacity-50"
+            :disabled="fm.loading"
+            @click="fm.start(hit.freq_mhz)"
+          >
+            {{ t('common.listen') }}
+          </button>
+          <span v-else class="text-xs text-emerald-400">{{ t('common.playing') }}</span>
+          <button
+            type="button"
+            class="text-sm text-slate-500 hover:text-amber-300"
+            :title="t('fm.savePreset')"
+            @click="fm.addPreset(hit.freq_mhz.toFixed(1), hit.freq_mhz)"
+          >
+            ☆
+          </button>
+        </span>
+      </li>
+    </ul>
   </section>
 
   <!-- Presets -->

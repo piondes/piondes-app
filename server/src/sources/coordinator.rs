@@ -64,6 +64,9 @@ fn op_timeout(op: &SourceOp) -> Duration {
         // rtl_fm démarre vite ; le contrôle post-lancement (dongle
         // absent/occupé) est borné à ~400 ms.
         SourceOp::FmStart { .. } => Duration::from_secs(15),
+        // Le seek balaie toute la bande avec rtl_power (~10 s d'intégration
+        // par saut de 2,8 MHz) avant d'accorder.
+        SourceOp::FmSeek { .. } => Duration::from_secs(40),
         SourceOp::RadioPlay { .. } => Duration::from_secs(15),
         SourceOp::SpotifyStart | SourceOp::SpotifyPlay { .. } => Duration::from_secs(20),
         SourceOp::PodcastPlay { .. } => Duration::from_secs(15),
@@ -94,6 +97,9 @@ pub enum SourceOp {
     /// l'accord EST la lecture (pas de liste de services intermédiaire
     /// comme en DAB+). `None` = dernière fréquence persistée.
     FmStart { freq_mhz: Option<f64> },
+    /// Station suivante/précédente (`POST /api/fm/seek`) : balayage
+    /// rtl_power puis accord — exclusif comme un accord.
+    FmSeek { up: bool },
     /// Lecture d'une station radio internet (`POST /api/radio/play`).
     RadioPlay { url: String },
     /// Démarrage de Soloist (`POST /api/spotify`).
@@ -121,7 +127,7 @@ impl SourceOp {
     fn kind(&self) -> SourceKind {
         match self {
             SourceOp::DabStart { .. } | SourceOp::DabPlay { .. } => SourceKind::Dab,
-            SourceOp::FmStart { .. } => SourceKind::Fm,
+            SourceOp::FmStart { .. } | SourceOp::FmSeek { .. } => SourceKind::Fm,
             SourceOp::RadioPlay { .. } => SourceKind::Radio,
             SourceOp::SpotifyStart | SourceOp::SpotifyPlay { .. } | SourceOp::SpotifyPause => {
                 SourceKind::Spotify
@@ -411,6 +417,12 @@ async fn execute_op(managers: &Managers, op: &SourceOp) -> Result<SourceResult, 
         SourceOp::FmStart { freq_mhz } => managers
             .fm
             .start(*freq_mhz)
+            .await
+            .map(SourceResult::Fm)
+            .map_err(SourceError::Fm),
+        SourceOp::FmSeek { up } => managers
+            .fm
+            .seek(*up)
             .await
             .map(SourceResult::Fm)
             .map_err(SourceError::Fm),

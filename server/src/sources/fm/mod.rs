@@ -18,6 +18,7 @@
 
 pub mod dsp;
 pub mod rds;
+pub mod scan;
 
 use std::{
     io::{BufRead, Read, Write},
@@ -31,7 +32,10 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::{broadcast, Mutex, RwLock};
+use tokio::{
+    io::AsyncReadExt,
+    sync::{broadcast, Mutex, RwLock},
+};
 
 use crate::{
     api::ws::Event,
@@ -40,10 +44,29 @@ use crate::{
 };
 
 pub use rds::FmRds;
+pub use scan::{FmScanPhase, FmScanStatus};
+
+use scan::scan_output_to_stations;
 
 /// Fréquence d'échantillonnage du MPX de rtl_fm (référence partagée
 /// avec le module DSP et l'argument `-r` de redesa).
 pub const MPX_RATE_HZ: u32 = 171_000;
+/// Marge de détection des stations au-dessus du plancher de bruit
+/// local à chaque saut de rtl_power.
+const SCAN_MARGIN_DB: f32 = 12.0;
+/// Délai maximum d'un balayage de bande complet (annulé au-delà).
+const SCAN_DEADLINE: Duration = Duration::from_secs(90);
+
+/// rtl_power vit dans le paquet rtl-sdr aux côtés de rtl_fm : le
+/// jumeau est cherché dans le même répertoire que le binaire configuré
+/// (chemin absolu) ou via le PATH (nom nu).
+fn rtl_power_sibling(rtl_fm_path: &str) -> String {
+    let sibling = std::path::Path::new(rtl_fm_path)
+        .parent()
+        .map(|parent| parent.join("rtl_power"))
+        .unwrap_or_else(|| std::path::PathBuf::from("rtl_power"));
+    sibling.to_string_lossy().to_string()
+}
 
 /// Preset FM persisté en configuration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -82,6 +105,18 @@ pub enum FmError {
     RtlFmExited,
     #[error("impossible de lancer le lecteur audio : {0}")]
     PlayerSpawn(String),
+    #[error("rtl_power est introuvable : {0} (paquet rtl-sdr)")]
+    RtlPowerMissing(String),
+    #[error("impossible de lancer rtl_power : {0}")]
+    ScanSpawn(String),
+    #[error("rtl_power a échoué ou n'a rien mesuré : dongle RTL-SDR absent ?")]
+    ScanFailed,
+    #[error("le scan de bande dépasse le délai imparti")]
+    ScanTimeout,
+    #[error("un scan de bande FM est déjà en cours : annulez-le ou attendez la fin")]
+    ScanAlreadyRunning,
+    #[error("un scan de bande est en cours : attendez la fin ou annulez-le avant de piloter la réception")]
+    ScanInProgress,
     #[error("fréquence {freq} MHz hors de la bande FM ({min}–{max} MHz)")]
     InvalidFrequency { freq: f64, min: f64, max: f64 },
     #[error("persistance de la configuration impossible : {0}")]
@@ -113,6 +148,27 @@ pub struct FmManager {
     /// Dernier état RDS consolidé (partagé avec le thread de lecture
     /// de redesa : mutex standard, verrous courts).
     rds: Arc<std::sync::Mutex<FmRds>>,
+    /// État du scan de bande (rtl_power, tâche de fond).
+    scan: Mutex<ScanState>,
+}
+
+/// État du scan de bande : le verrou ne couvre que l'écriture des
+/// champs — le balayage rtl_power vit dans la tâche de fond, le
+/// processus y est tuable pour l'annulation.
+struct ScanState {
+    status: FmScanStatus,
+    cancel: Arc<AtomicBool>,
+    child: Arc<std::sync::Mutex<Option<tokio::process::Child>>>,
+}
+
+impl Default for ScanState {
+    fn default() -> Self {
+        Self {
+            status: FmScanStatus::default(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            child: Arc::new(std::sync::Mutex::new(None)),
+        }
+    }
 }
 
 impl FmManager {
@@ -127,6 +183,7 @@ impl FmManager {
             events,
             pipeline: Mutex::new(None),
             rds: Arc::new(std::sync::Mutex::new(FmRds::default())),
+            scan: Mutex::new(ScanState::default()),
         }
     }
 
@@ -202,6 +259,15 @@ impl FmManager {
                 &[("path", rtl_fm_path)],
             );
         }
+        if self.scan.lock().await.status.phase == FmScanPhase::Running {
+            return SourceStatus::coded(
+                SourceKind::Fm,
+                true,
+                String::from("scan de la bande FM en cours…"),
+                "fm_scanning",
+                &[],
+            );
+        }
         let status = self.status().await;
         if status.running {
             let freq = format!("{:.1}", status.freq_mhz);
@@ -243,6 +309,9 @@ impl FmManager {
         let freq = freq_mhz.unwrap_or(default_freq);
         if !(min..=max).contains(&freq) {
             return Err(FmError::InvalidFrequency { freq, min, max });
+        }
+        if self.scan.lock().await.status.phase == FmScanPhase::Running {
+            return Err(FmError::ScanInProgress);
         }
         self.stop_pipeline().await;
         if !binary_available(&rtl_fm_path) {
@@ -423,6 +492,199 @@ impl FmManager {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         *self.rds.lock().expect("état RDS") = FmRds::default();
+    }
+
+    // --- Scan de bande et seek ---
+
+    /// État du scan courant (ou du dernier réalisé).
+    pub async fn scan_status(&self) -> FmScanStatus {
+        self.scan.lock().await.status.clone()
+    }
+
+    /// Démarre un scan de la bande FM en tâche de fond. La réception en
+    /// cours est interrompue : rtl_power réutilise le dongle.
+    pub async fn start_scan(self: &Arc<Self>) -> Result<FmScanStatus, FmError> {
+        let (rtl_fm_path, min, max) = {
+            let config = self.config.read().await;
+            (
+                config.fm_rtl_fm_path.clone(),
+                config.fm_min_freq_mhz,
+                config.fm_max_freq_mhz,
+            )
+        };
+        // rtl_power vit dans le paquet rtl-sdr, à côté de rtl_fm :
+        // même répertoire (ou PATH) que le binaire configuré.
+        let rtl_power_path = rtl_power_sibling(&rtl_fm_path);
+        if !binary_available(&rtl_power_path) {
+            return Err(FmError::RtlPowerMissing(rtl_power_path));
+        }
+        {
+            let mut scan = self.scan.lock().await;
+            if scan.status.phase == FmScanPhase::Running {
+                return Err(FmError::ScanAlreadyRunning);
+            }
+            scan.status = FmScanStatus {
+                phase: FmScanPhase::Running,
+                hits: Vec::new(),
+                error: None,
+            };
+            scan.cancel.store(false, Ordering::Relaxed);
+        }
+        // Le dongle passe à rtl_power : la réception s'arrête.
+        self.stop_pipeline().await;
+        let manager = Arc::clone(self);
+        tokio::spawn(async move {
+            manager.run_band_scan(&rtl_power_path, min, max).await;
+        });
+        Ok(self.scan_status().await)
+    }
+
+    /// Balayage complet de la bande : rtl_power en single-shot, CSV
+    /// parsé en stations (pics au-dessus du plancher de bruit local).
+    /// L'état et l'annulation vivent dans `scan`.
+    async fn run_band_scan(&self, rtl_power_path: &str, min: f64, max: f64) {
+        let (cancel, child_slot) = {
+            let scan = self.scan.lock().await;
+            (Arc::clone(&scan.cancel), Arc::clone(&scan.child))
+        };
+        let result = self
+            .run_rtl_power(rtl_power_path, min, max, &cancel, &child_slot)
+            .await;
+        let mut scan = self.scan.lock().await;
+        scan.status.phase = if cancel.load(Ordering::Relaxed) {
+            FmScanPhase::Cancelled
+        } else {
+            FmScanPhase::Done
+        };
+        match result {
+            Ok(output) => {
+                scan.status.hits = scan_output_to_stations(&output, SCAN_MARGIN_DB);
+                tracing::info!(hits = scan.status.hits.len(), "scan FM terminé");
+            }
+            Err(err) => {
+                scan.status.error = Some(err.to_string());
+                tracing::warn!(error = %err, "scan FM échoué");
+            }
+        }
+        drop(scan);
+        self.emit_source_changed();
+    }
+
+    /// Exécute rtl_power (single-shot, 1 s d'intégration par saut) et
+    /// renvoie son CSV. Annulable via le drapeau : le processus est
+    /// tué, la tâche voit l'arrêt.
+    async fn run_rtl_power(
+        &self,
+        path: &str,
+        min: f64,
+        max: f64,
+        cancel: &Arc<AtomicBool>,
+        child_slot: &Arc<std::sync::Mutex<Option<tokio::process::Child>>>,
+    ) -> Result<String, FmError> {
+        let mut child = tokio::process::Command::new(path)
+            .arg("-f")
+            .arg(format!("{min}M:{max}M:100k"))
+            .arg("-i")
+            .arg("1")
+            .arg("-1")
+            .arg("-")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|err| match err.kind() {
+                std::io::ErrorKind::NotFound => FmError::RtlPowerMissing(path.to_string()),
+                _ => FmError::ScanSpawn(err.to_string()),
+            })?;
+        let mut stdout = child.stdout.take().expect("stdout piped");
+        *child_slot.lock().expect("rtl_power") = Some(child);
+        let mut output = String::new();
+        // Le balayage prend ~1 s d'intégration par saut de 2,8 MHz
+        // (limite du RTL2832U) : ~20 MHz de bande → ~10 s ; borné large.
+        let read = tokio::time::timeout(SCAN_DEADLINE, stdout.read_to_string(&mut output)).await;
+        // Récolte le processus (tué ici ou par l'annulation). Le garde
+        // std n'est pas tenu à travers l'attente.
+        let child = child_slot.lock().expect("rtl_power").take();
+        if let Some(mut child) = child {
+            if cancel.load(Ordering::Relaxed) {
+                let _ = child.kill().await;
+            }
+            let _ = child.wait().await;
+        }
+        match read {
+            Err(_) => return Err(FmError::ScanTimeout),
+            Ok(Err(err)) => return Err(FmError::ScanSpawn(err.to_string())),
+            Ok(Ok(_)) => {}
+        }
+        if output.trim().is_empty() {
+            return Err(FmError::ScanFailed);
+        }
+        Ok(output)
+    }
+
+    /// Annule un scan en cours (rtl_power est tué, la tâche finalise).
+    pub async fn cancel_scan(&self) -> FmScanStatus {
+        {
+            let scan = self.scan.lock().await;
+            if scan.status.phase == FmScanPhase::Running {
+                scan.cancel.store(true, Ordering::Relaxed);
+            }
+            // Le garde std est libéré à la fin de l'instruction : il ne
+            // survit pas au kill().await (le future doit rester Send).
+            let child = scan.child.lock().expect("rtl_power").take();
+            if let Some(mut child) = child {
+                let _ = child.kill().await;
+            }
+        }
+        self.scan_status().await
+    }
+
+    /// Station suivante/précédente : balayage complet (le dongle passe
+    /// à rtl_power, l'audio s'arrête le temps du scan) puis accord sur
+    /// la première station au-delà de la fréquence courante dans la
+    /// direction demandée (bouclage en fin/beginning de bande). Rien
+    /// trouvé : la fréquence courante reprend — l'auditeur ne reste
+    /// pas dans le silence.
+    pub async fn seek(&self, up: bool) -> Result<FmStatus, FmError> {
+        if self.scan.lock().await.status.phase == FmScanPhase::Running {
+            return Err(FmError::ScanInProgress);
+        }
+        let (rtl_power_path, min, max, current) = {
+            let config = self.config.read().await;
+            (
+                config.fm_rtl_fm_path.clone(),
+                config.fm_min_freq_mhz,
+                config.fm_max_freq_mhz,
+                config.fm_freq_mhz,
+            )
+        };
+        let rtl_power_path = rtl_power_sibling(&rtl_power_path);
+        if !binary_available(&rtl_power_path) {
+            return Err(FmError::RtlPowerMissing(rtl_power_path));
+        }
+        // Le dongle passe à rtl_power : la réception en cours s'arrête.
+        self.stop_pipeline().await;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let child_slot = Arc::new(std::sync::Mutex::new(None));
+        let output = self
+            .run_rtl_power(&rtl_power_path, min, max, &cancel, &child_slot)
+            .await?;
+        let hits = scan_output_to_stations(&output, SCAN_MARGIN_DB);
+        let target = if up {
+            hits.iter()
+                .find(|hit| hit.freq_mhz > current + 0.05)
+                .map(|hit| hit.freq_mhz)
+                .or_else(|| hits.first().map(|hit| hit.freq_mhz))
+        } else {
+            hits.iter()
+                .rev()
+                .find(|hit| hit.freq_mhz < current - 0.05)
+                .map(|hit| hit.freq_mhz)
+                .or_else(|| hits.last().map(|hit| hit.freq_mhz))
+        };
+        match target {
+            Some(freq) => self.start(Some(freq)).await,
+            None => self.start(Some(current)).await,
+        }
     }
 
     // --- Presets ---
@@ -699,5 +961,42 @@ mod tests {
     #[test]
     fn source_kind_is_fm() {
         assert_eq!(serde_json::to_string(&SourceKind::Fm).unwrap(), "\"fm\"");
+    }
+
+    #[tokio::test]
+    async fn scan_is_idle_by_default() {
+        let scan = manager().scan_status().await;
+        assert_eq!(scan.phase, FmScanPhase::Idle);
+        assert!(scan.hits.is_empty());
+        assert!(scan.error.is_none());
+    }
+
+    #[tokio::test]
+    async fn scan_without_rtl_power_reports_missing_binary() {
+        // rtl_fm introuvable dans la config de test → son jumeau
+        // rtl_power non plus : échec honnête, pas de scan fantôme.
+        let result = manager().start_scan().await;
+        assert!(
+            matches!(result, Err(FmError::RtlPowerMissing(_))),
+            "attendu rtl_power introuvable, obtenu :{result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn seek_without_rtl_power_reports_missing_binary() {
+        let result = manager().seek(true).await;
+        assert!(
+            matches!(result, Err(FmError::RtlPowerMissing(_))),
+            "attendu rtl_power introuvable, obtenu :{result:?}"
+        );
+    }
+
+    #[test]
+    fn rtl_power_sibling_lives_next_to_rtl_fm() {
+        assert_eq!(
+            rtl_power_sibling("/usr/local/bin/rtl_fm"),
+            "/usr/local/bin/rtl_power"
+        );
+        assert_eq!(rtl_power_sibling("rtl_fm"), "rtl_power");
     }
 }
