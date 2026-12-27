@@ -21,9 +21,10 @@
 
 use std::path::{Path, PathBuf};
 
+pub mod autoeq;
 pub mod camilla;
 
-pub use camilla::{CamillaError, CamillaManager, CamillaStatus};
+pub use camilla::{CamillaError, CamillaManager, CamillaMeters, CamillaStatus};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -462,6 +463,10 @@ pub struct DspStatus {
     pub detail: Option<String>,
     /// Moteur actif : « internal » ou « camilladsp ».
     pub engine: String,
+    /// Mode avancé camillaDSP : le YAML déposé par l'utilisateur
+    /// est appliqué tel quel, l'éditeur de bandes est en lecture
+    /// seule tant que la main n'est pas reprise.
+    pub advanced: bool,
     /// État du moteur camillaDSP (présence du binaire, processus,
     /// état de traitement) — informatif quand le moteur est interne.
     pub camilla: CamillaStatus,
@@ -538,7 +543,7 @@ impl DspManager {
     /// État courant : configuration + runtime.
     pub async fn status(&self) -> DspStatus {
         let active = *self.active.lock().await;
-        let (enabled, preamp, bands, presets, ir_enabled, ir_path, engine) = {
+        let (enabled, preamp, bands, presets, ir_enabled, ir_path, engine, advanced) = {
             let config = self.config.read().await;
             (
                 config.dsp_enabled,
@@ -548,6 +553,7 @@ impl DspManager {
                 config.dsp_ir_enabled,
                 config.dsp_ir_path.clone(),
                 config.dsp_engine.clone(),
+                config.dsp_advanced_mode,
             )
         };
         let ir = DspIrStatus {
@@ -574,6 +580,7 @@ impl DspManager {
             target: self.target.lock().await.clone(),
             detail: self.detail.lock().await.clone(),
             engine,
+            advanced,
             camilla,
         }
     }
@@ -672,7 +679,7 @@ impl DspManager {
         // La tâche tourne : le mutex relaie l'état « en cours ».
         self.apply_pending
             .store(false, std::sync::atomic::Ordering::SeqCst);
-        let (enabled, engine, bands, preamp, ir_enabled, ir_path) = {
+        let (enabled, engine, bands, preamp, ir_enabled, ir_path, advanced) = {
             let config = self.config.read().await;
             (
                 config.dsp_enabled,
@@ -681,11 +688,12 @@ impl DspManager {
                 config.dsp_preamp,
                 config.dsp_ir_enabled,
                 config.dsp_ir_path.clone(),
+                config.dsp_advanced_mode,
             )
         };
         if engine == "camilladsp" {
             return self
-                .apply_camilla(enabled, &bands, preamp, ir_path.as_deref())
+                .apply_camilla(enabled, advanced, &bands, preamp, ir_path.as_deref())
                 .await;
         }
         // Moteur interne : couper camillaDSP s'il tournait (changement
@@ -825,21 +833,22 @@ impl DspManager {
     // --- Moteur camillaDSP ---
 
     /// Résout la cible de filtrage pour camillaDSP puis active le
-    /// moteur (démarrage du serveur : aucune cible mémorisée).
+    /// moteur (démarrage du serveur : aucune cible mémorisée). En
+    /// mode avancé, le YAML déposé est utilisé tel quel.
     async fn resolve_and_activate_camilla(&self) -> Result<(), CamillaError> {
-        let (bands, preamp, ir_enabled, ir_path) = {
+        let (bands, preamp, ir_enabled, ir_path, advanced) = {
             let config = self.config.read().await;
             (
                 config.dsp_bands.clone(),
                 config.dsp_preamp,
                 config.dsp_ir_enabled,
                 config.dsp_ir_path.clone(),
+                config.dsp_advanced_mode,
             )
         };
         let ir_path = if ir_enabled { ir_path } else { None };
         let target = self.resolve_camilla_target().await;
-        self.camilla
-            .activate(&bands, preamp, ir_path.as_deref(), &target)
+        self.activate_camilla(&bands, preamp, ir_path.as_deref(), advanced, &target)
             .await?;
         *self.target.lock().await = Some(target);
         *self.active.lock().await = true;
@@ -866,6 +875,35 @@ impl DspManager {
         }
     }
 
+    /// Activation camillaDSP : en mode avancé le YAML existant est
+    /// utilisé tel quel (fichier absent : retomber sur la génération
+    /// depuis les bandes), sinon génération depuis les bandes.
+    async fn activate_camilla(
+        &self,
+        bands: &[DspBand],
+        preamp: f32,
+        ir_path: Option<&str>,
+        advanced: bool,
+        target: &str,
+    ) -> Result<(), CamillaError> {
+        if !advanced {
+            return self.camilla.activate(bands, preamp, ir_path, target).await;
+        }
+        match self.camilla.activate_existing().await {
+            Ok(()) => {
+                tracing::info!("camillaDSP : YAML avancé appliqué tel quel");
+                Ok(())
+            }
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    "YAML avancé introuvable : génération depuis les bandes"
+                );
+                self.camilla.activate(bands, preamp, ir_path, target).await
+            }
+        }
+    }
+
     /// Application via le moteur camillaDSP. Le chemin est très
     /// différent du moteur interne : **aucun redémarrage PipeWire**
     /// tant que le moteur reste camillaDSP — les changements de
@@ -876,6 +914,7 @@ impl DspManager {
     async fn apply_camilla(
         &self,
         enabled: bool,
+        advanced: bool,
         bands: &[DspBand],
         preamp: f32,
         ir_path: Option<&str>,
@@ -907,8 +946,14 @@ impl DspManager {
             let target = self.resolve_camilla_target().await;
             if self.camilla.is_active().await {
                 // À chaud : ni coupure audio, ni relance de source.
-                self.camilla.update(bands, preamp, ir_path, &target).await?;
-                tracing::info!("DSP (camillaDSP) mis à jour à chaud");
+                // En mode avancé, le YAML déposé reste en place — les
+                // éditions de bandes sont refusées, rien à régénérer.
+                if !advanced {
+                    self.camilla.update(bands, preamp, ir_path, &target).await?;
+                    tracing::info!("DSP (camillaDSP) mis à jour à chaud");
+                } else {
+                    tracing::info!("DSP (camillaDSP) : mode avancé, YAML conservé");
+                }
             } else {
                 // Première activation (ou après un changement de
                 // moteur) : évacuer un éventuel fragment interne.
@@ -919,8 +964,7 @@ impl DspManager {
                     restart_pipewire().await?;
                     restarted = true;
                 }
-                self.camilla
-                    .activate(bands, preamp, ir_path, &target)
+                self.activate_camilla(bands, preamp, ir_path, advanced, &target)
                     .await?;
                 *self.active.lock().await = true;
                 tracing::info!("DSP (camillaDSP) activé : cible {target}");
@@ -975,6 +1019,76 @@ impl DspManager {
     /// le moteur camillaDSP n'est pas sélectionnable.
     pub async fn camilla_installed(&self) -> bool {
         self.camilla.status().await.installed
+    }
+
+    // --- Onglet « Configuration avancée » (routes /api/dsp/camilla) ---
+
+    /// Le processus camillaDSP tourne (prérequis de la validation de
+    /// YAML : ValidateConfigJson passe par son API WebSocket).
+    pub async fn camilla_running(&self) -> bool {
+        self.camilla.is_running().await
+    }
+
+    /// Valide un YAML auprès de camillaDSP (à chaud, sans l'appliquer).
+    pub async fn camilla_validate(&self, yaml: &str) -> Result<(), String> {
+        self.camilla.validate_config(yaml).await
+    }
+
+    /// Lit le fichier de configuration camillaDSP (None s'il
+    /// n'existe pas encore).
+    pub fn camilla_read_config(&self) -> Option<String> {
+        self.camilla.read_config()
+    }
+
+    /// Dépose un YAML avancé : écrit le fichier et l'applique à chaud
+    /// si le moteur tourne (revérifie le câblage de capture). La
+    /// validation est faite par l'appelant AVANT l'écriture.
+    pub async fn camilla_put_config(&self, yaml: &str, apply: bool) -> Result<(), DspError> {
+        if apply && self.camilla.is_active().await {
+            self.camilla.update_yaml(yaml).await?;
+        } else {
+            self.camilla
+                .write_config(yaml)
+                .map_err(|err| DspError::Command(err.to_string()))?;
+        }
+        Ok(())
+    }
+
+    /// Reprend la main : régénère le YAML camillaDSP depuis les bandes
+    /// (à chaud si le moteur tourne, sinon simple réécriture du
+    /// fichier pour la prochaine activation). Sortie du mode avancé
+    /// à persister par l'appelant.
+    pub async fn camilla_release(&self) -> Result<(), DspError> {
+        let (bands, preamp, ir_enabled, ir_path) = {
+            let config = self.config.read().await;
+            (
+                config.dsp_bands.clone(),
+                config.dsp_preamp,
+                config.dsp_ir_enabled,
+                config.dsp_ir_path.clone(),
+            )
+        };
+        let ir_path = if ir_enabled { ir_path } else { None };
+        let target = self.resolve_camilla_target().await;
+        if self.camilla.is_active().await {
+            self.camilla
+                .update(&bands, preamp, ir_path.as_deref(), &target)
+                .await?;
+        } else {
+            let yaml = camilla::config_yaml(&bands, preamp, ir_path.as_deref(), &target);
+            self.camilla
+                .write_config(&yaml)
+                .map_err(|err| DspError::Command(err.to_string()))?;
+        }
+        Ok(())
+    }
+
+    /// Remet à zéro le compteur d'échantillons écrêtés camillaDSP.
+    pub async fn camilla_reset_clipping(&self) -> Result<(), DspError> {
+        self.camilla
+            .reset_clipping()
+            .await
+            .map_err(|err| DspError::Command(err.to_string()))
     }
 
     /// Arrêt propre du moteur camillaDSP (shutdown du serveur) :
