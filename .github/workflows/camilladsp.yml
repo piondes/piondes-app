@@ -30,12 +30,21 @@ on:
         description: "Version camillaDSP (tag de HEnquist/camilladsp, ex. 4.1.3)"
         required: true
         default: "4.1.3"
+  # TEMPORAIRE — validation de la compilation sur cette branche avant
+  # le merge (workflow_dispatch exige le workflow sur la branche
+  # par défaut). À retirer après validation ; le job « release » ne
+  # tourne de toute façon que sur workflow_dispatch.
+  push:
+    branches: [feat/camilladsp-install]
 
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  # Repli : un run déclenché par push (validation) n'a pas d'entrée
+  # « version » — la même valeur que le défaut du workflow_dispatch.
+  CAMILLADSP_VERSION: ${{ inputs.version || '4.1.3' }}
 
 jobs:
   build:
@@ -95,9 +104,9 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           rustup target add ${{ matrix.target }}
 
-      - name: Sources camillaDSP v${{ inputs.version }}
+      - name: Sources camillaDSP v$CAMILLADSP_VERSION
         run: |
-          git clone --branch "v${{ inputs.version }}" --depth 1 \
+          git clone --branch "v$CAMILLADSP_VERSION" --depth 1 \
             https://github.com/HEnquist/camilladsp.git /src
           cd /src
           grep -m1 '^version' Cargo.toml
@@ -134,7 +143,7 @@ jobs:
           "${{ matrix.strip_bin }}" \
             "target/${{ matrix.target }}/release/camilladsp"
           mkdir -p /out
-          tar -czf "/out/camilladsp-${{ inputs.version }}-${{ matrix.arch }}.tar.gz" \
+          tar -czf "/out/camilladsp-$CAMILLADSP_VERSION-${{ matrix.arch }}.tar.gz" \
             -C "target/${{ matrix.target }}/release" camilladsp
           ls -l /out
 
@@ -142,12 +151,15 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: camilladsp-${{ matrix.arch }}
-          path: /out/camilladsp-${{ inputs.version }}-${{ matrix.arch }}.tar.gz
+          path: /out/camilladsp-$CAMILLADSP_VERSION-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
 
   release:
-    name: GitHub Release camilladsp-v${{ inputs.version }}
+    name: GitHub Release camilladsp-v$CAMILLADSP_VERSION
     needs: build
+    # Publication uniquement manuelle : un run déclenché par push
+    # (validation) construit mais ne publie rien.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -166,19 +178,19 @@ jobs:
       - name: Publier / mettre à jour la release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: camilladsp-v${{ inputs.version }}
-          name: camillaDSP ${{ inputs.version }} (backend PipeWire)
+          tag_name: camilladsp-v$CAMILLADSP_VERSION
+          name: camillaDSP ${{ env.CAMILLADSP_VERSION }} (backend PipeWire)
           body: |
-            camillaDSP ${{ inputs.version }} compilé avec le backend
+            camillaDSP ${{ env.CAMILLADSP_VERSION }} compilé avec le backend
             PipeWire (`--features pipewire-backend`) par le workflow
             `.github/workflows/camilladsp.yml` — l'amont ne fournit
             pas de prébuilt pipewire pour armv7 (Pi 2).
 
             | Fichier | Architecture | Pour |
             |---|---|---|
-            | `camilladsp-${{ inputs.version }}-aarch64.tar.gz` | aarch64 | Pi 3/4/5 (Trixie 64 bits) |
-            | `camilladsp-${{ inputs.version }}-armv7.tar.gz` | armv7 | Pi 2 (Trixie 32 bits) |
-            | `camilladsp-${{ inputs.version }}-x86_64.tar.gz` | x86_64 | machine de dev |
+            | `camilladsp-${{ env.CAMILLADSP_VERSION }}-aarch64.tar.gz` | aarch64 | Pi 3/4/5 (Trixie 64 bits) |
+            | `camilladsp-${{ env.CAMILLADSP_VERSION }}-armv7.tar.gz` | armv7 | Pi 2 (Trixie 32 bits) |
+            | `camilladsp-${{ env.CAMILLADSP_VERSION }}-x86_64.tar.gz` | x86_64 | machine de dev |
 
             Le tarball contient le binaire `camilladsp` (strippé).
             Installation sans root depuis l'IHM PiOndes : vue DSP,
