@@ -18,7 +18,7 @@
 #     interne (module-filter-chain) reste le défaut ;
 #   - welle-cli v2.7 : compilé dans le chroot (flags armhf : retrait
 #     de MPG123_NO_LARGENAME + -D_FILE_OFFSET_BITS=64) ;
-#   - redesa v1.3.1 (RDS FM) : compilé dans le chroot (meson) —
+#   - redsea v1.3.1 (RDS FM) : compilé dans le chroot (meson) —
 #     optionnel au runtime : sans lui, la FM marche sans métadonnées ;
 #   - rtl_fm + rtl_power (radio FM) : paquet rtl-sdr ;
 #   - shairport-sync 5.9 : compilé --with-pipewire (le paquet Debian
@@ -61,7 +61,7 @@ BASE_ARMHF_URL="https://downloads.raspberrypi.com/raspios_lite_armhf/images/rasp
 BASE_ARMHF_SHA256="d9ead21a4e8d4109a37811b0a84594fc3c0dc095805943cc6a958d0da79a6dee"
 
 # Marge ajoutée à la partition rootfs pour le build (paquets +
-# compilation de welle-cli, redesa et shairport-sync), rendue après.
+# compilation de welle-cli, redsea et shairport-sync), rendue après.
 GROW_GIB=4
 
 # Binaires préconstruits — mêmes sources que les playbooks.
@@ -244,7 +244,7 @@ apt-get install -y --no-install-recommends \\
   pipewire pipewire-alsa pipewire-pulse wireplumber libspa-0.2-bluetooth \\
   rfkill mpv bluez avahi-daemon curl git ca-certificates xxd plocate \\
   rtl-sdr
-# Dépendances de compilation de welle-cli, redesa et shairport-sync
+# Dépendances de compilation de welle-cli, redsea et shairport-sync
 # (purge ensuite : l'image reste légère).
 apt-get install -y --no-install-recommends \\
   build-essential cmake pkg-config autoconf automake libtool \\
@@ -287,11 +287,11 @@ cat >> "$ROOT_MNT/tmp/piondes-image-install.sh" <<EOF
 cmake --build /usr/local/src/welle.io/build -j\$(nproc)
 install -m 0755 /usr/local/src/welle.io/build/welle-cli /usr/local/bin/welle-cli
 
-echo "--> chroot : redesa ${REDSEA_VERSION} (RDS FM, meson)"
+echo "--> chroot : redsea ${REDSEA_VERSION} (RDS FM, meson)"
 git clone --depth 1 --branch "${REDSEA_VERSION}" "${REDSEA_REPO}" /usr/local/src/redsea
 meson setup /usr/local/src/redsea-build /usr/local/src/redsea
 ninja -C /usr/local/src/redsea-build
-install -m 0755 /usr/local/src/redsea-build/redesa /usr/local/bin/redesa
+install -m 0755 /usr/local/src/redsea-build/redsea /usr/local/bin/redsea
 
 echo "--> chroot : shairport-sync ${SHAIRPORT_VERSION} (backend PipeWire)"
 git clone --depth 1 --branch "${SHAIRPORT_VERSION}" "${SHAIRPORT_REPO}" /usr/local/src/shairport-sync

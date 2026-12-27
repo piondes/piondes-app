@@ -62,7 +62,7 @@ L'équivalent du playbook Ansible (`install/ansible/` — non modifié) :
 | soloist (Spotify Connect) | **non embarqué** — terms Spotify : « Do not redistribute Spotify Soloist archives or binaries directly », et builds expirant 90 jours après leur build | téléchargé depuis la page Spotify de l'interface (ou install.sh/playbook) |
 | camillaDSP (moteur DSP avancé) | **non embarqué** — release camilladsp-v* du dépôt piondes (aarch64, armv7, x86_64, backend PipeWire) | téléchargé depuis la vue DSP de l'interface (bouton « Installer camillaDSP », ~/.local/bin, sans root) |
 | welle-cli v2.7 | sources welle.io | compilé dans le chroot (flags armhf : retrait `MPG123_NO_LARGENAME` + `-D_FILE_OFFSET_BITS=64`) |
-| redesa v1.3.1 (RDS FM) | sources windytan/redsea | compilé dans le chroot (meson) — optionnel au runtime : sans lui, la FM marche sans métadonnées |
+| redsea v1.3.1 (RDS FM) | sources windytan/redsea | compilé dans le chroot (meson) — optionnel au runtime : sans lui, la FM marche sans métadonnées |
 | shairport-sync 5.9 | sources | compilé `--with-pipewire` (le paquet Debian n'a pas ce backend) |
 | piondes | release GitHub de ce dépôt | binaire |
 | helpers `piondes-{boot-config,power,update}` | `install/` du dépôt | fichiers |
@@ -133,7 +133,7 @@ piondes-<version>-<arch>.img.xz.sha256`.
 - **Nouvelle version piondes** : rien à faire — le build embarque la
   dernière release par défaut ; les Pi déjà flashés se mettent à
   jour depuis l'indicateur de l'IHM (helper `piondes-update`).
-- **Composants compilés** (welle-cli, redesa, shairport-sync) : mêmes
+- **Composants compilés** (welle-cli, redsea, shairport-sync) : mêmes
   versions/pins que les playbooks — garder les deux en phase.
 - **Mise à jour de l'image** : pousser la branche `release-image`
   (resynchronisée depuis `main`). La release `image-v<version>` est

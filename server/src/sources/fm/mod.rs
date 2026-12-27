@@ -1,4 +1,4 @@
-//! Source FM : réception RTL-SDR via `rtl_fm`, RDS via `redesa`.
+//! Source FM : réception RTL-SDR via `rtl_fm`, RDS via `redsea`.
 //!
 //! Architecture (cf. `plans/FM_RADIO_PLAN.md`) :
 //! - un processus `rtl_fm -f <fréquence>M -s 171k -` persistant possède
@@ -6,11 +6,11 @@
 //!   le coordinateur de sources) et sort le **multiplex FM brut** en
 //!   s16 LE à 171 kHz — audio L+R, pilote stéréo, sous-porteuse et RDS ;
 //! - un thread dédié (le « pump ») lit ce MPX et le distribue :
-//!   - tel quel vers `redesa` (si installé) pour le décodage RDS
+//!   - tel quel vers `redsea` (si installé) pour le décodage RDS
 //!     (JSON Lines, consommé par [`rds`]) ;
 //!   - vers le DSP maison ([`dsp`]) qui en tire l'audio mono 48 kHz,
 //!     écrit sur l'entrée standard de `pw-play` (s16 stéréo, PCM brut) ;
-//! - sans `redesa`, la FM fonctionne sans métadonnées (dégradation
+//! - sans `redsea`, la FM fonctionne sans métadonnées (dégradation
 //!   gracieuse) ; sans `rtl_fm`, la source est indisponible.
 //!
 //! Le mode `-M wbfm` de rtl_fm est volontairement absent : mono, il
@@ -49,7 +49,7 @@ pub use scan::{FmScanPhase, FmScanStatus};
 use scan::scan_output_to_stations;
 
 /// Fréquence d'échantillonnage du MPX de rtl_fm (référence partagée
-/// avec le module DSP et l'argument `-r` de redesa).
+/// avec le module DSP et l'argument `-r` de redsea).
 pub const MPX_RATE_HZ: u32 = 171_000;
 /// Marge de détection des stations au-dessus du plancher de bruit
 /// local à chaque saut de rtl_power.
@@ -87,9 +87,9 @@ pub struct FmStatus {
     /// implémentée : le pipeline sort du mono dupliqué).
     pub stereo: bool,
     /// Dernier état RDS consolidé (champs vides tant que rien n'est
-    /// décodé ou que redesa est absent).
+    /// décodé ou que redsea est absent).
     pub rds: FmRds,
-    /// `redesa` est-il installé ? (sinon : FM sans métadonnées).
+    /// `redsea` est-il installé ? (sinon : FM sans métadonnées).
     pub rds_available: bool,
     /// Dernière erreur, le cas échéant.
     pub error: Option<String>,
@@ -139,14 +139,14 @@ struct Pipeline {
 }
 
 /// Gestionnaire de la source FM : processus rtl_fm + lecteur pw-play +
-/// décodage RDS redesa, présets persistés.
+/// décodage RDS redsea, présets persistés.
 pub struct FmManager {
     config: Arc<RwLock<Config>>,
     config_path: PathBuf,
     events: broadcast::Sender<Event>,
     pipeline: Mutex<Option<Pipeline>>,
     /// Dernier état RDS consolidé (partagé avec le thread de lecture
-    /// de redesa : mutex standard, verrous courts).
+    /// de redsea : mutex standard, verrous courts).
     rds: Arc<std::sync::Mutex<FmRds>>,
     /// État du scan de bande (rtl_power, tâche de fond).
     scan: Mutex<ScanState>,
@@ -187,7 +187,7 @@ impl FmManager {
         }
     }
 
-    /// Statut consolidé : pipeline vivant, RDS, disponibilité redesa.
+    /// Statut consolidé : pipeline vivant, RDS, disponibilité redsea.
     /// Un pipeline mort depuis l'extérieur (dongle débranché, rtl_fm
     /// tué) est récolté ici : pas d'état fantôme « en lecture » (même
     /// leçon que le DAB+, PROC-02).
@@ -359,7 +359,7 @@ impl FmManager {
             })?;
         let player_stdin: ChildStdin = player.stdin.take().expect("stdin piped");
 
-        // redesa (optionnel) : RDS depuis le même MPX, dupliqué par le pump.
+        // redsea (optionnel) : RDS depuis le même MPX, dupliqué par le pump.
         let mut redsea = if binary_available(&redsea_path) {
             Command::new(&redsea_path)
                 .arg("--input")
@@ -381,7 +381,7 @@ impl FmManager {
         let rtl_fm_handle = Arc::new(std::sync::Mutex::new(Some(rtl_fm)));
         let rds_active = redsea.is_some();
 
-        // Lecture du JSON Lines de redesa : consolide l'état RDS et
+        // Lecture du JSON Lines de redsea : consolide l'état RDS et
         // prévient le front au premier changement (PS, RadioText…).
         if let Some(stdout) = redsea_stdout {
             let rds_state = Arc::clone(&self.rds);
@@ -403,7 +403,7 @@ impl FmManager {
             });
         }
 
-        // Pump : MPX → tee redesa + DSP → pw-play. Thread bloquant
+        // Pump : MPX → tee redsea + DSP → pw-play. Thread bloquant
         // dédié : ~171 000 échantillons/s de FIR n'ont rien à faire
         // dans le runtime async.
         let stereo = Arc::new(AtomicBool::new(false));
@@ -755,10 +755,10 @@ impl FmManager {
 }
 
 /// Boucle de pompage (thread dédié, bloquant) :
-/// MPX s16 de rtl_fm → tee vers redesa + DSP stéréo → pw-play.
+/// MPX s16 de rtl_fm → tee vers redsea + DSP stéréo → pw-play.
 ///
 /// À l'EOF de rtl_fm (arrêt demandé, dongle débranché, crash) ou à la
-/// mort du lecteur : ferme les entrées aval (pw-play et redesa
+/// mort du lecteur : ferme les entrées aval (pw-play et redsea
 /// sortent sur EOF), récolte les processus, tue rtl_fm s'il vit
 /// encore (lecteur mort en premier : le dongle doit être libéré) et
 /// signale la fin au manager via le drapeau `alive`. Le décodage
@@ -787,7 +787,7 @@ fn pump(
         };
         if let Some(child) = redsea.as_mut() {
             if let Some(stdin) = redsea_stdin.as_mut() {
-                // redesa mort : on abandonne le tee sans casser la chaîne.
+                // redsea mort : on abandonne le tee sans casser la chaîne.
                 if stdin.write_all(&input[..read]).is_err() {
                     redsea_stdin = None;
                     let _ = child.kill();

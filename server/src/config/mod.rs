@@ -94,7 +94,7 @@ pub struct Config {
     pub fm_max_freq_mhz: f64,
     /// Chemin du binaire rtl_fm (radio FM, paquet rtl-sdr).
     pub fm_rtl_fm_path: String,
-    /// Chemin du binaire redesa (RDS FM — optionnel : sans lui, la FM
+    /// Chemin du binaire redsea (RDS FM — optionnel : sans lui, la FM
     /// fonctionne sans métadonnées).
     pub fm_redsea_path: String,
     /// Lecteur du flux FM brut (pw-play lit le PCM s16 sur stdin).

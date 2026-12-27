@@ -154,7 +154,7 @@
           - libconfig-dev
           - libsndfile-dev
           - libpipewire-0.3-dev
-          # redesa (RDS FM) : dépendances de compilation
+          # redsea (RDS FM) : dépendances de compilation
           - meson
           - ninja-build
           - libliquid-dev
@@ -250,30 +250,30 @@
         remote_src: true
 
 
-    # --- redesa (RDS FM) : pas de paquet officiel, on compile ---------------
+    # --- redsea (RDS FM) : pas de paquet officiel, on compile ---------------
     # Outil optionnel : sans lui, la FM fonctionne sans métadonnées.
-    - name: redesa — cloner les sources
+    - name: redsea — cloner les sources
       ansible.builtin.git:
         repo: https://github.com/windytan/redsea.git
         dest: "{{ redsea_dir }}"
         version: "{{ redsea_version }}"
 
-    - name: redesa — configurer meson
+    - name: redsea — configurer meson
       ansible.builtin.command: meson setup build
       args:
         chdir: "{{ redsea_dir }}"
         creates: "{{ redsea_dir }}/build/build.ninja"
 
-    - name: redesa — compiler
+    - name: redsea — compiler
       ansible.builtin.command: ninja -C build
       args:
         chdir: "{{ redsea_dir }}"
-        creates: "{{ redsea_dir }}/build/redesa"
+        creates: "{{ redsea_dir }}/build/redsea"
 
-    - name: redesa — installer dans /usr/local/bin
+    - name: redsea — installer dans /usr/local/bin
       ansible.builtin.copy:
-        src: "{{ redsea_dir }}/build/redesa"
-        dest: /usr/local/bin/redesa
+        src: "{{ redsea_dir }}/build/redsea"
+        dest: /usr/local/bin/redsea
         mode: "0755"
         remote_src: true
 
