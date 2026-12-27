@@ -340,6 +340,20 @@ export function fetchCamillaConfig(): Promise<CamillaConfigStatus> {
   return requestJson<CamillaConfigStatus>('/api/dsp/camilla/config')
 }
 
+export interface CamillaInstallReport {
+  path: string
+  version: string | null
+}
+
+/**
+ * Télécharge et installe camillaDSP (release du dépôt piondes) vers
+ * ~/.local/bin/camilladsp — sans root. Met à jour camilladsp_path :
+ * le moteur devient sélectionnable au retour.
+ */
+export function installCamilla(): Promise<CamillaInstallReport> {
+  return requestJson<CamillaInstallReport>('/api/dsp/camilla/install', { method: 'POST' })
+}
+
 /**
  * Dépose un YAML camillaDSP avancé : validé par camillaDSP puis
  * appliqué à chaud si `apply`. Active le mode avancé (l'éditeur de
