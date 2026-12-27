@@ -89,7 +89,8 @@ jobs:
           export DEBIAN_FRONTEND=noninteractive
           apt-get update
           apt-get install -y --no-install-recommends \
-            ca-certificates curl git pkg-config build-essential
+            ca-certificates curl git pkg-config build-essential \
+            clang libclang-dev
           if [ -n "$CROSS_GCC" ]; then
             dpkg --add-architecture "$PKG_ARCH"
             apt-get update
