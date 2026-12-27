@@ -99,6 +99,9 @@ pub struct Config {
     pub fm_redsea_path: String,
     /// Lecteur du flux FM brut (pw-play lit le PCM s16 sur stdin).
     pub fm_player_path: String,
+    /// Forcer le décodage mono de la FM (diagnostic : ignore le
+    /// pilote stéréo, L = R = M/2).
+    pub fm_force_mono: bool,
     /// Serveur FSAPI actif (app UNDOK / Frontier Silicon, port dédié).
     pub fsapi_enabled: bool,
     /// Port du serveur FSAPI : UNDOK ne permet de configurer que l'IP,
@@ -265,6 +268,7 @@ impl Default for Config {
             fm_rtl_fm_path: String::from("rtl_fm"),
             fm_redsea_path: String::from("redsea"),
             fm_player_path: String::from("pw-play"),
+            fm_force_mono: false,
             fsapi_enabled: true,
             fsapi_port: 80,
             fsapi_pin: String::from("1234"),
