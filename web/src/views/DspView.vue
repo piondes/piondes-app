@@ -488,7 +488,9 @@ onUnmounted(() => {
         @change="changeEngine(($event.target as HTMLSelectElement).value)"
       >
         <option value="internal">{{ t('dsp.engineInternal') }}</option>
-        <option value="camilladsp">{{ t('dsp.engineCamilla') }}</option>
+        <option value="camilladsp" :disabled="!dsp?.camilla.installed">
+          {{ t('dsp.engineCamilla') }}
+        </option>
       </select>
       <span v-if="dsp?.engine === 'camilladsp'">
         <template v-if="dsp.camilla.installed">
