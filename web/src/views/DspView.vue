@@ -236,7 +236,19 @@ async function toggleSpectrum() {
   }
 }
 
-/** Dessine les barres : une par bande log, dégradé selon le niveau. */
+/** Position X d'une fréquence dans le spectre : les bandes sont
+ * log-espacées (20 Hz → 20 kHz sur 64 bandes), la barre k couvre
+ * [edges[k], edges[k+1]] — la fréquence f tombe dans la barre
+ * 64·log10(f/20)/3, positionnée au centre de la barre. */
+function spectrumXOf(f: number, barWidth: number, barCount: number): number {
+  const index = (barCount * Math.log10(f / 20)) / 3
+  const gap = 1.5
+  const clamped = Math.max(0, Math.min(barCount - 0.01, index))
+  return clamped * (barWidth + gap) + barWidth / 2
+}
+
+/** Dessine les barres : une par bande log, dégradé selon le niveau,
+ * avec axes légendés (dB à gauche, fréquences en bas). */
 function drawSpectrum() {
   const canvas = spectrumCanvas.value
   if (!canvas) return
@@ -253,16 +265,44 @@ function drawSpectrum() {
   ctx.clearRect(0, 0, width, height)
   const bands = spectrum.value?.bands ?? []
   if (!bands.length) return
+  // Bande de légende X en bas : les barres ne l'occupent pas.
+  const legendHeight = 14
+  const plotHeight = height - legendHeight
   const gap = 1.5
   const barWidth = (width - gap * (bands.length - 1)) / bands.length
+
+  // Grille horizontale : 0, -20, -40, -60 dBFS.
+  ctx.strokeStyle = '#334155'
+  ctx.lineWidth = 1
+  ctx.fillStyle = '#64748b'
+  ctx.font = '9px sans-serif'
+  for (const db of [0, -20, -40, -60]) {
+    const y = (bandHeight(db) / 100) * plotHeight
+    ctx.beginPath()
+    ctx.moveTo(0, y)
+    ctx.lineTo(width, y)
+    ctx.stroke()
+    ctx.fillText(`${db}`, 2, Math.max(9, y - 2))
+  }
+  // Grille verticale : 20, 100, 1k, 10k, 20k (échelle log des bandes).
+  for (const f of [20, 100, 1000, 10000, 20000]) {
+    const x = spectrumXOf(f, barWidth, bands.length)
+    ctx.beginPath()
+    ctx.moveTo(x, 0)
+    ctx.lineTo(x, plotHeight)
+    ctx.stroke()
+    const label = f >= 1000 ? `${f / 1000}k` : `${f}`
+    ctx.fillText(label, Math.min(Math.max(x - 6, 2), width - 18), height - 3)
+  }
+
   bands.forEach((db, index) => {
-    const barHeight = (bandHeight(db) / 100) * height
+    const barHeight = (bandHeight(db) / 100) * plotHeight
     if (barHeight <= 0.5) return
     const x = index * (barWidth + gap)
     // Dégradé : emerald dans les niveaux bas, ambre en approche 0 dB.
     const level = bandHeight(db) / 100
     ctx.fillStyle = level > 0.85 ? '#f59e0b' : '#34d399'
-    ctx.fillRect(x, height - barHeight, barWidth, barHeight)
+    ctx.fillRect(x, plotHeight - barHeight, barWidth, barHeight)
   })
 }
 
@@ -687,7 +727,7 @@ function onCurvePointerDown(event: PointerEvent) {
     if (!band) continue
     const handle = bandHandle(band)
     if (!handle) continue
-    if (Math.hypot(handle.x - x, handle.y - y) <= 14) {
+    if (Math.hypot(handle.x - x, handle.y - y) <= 22) {
       draggingBand.value = index
       canvas.setPointerCapture(event.pointerId)
       event.preventDefault()
@@ -732,7 +772,7 @@ function onCurveWheel(event: WheelEvent) {
     if (!band) continue
     const handle = bandHandle(band)
     if (!handle) continue
-    if (Math.hypot(handle.x - x, handle.y - y) <= 14) {
+    if (Math.hypot(handle.x - x, handle.y - y) <= 22) {
       const factor = event.deltaY < 0 ? 1.1 : 1 / 1.1
       band.q = Math.round(Math.max(0.1, Math.min(20, band.q * factor)) * 10) / 10
       event.preventDefault()
@@ -805,7 +845,7 @@ function drawCurve() {
     const handle = bandHandle(band)
     if (!handle) return
     ctx.beginPath()
-    ctx.arc(handle.x, handle.y, draggingBand.value === index ? 7 : 5, 0, 2 * Math.PI)
+    ctx.arc(handle.x, handle.y, draggingBand.value === index ? 9 : 7, 0, 2 * Math.PI)
     ctx.fillStyle = draggingBand.value === index ? '#fbbf24' : '#34d399'
     ctx.fill()
     ctx.strokeStyle = '#052e16'
