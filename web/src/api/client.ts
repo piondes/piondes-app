@@ -691,6 +691,41 @@ export function removeFmPreset(name: string): Promise<FmPreset[]> {
   })
 }
 
+// --- Scan de bande et seek FM ---
+
+export type FmScanPhase = 'idle' | 'running' | 'done' | 'cancelled'
+
+export interface FmScanHit {
+  /** Fréquence du pic (MHz, grille 100 kHz). */
+  freq_mhz: number
+  /** Puissance du pic (dBm, échelle rtl_power). */
+  power_db: number
+}
+
+export interface FmScanStatus {
+  phase: FmScanPhase
+  hits: FmScanHit[]
+  error: string | null
+}
+
+export function fetchFmScan(): Promise<FmScanStatus> {
+  return requestJson<FmScanStatus>('/api/fm/scan')
+}
+
+/** Démarre le scan de bande en tâche de fond (~10 s) ; la réception s'arrête. */
+export function startFmScan(): Promise<FmScanStatus> {
+  return postJson<FmScanStatus>('/api/fm/scan', {})
+}
+
+export function cancelFmScan(): Promise<FmScanStatus> {
+  return requestJson<FmScanStatus>('/api/fm/scan', { method: 'DELETE' })
+}
+
+/** Station suivante/précédente : balayage puis accord (bloquant, ~10 s). */
+export function seekFm(up: boolean): Promise<FmStatus> {
+  return postJson<FmStatus>('/api/fm/seek', { up })
+}
+
 // --- Source Spotify (Soloist) ---
 
 export interface SpotifyTrack {

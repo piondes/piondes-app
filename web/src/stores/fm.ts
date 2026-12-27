@@ -3,22 +3,29 @@ import { defineStore } from 'pinia'
 
 import {
   addFmPreset,
+  cancelFmScan,
   fetchFmPresets,
+  fetchFmScan,
   fetchFmStatus,
   removeFmPreset,
+  seekFm,
   startFm,
+  startFmScan,
   stopFm,
   type FmPreset,
+  type FmScanStatus,
   type FmStatus,
 } from '@/api/client'
 
 export const useFmStore = defineStore('fm', () => {
   const status = ref<FmStatus | null>(null)
   const presets = ref<FmPreset[]>([])
+  const scan = ref<FmScanStatus | null>(null)
   const loading = ref(false)
   const error = ref<string | null>(null)
 
   const running = computed(() => status.value?.running ?? false)
+  const scanning = computed(() => scan.value?.phase === 'running')
 
   async function loadStatus() {
     try {
@@ -33,6 +40,14 @@ export const useFmStore = defineStore('fm', () => {
       presets.value = await fetchFmPresets()
     } catch (err) {
       error.value = err instanceof Error ? err.message : String(err)
+    }
+  }
+
+  async function loadScan() {
+    try {
+      scan.value = await fetchFmScan()
+    } catch {
+      // silencieux : rafraîchi par le polling
     }
   }
 
@@ -80,17 +95,54 @@ export const useFmStore = defineStore('fm', () => {
     }
   }
 
+  /** Démarre le scan de bande (~10 s, en tâche de fond côté serveur). */
+  async function scanBand() {
+    error.value = null
+    try {
+      scan.value = await startFmScan()
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+    }
+  }
+
+  async function cancelScan() {
+    try {
+      scan.value = await cancelFmScan()
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+    }
+  }
+
+  /** Station suivante/précédente (balayage puis accord, ~10 s). */
+  async function seek(up: boolean) {
+    loading.value = true
+    error.value = null
+    try {
+      status.value = await seekFm(up)
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+    } finally {
+      loading.value = false
+    }
+  }
+
   return {
     status,
     presets,
+    scan,
     loading,
     error,
     running,
+    scanning,
     loadStatus,
     loadPresets,
+    loadScan,
     start,
     stop,
     addPreset,
     deletePreset,
+    scanBand,
+    cancelScan,
+    seek,
   }
 })

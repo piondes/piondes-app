@@ -467,6 +467,8 @@ pub mod tests {
         Config {
             welle_cli_path: String::from("/nonexistent/piondes-test-welle-cli"),
             welle_http_port: 1,
+            fm_rtl_fm_path: String::from("/nonexistent/piondes-test-rtl_fm"),
+            fm_player_path: String::from("/nonexistent/piondes-test-pw-play"),
             ..Config::default()
         }
     }
