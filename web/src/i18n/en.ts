@@ -86,8 +86,11 @@ export default {
       'camillaDSP engine: band changes apply on the fly, no audio interruption.',
     camillaRunning: 'camillaDSP running',
     camillaIdle: 'camillaDSP installed, stopped',
-    camillaMissing:
-      'camillaDSP not found — install it (PiOndes image, Ansible playbook or GitHub release) or keep the internal engine.',
+    camillaMissing: 'camillaDSP not found —',
+    camillaInstall: 'Install camillaDSP',
+    camillaInstalling: 'Downloading…',
+    camillaInstallDone: 'camillaDSP {version} installed',
+    camillaInstallDoneNoVersion: 'camillaDSP installed',
     cutWarning:
       'Warning: every activation or change cuts the audio for about 3 seconds (PipeWire session restart).',
     applying: 'Applying (restarting PipeWire)…',

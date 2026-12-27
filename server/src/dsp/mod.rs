@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 
 pub mod autoeq;
 pub mod camilla;
+pub mod install;
 pub mod spectrum;
 
 pub use camilla::{CamillaError, CamillaManager, CamillaMeters, CamillaStatus};

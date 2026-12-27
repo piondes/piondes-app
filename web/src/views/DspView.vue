@@ -11,6 +11,7 @@ import {
   fetchDspPresets,
   fetchSpectrum,
   importDspApo,
+  installCamilla,
   putCamillaConfig,
   releaseCamillaControl,
   removeDspIr,
@@ -21,6 +22,7 @@ import {
   updateSpectrum,
   uploadDspIr,
   type AutoEqProfile,
+  type CamillaInstallReport,
   type DspBand,
   type DspImportResult,
   type DspPreset,
@@ -139,6 +141,28 @@ const engineIsCamilla = computed(() => dsp.value?.engine === 'camilladsp')
  * de reprise restent visibles même après un passage par le moteur
  * interne : le drapeau persiste côté serveur). */
 const advancedMode = computed(() => dsp.value?.advanced ?? false)
+
+// --- Installation de camillaDSP (sans root, depuis la release piondes) ---
+
+const camillaInstalling = ref(false)
+const camillaInstallReport = ref<CamillaInstallReport | null>(null)
+
+/** Télécharge le binaire (backend PipeWire) de l'architecture
+ * courante vers ~/.local/bin/camilladsp : le moteur camillaDSP
+ * devient utilisable au retour, sans droit root. */
+async function installCamillaDsp() {
+  camillaInstalling.value = true
+  dspError.value = null
+  camillaInstallReport.value = null
+  try {
+    camillaInstallReport.value = await installCamilla()
+    await loadDsp()
+  } catch (err) {
+    dspError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    camillaInstalling.value = false
+  }
+}
 
 // --- Mesures camillaDSP (VU-mètres, écrêtage, charge) ---
 
@@ -922,7 +946,24 @@ onUnmounted(() => {
           </span>
           <span v-else class="text-slate-400">{{ t('dsp.camillaIdle') }}</span>
         </template>
-        <span v-else class="text-amber-400">{{ t('dsp.camillaMissing') }}</span>
+        <span v-else class="flex flex-wrap items-center gap-2">
+          <span class="text-amber-400">{{ t('dsp.camillaMissing') }}</span>
+          <button
+            type="button"
+            class="rounded bg-emerald-600 px-2 py-1 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+            :disabled="camillaInstalling || dspBusy"
+            @click="installCamillaDsp"
+          >
+            {{ camillaInstalling ? t('dsp.camillaInstalling') : t('dsp.camillaInstall') }}
+          </button>
+          <span v-if="camillaInstallReport" class="text-emerald-400">
+            {{
+              camillaInstallReport.version
+                ? t('dsp.camillaInstallDone', { version: camillaInstallReport.version })
+                : t('dsp.camillaInstallDoneNoVersion')
+            }}
+          </span>
+        </span>
       </span>
     </div>
     <p v-if="dsp?.applying" class="mt-1 text-xs text-emerald-300">

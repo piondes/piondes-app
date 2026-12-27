@@ -80,8 +80,11 @@ export default {
       'Moteur camillaDSP : les changements de bandes s’appliquent à chaud, sans coupure audio.',
     camillaRunning: 'camillaDSP en route',
     camillaIdle: 'camillaDSP installé, arrêté',
-    camillaMissing:
-      'camillaDSP introuvable — installez-le (image PiOndes, playbook Ansible ou release GitHub) ou gardez le moteur interne.',
+    camillaMissing: 'camillaDSP introuvable —',
+    camillaInstall: 'Installer camillaDSP',
+    camillaInstalling: 'Téléchargement…',
+    camillaInstallDone: 'camillaDSP {version} installé',
+    camillaInstallDoneNoVersion: 'camillaDSP installé',
     cutWarning:
       'Attention : chaque activation ou modification coupe le son environ 3 secondes (redémarrage de la session PipeWire).',
     applying: 'Application en cours (redémarrage de PipeWire)…',

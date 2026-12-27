@@ -39,6 +39,7 @@ pub fn routes() -> Router<AppState> {
             get(dsp_camilla_config_get).put(dsp_camilla_config_put),
         )
         .route("/api/dsp/camilla/release", post(dsp_camilla_release))
+        .route("/api/dsp/camilla/install", post(dsp_camilla_install))
         .route("/api/dsp/autoeq/search", get(dsp_autoeq_search))
         .route("/api/dsp/autoeq/profile", get(dsp_autoeq_profile))
         .route(
@@ -410,6 +411,59 @@ pub(crate) async fn dsp_ir_remove(
         .await
         .map_err(|err| ApiError::Invalid(err.to_string()))?;
     Ok(Json(status))
+}
+
+// --- Installation de camillaDSP (sans root) ---
+
+/// Installation de camillaDSP depuis la release du dépôt piondes
+/// (workflow camilladsp.yml), vers `~/.local/bin` — sans root.
+#[utoipa::path(
+    post,
+    path = "/api/dsp/camilla/install",
+    tag = "dsp",
+    description = "Télécharge camillaDSP (backend PipeWire, release camilladsp du dépôt piondes) pour l'architecture \
+        courante et l'installe vers ~/.local/bin/camilladsp — aucun droit root requis. Met à jour camilladsp_path \
+        dans la configuration : le moteur camilladsp devient sélectionnable.",
+    responses(
+        (status = 200, description = "camillaDSP installé", body = crate::dsp::install::CamillaInstallReport),
+        (status = 400, description = "Architecture non supportée"),
+        (status = 503, description = "Téléchargement échoué")
+    )
+)]
+pub(crate) async fn dsp_camilla_install(
+    State(state): State<AppState>,
+) -> Result<Json<crate::dsp::install::CamillaInstallReport>, ApiError> {
+    let http = crate::sources::podcast::feed::http_client();
+    let path = crate::dsp::install::install(&http).await?;
+
+    // Le chemin d'installation (sans root) remplace l'ancien : la
+    // configuration doit suivre et persister.
+    {
+        let mut config = state.config.write().await;
+        config.camilladsp_path = path.display().to_string();
+        config
+            .save(&state.config_path)
+            .map_err(|err| ApiError::Persist(err.to_string()))?;
+    }
+
+    let _ = state.events.send(crate::api::ws::Event::DspChanged);
+
+    let report = crate::dsp::install::CamillaInstallReport {
+        path: path.display().to_string(),
+        version: crate::dsp::install::version_of(&path).await,
+    };
+    Ok(Json(report))
+}
+
+impl From<crate::dsp::install::CamillaInstallError> for ApiError {
+    fn from(err: crate::dsp::install::CamillaInstallError) -> Self {
+        match &err {
+            crate::dsp::install::CamillaInstallError::UnsupportedArch(_) => {
+                ApiError::Invalid(err.to_string())
+            }
+            _ => ApiError::Unavailable(err.to_string()),
+        }
+    }
 }
 
 // --- Mesures camillaDSP (moteur camilladsp uniquement) ---
