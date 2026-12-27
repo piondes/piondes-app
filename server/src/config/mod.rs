@@ -126,6 +126,17 @@ pub struct Config {
     pub dsp_ir_enabled: bool,
     /// Chemin du WAV d'impulse (None = aucun IR déposé).
     pub dsp_ir_path: Option<String>,
+    /// Moteur DSP : « internal » (module-filter-chain PipeWire, par
+    /// défaut) ou « camilladsp » (binaire camillaDSP, backend
+    /// PipeWire — changements à chaud, pas de coupure audio).
+    #[serde(default = "default_dsp_engine")]
+    pub dsp_engine: String,
+    /// Chemin du binaire camillaDSP (moteur « camilladsp »).
+    #[serde(default = "default_camilladsp_path")]
+    pub camilladsp_path: String,
+    /// Port de l'API WebSocket de camillaDSP (localhost uniquement).
+    #[serde(default = "default_camilladsp_ws_port")]
+    pub camilladsp_ws_port: u16,
     /// Réveils programmés (cf. module `alarm`).
     #[serde(default)]
     pub alarms: Vec<Alarm>,
@@ -231,6 +242,9 @@ impl Default for Config {
             dsp_presets: Vec::new(),
             dsp_ir_enabled: false,
             dsp_ir_path: None,
+            dsp_engine: default_dsp_engine(),
+            camilladsp_path: default_camilladsp_path(),
+            camilladsp_ws_port: default_camilladsp_ws_port(),
             alarms: Vec::new(),
             podcast_refresh_minutes: 360,
             podcast_storage_dir: None,
@@ -268,6 +282,18 @@ fn write_durable(path: &Path, data: &[u8]) -> std::io::Result<()> {
 #[cfg(not(unix))]
 fn write_durable(path: &Path, data: &[u8]) -> std::io::Result<()> {
     std::fs::write(path, data)
+}
+
+fn default_dsp_engine() -> String {
+    String::from("internal")
+}
+
+fn default_camilladsp_path() -> String {
+    String::from("/usr/local/bin/camilladsp")
+}
+
+fn default_camilladsp_ws_port() -> u16 {
+    8078
 }
 
 impl Config {
@@ -483,6 +509,11 @@ impl Config {
         if self.dsp_ir_enabled && self.dsp_ir_path.is_none() {
             return Err(String::from(
                 "dsp_ir_enabled exige un fichier d'impulse (dsp_ir_path)",
+            ));
+        }
+        if self.dsp_engine != "internal" && self.dsp_engine != "camilladsp" {
+            return Err(String::from(
+                "dsp_engine doit être « internal » ou « camilladsp »",
             ));
         }
         for (index, band) in self.dsp_bands.iter().enumerate() {

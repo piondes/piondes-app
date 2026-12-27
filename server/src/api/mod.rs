@@ -476,11 +476,20 @@ pub mod tests {
         ));
         let bluetooth = BluetoothManager::new(config.clone(), config_path.clone(), events.clone());
         let multiroom = MultiroomManager::new(config.clone(), config_path.clone(), events.clone());
+        let camilla = Arc::new(crate::dsp::camilla::CamillaManager::new(
+            config.clone(),
+            config_path
+                .parent()
+                .unwrap_or(std::path::Path::new("."))
+                .to_path_buf(),
+            events.clone(),
+        ));
         let dsp = Arc::new(crate::dsp::DspManager::new(
             config.clone(),
             events.clone(),
             spotify.clone(),
             multiroom.clone(),
+            camilla,
         ));
         let airplay = Arc::new(sources::airplay::AirplayManager::new(
             config.clone(),

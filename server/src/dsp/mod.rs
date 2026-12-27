@@ -1,5 +1,11 @@
-//! Égaliseur DSP : sink `module-filter-chain` PipeWire chargé par fragment
-//! `pipewire.conf.d`, biquads natifs (builtin `bq_peaking` et variantes).
+//! Égaliseur DSP — deux moteurs au choix (`dsp_engine` de la config) :
+//!
+//! - « internal » (défaut) : sink `module-filter-chain` PipeWire chargé
+//!   par fragment `pipewire.conf.d`, biquads natifs (builtin `bq_peaking`
+//!   et variantes). Chaque changement redémarre la session PipeWire.
+//! - « camilladsp » : le binaire camillaDSP (backend PipeWire natif,
+//!   module `camilla`) — mêmes bandes/préampli/IR, mais changements
+//!   **à chaud** par son API WebSocket, sans coupure audio.
 //!
 //! Chemin validé sur PipeWire 1.4/1.6 : le fragment charge un sink virtuel
 //! `piondes_dsp` au démarrage du daemon, l'audio y est filtré puis poussé
@@ -14,6 +20,10 @@
 //! Soloist doit être relancé (stop + start, puis play si lecture en cours).
 
 use std::path::{Path, PathBuf};
+
+pub mod camilla;
+
+pub use camilla::{CamillaError, CamillaManager, CamillaStatus};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -450,6 +460,11 @@ pub struct DspStatus {
     pub target: Option<String>,
     /// Dernier incident informatif (timeout, sink absent…).
     pub detail: Option<String>,
+    /// Moteur actif : « internal » ou « camilladsp ».
+    pub engine: String,
+    /// État du moteur camillaDSP (présence du binaire, processus,
+    /// état de traitement) — informatif quand le moteur est interne.
+    pub camilla: CamillaStatus,
 }
 
 /// Orchestrateur DSP : écrit/retire le fragment, redémarre la session
@@ -459,6 +474,8 @@ pub struct DspManager {
     events: broadcast::Sender<crate::api::ws::Event>,
     spotify: Arc<SpotifyManager>,
     multiroom: Arc<MultiroomManager>,
+    /// Moteur camillaDSP (optionnel) : piloté par `dsp_engine`.
+    camilla: Arc<CamillaManager>,
     /// Répertoire des fragments (surchargeable pour les tests).
     fragment_dir: PathBuf,
     /// Sink cible du filtrage (DAC résolu à l'activation), pour le volume.
@@ -481,12 +498,14 @@ impl DspManager {
         events: broadcast::Sender<crate::api::ws::Event>,
         spotify: Arc<SpotifyManager>,
         multiroom: Arc<MultiroomManager>,
+        camilla: Arc<CamillaManager>,
     ) -> Self {
         Self {
             config,
             events,
             spotify,
             multiroom,
+            camilla,
             fragment_dir: fragment_dir(),
             target: Mutex::new(None),
             active: Mutex::new(false),
@@ -518,27 +537,44 @@ impl DspManager {
 
     /// État courant : configuration + runtime.
     pub async fn status(&self) -> DspStatus {
-        let config = self.config.read().await;
         let active = *self.active.lock().await;
-        let ir_path = config.dsp_ir_path.clone();
+        let (enabled, preamp, bands, presets, ir_enabled, ir_path, engine) = {
+            let config = self.config.read().await;
+            (
+                config.dsp_enabled,
+                config.dsp_preamp,
+                config.dsp_bands.clone(),
+                config.dsp_presets.iter().map(|p| p.name.clone()).collect(),
+                config.dsp_ir_enabled,
+                config.dsp_ir_path.clone(),
+                config.dsp_engine.clone(),
+            )
+        };
         let ir = DspIrStatus {
-            enabled: config.dsp_ir_enabled,
+            enabled: ir_enabled,
             present: ir_path
                 .as_deref()
                 .is_some_and(|path| Path::new(path).exists()),
             path: ir_path,
         };
+        // Le statut camilla lit la configuration : lock libéré avant.
+        // L'état de traitement est rafraîchi depuis camillaDSP (une
+        // requête WebSocket locale quand il tourne).
+        self.camilla.refresh_state().await;
+        let camilla = self.camilla.status().await;
         DspStatus {
-            enabled: config.dsp_enabled,
+            enabled,
             active,
             applying: self.applying.try_lock().is_err()
                 || self.apply_pending.load(std::sync::atomic::Ordering::SeqCst),
-            preamp: config.dsp_preamp,
-            bands: config.dsp_bands.clone(),
-            presets: config.dsp_presets.iter().map(|p| p.name.clone()).collect(),
+            preamp,
+            bands,
+            presets,
             ir,
             target: self.target.lock().await.clone(),
             detail: self.detail.lock().await.clone(),
+            engine,
+            camilla,
         }
     }
 
@@ -562,7 +598,22 @@ impl DspManager {
     /// suffit d'attendre le sink, de le prendre par défaut et de
     /// réappliquer le volume. Aucun restart supplémentaire.
     pub async fn reconcile_at_startup(self: &Arc<Self>) {
-        let enabled = self.config.read().await.dsp_enabled;
+        let (enabled, engine) = {
+            let config = self.config.read().await;
+            (config.dsp_enabled, config.dsp_engine.clone())
+        };
+        if engine == "camilladsp" {
+            if enabled {
+                tracing::info!("moteur camillaDSP : activation au démarrage (pas de restart)");
+                if let Err(err) = self.resolve_and_activate_camilla().await {
+                    tracing::error!(error = %err, "activation de camillaDSP impossible");
+                    *self.detail.lock().await = Some(err.to_string());
+                }
+            } else if self.fragment_path().exists() {
+                let _ = std::fs::remove_file(self.fragment_path());
+            }
+            return;
+        }
         let path = self.fragment_path();
         let Ok(content) = std::fs::read_to_string(&path) else {
             if enabled {
@@ -621,16 +672,28 @@ impl DspManager {
         // La tâche tourne : le mutex relaie l'état « en cours ».
         self.apply_pending
             .store(false, std::sync::atomic::Ordering::SeqCst);
-        let (enabled, bands, preamp, ir_enabled, ir_path) = {
+        let (enabled, engine, bands, preamp, ir_enabled, ir_path) = {
             let config = self.config.read().await;
             (
                 config.dsp_enabled,
+                config.dsp_engine.clone(),
                 config.dsp_bands.clone(),
                 config.dsp_preamp,
                 config.dsp_ir_enabled,
                 config.dsp_ir_path.clone(),
             )
         };
+        if engine == "camilladsp" {
+            return self
+                .apply_camilla(enabled, &bands, preamp, ir_path.as_deref())
+                .await;
+        }
+        // Moteur interne : couper camillaDSP s'il tournait (changement
+        // de moteur) — son sink disparaît, la voie est libre pour le
+        // fragment.
+        if self.camilla.is_active().await {
+            self.camilla.deactivate().await;
+        }
         // Le convolveur ne charge que si l'utilisateur l'a activé ET que
         // le fichier existe : une impulse déposée mais désactivée reste
         // hors de la chaîne, une impulse supprimée à la main ne casse
@@ -757,6 +820,162 @@ impl DspManager {
         let _ = self.events.send(crate::api::ws::Event::DspChanged);
         let _ = self.events.send(crate::api::ws::Event::SourceChanged);
         Ok(self.status().await)
+    }
+
+    // --- Moteur camillaDSP ---
+
+    /// Résout la cible de filtrage pour camillaDSP puis active le
+    /// moteur (démarrage du serveur : aucune cible mémorisée).
+    async fn resolve_and_activate_camilla(&self) -> Result<(), CamillaError> {
+        let (bands, preamp, ir_enabled, ir_path) = {
+            let config = self.config.read().await;
+            (
+                config.dsp_bands.clone(),
+                config.dsp_preamp,
+                config.dsp_ir_enabled,
+                config.dsp_ir_path.clone(),
+            )
+        };
+        let ir_path = if ir_enabled { ir_path } else { None };
+        let target = self.resolve_camilla_target().await;
+        self.camilla
+            .activate(&bands, preamp, ir_path.as_deref(), &target)
+            .await?;
+        *self.target.lock().await = Some(target);
+        *self.active.lock().await = true;
+        self.reapply_volume().await;
+        Ok(())
+    }
+
+    /// Cible de sortie du filtrage camillaDSP : le sink multiroom en
+    /// mode partage, sinon le DAC courant (jamais l'un de nos sinks
+    /// virtuels).
+    async fn resolve_camilla_target(&self) -> String {
+        if self.multiroom.status().await.sharing.running {
+            return String::from(MULTIROOM_SINK);
+        }
+        if let Some(stored) = self.target.lock().await.clone() {
+            return stored;
+        }
+        // Sink matériel (DAC) : le défaut peut être un de nos sinks
+        // virtuels — le premier sink matériel de la session est la
+        // cible fiable (même résolution que le multiroom).
+        match crate::sources::snapcast::hardware_sink(None).await {
+            Some(sink) => sink,
+            None => String::from("auto"),
+        }
+    }
+
+    /// Application via le moteur camillaDSP. Le chemin est très
+    /// différent du moteur interne : **aucun redémarrage PipeWire**
+    /// tant que le moteur reste camillaDSP — les changements de
+    /// bandes passent par SetConfig (à chaud), l'activation charge
+    /// un null-sink à l'exécution et lance le processus. Le restart
+    /// n'intervient que pour évacuer un fragment du moteur interne
+    /// lors d'un changement de moteur.
+    async fn apply_camilla(
+        &self,
+        enabled: bool,
+        bands: &[DspBand],
+        preamp: f32,
+        ir_path: Option<&str>,
+    ) -> Result<DspStatus, DspError> {
+        let share_was = self.multiroom.status().await.sharing.running;
+        let spotify_state = self.spotify.status().await;
+        let spotify_was_playing = spotify_state.status.as_deref() == Some("playing");
+        let path = self.fragment_path();
+        let mut restarted = false;
+
+        if !enabled {
+            if self.camilla.is_active().await {
+                self.camilla.deactivate().await;
+            }
+            // Fragment du moteur interne encore en place (changement de
+            // moteur puis désactivation) : même nettoyage que le
+            // moteur interne, restart compris.
+            if path.exists() {
+                if let Err(err) = std::fs::remove_file(&path) {
+                    return Err(DspError::Io(err.to_string()));
+                }
+                restart_pipewire().await?;
+                restarted = true;
+            }
+            *self.target.lock().await = None;
+            *self.active.lock().await = false;
+            tracing::info!("DSP (camillaDSP) désactivé");
+        } else {
+            let target = self.resolve_camilla_target().await;
+            if self.camilla.is_active().await {
+                // À chaud : ni coupure audio, ni relance de source.
+                self.camilla.update(bands, preamp, ir_path, &target).await?;
+                tracing::info!("DSP (camillaDSP) mis à jour à chaud");
+            } else {
+                // Première activation (ou après un changement de
+                // moteur) : évacuer un éventuel fragment interne.
+                if path.exists() {
+                    if let Err(err) = std::fs::remove_file(&path) {
+                        return Err(DspError::Io(err.to_string()));
+                    }
+                    restart_pipewire().await?;
+                    restarted = true;
+                }
+                self.camilla
+                    .activate(bands, preamp, ir_path, &target)
+                    .await?;
+                *self.active.lock().await = true;
+                tracing::info!("DSP (camillaDSP) activé : cible {target}");
+            }
+            *self.target.lock().await = Some(target);
+            *self.detail.lock().await = None;
+        }
+
+        if restarted {
+            // Le restart a tué le partage et le flux Soloist : remise
+            // en route (même orchestration que le moteur interne).
+            if share_was {
+                let dac = self.target.lock().await.clone();
+                let dac = dac.unwrap_or_else(|| String::from("alsa_output"));
+                let ready = wait_for_sink(&dac, Duration::from_secs(15)).await
+                    || wait_for_any_sink(Duration::from_secs(15)).await;
+                if !ready {
+                    tracing::warn!("session PipeWire lente après restart du DSP");
+                }
+                if let Err(err) = self.multiroom.set_sharing(true).await {
+                    tracing::warn!(error = %err, "réactivation du partage impossible");
+                }
+            }
+            if spotify_state.running {
+                tracing::info!("relance de Soloist après redémarrage PipeWire");
+                self.spotify.stop().await;
+                if self.spotify.start().await.is_err() {
+                    tracing::warn!("Soloist n'a pas pu être relancé");
+                } else if spotify_was_playing {
+                    if let Err(err) = self.spotify.command("play", None).await {
+                        tracing::warn!(error = %err, "reprise de lecture Spotify impossible");
+                    }
+                }
+            }
+            let multiroom_status = self.multiroom.status().await;
+            if multiroom_status.running && !multiroom_status.sharing.running {
+                tracing::info!("relance du snapclient après restart PipeWire (DSP)");
+                if let Err(err) = self.multiroom.start().await {
+                    tracing::warn!(error = %err, "relance du snapclient impossible");
+                }
+            }
+        }
+
+        self.reapply_volume().await;
+        let _ = self.events.send(crate::api::ws::Event::DspChanged);
+        let _ = self.events.send(crate::api::ws::Event::SourceChanged);
+        Ok(self.status().await)
+    }
+
+    /// Arrêt propre du moteur camillaDSP (shutdown du serveur) :
+    /// le processus est tué et le sink virtuel déchargé.
+    pub async fn shutdown(&self) {
+        if self.camilla.is_active().await {
+            self.camilla.stop().await;
+        }
     }
 
     /// Réapplique le volume configuré au bon sink après un restart (la
@@ -1057,7 +1276,7 @@ fn write_fragment(path: &Path, content: &str) -> std::io::Result<()> {
 }
 
 /// `pactl` : exécute et retourne la sortie standard trimée.
-async fn pactl(args: &[&str]) -> Result<String, DspError> {
+pub(crate) async fn pactl(args: &[&str]) -> Result<String, DspError> {
     let output = Command::new("pactl")
         .args(args)
         .output()
@@ -1414,7 +1633,12 @@ mod tests {
             std::env::temp_dir().join("piondes-dsp-test.toml"),
             events.clone(),
         );
-        let manager = Arc::new(DspManager::new(config, events, spotify, multiroom));
+        let camilla = Arc::new(CamillaManager::new(
+            config.clone(),
+            std::env::temp_dir(),
+            events.clone(),
+        ));
+        let manager = Arc::new(DspManager::new(config, events, spotify, multiroom, camilla));
         let path =
             std::env::temp_dir().join(format!("piondes-dsp-preset-{}.toml", std::process::id()));
 

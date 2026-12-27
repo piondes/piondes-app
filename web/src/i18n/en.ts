@@ -77,8 +77,17 @@ export default {
   dsp: {
     title: 'DSP — equalizer',
     hint:
-      'Parametric EQ applied to all sources through a PipeWire sink (module-filter-chain, native biquads). Disabled by default.',
+      'Parametric EQ applied to all sources. Two engines: internal (PipeWire module-filter-chain sink) or camillaDSP (advanced, hot-apply changes). Disabled by default.',
     enableLabel: 'Enable the DSP',
+    engineLabel: 'Filtering engine:',
+    engineInternal: 'Internal (PipeWire)',
+    engineCamilla: 'camillaDSP (advanced)',
+    camillaHotApply:
+      'camillaDSP engine: band changes apply on the fly, no audio interruption.',
+    camillaRunning: 'camillaDSP running',
+    camillaIdle: 'camillaDSP installed, stopped',
+    camillaMissing:
+      'camillaDSP not found — install it (PiOndes image, Ansible playbook or GitHub release) or keep the internal engine.',
     cutWarning:
       'Warning: every activation or change cuts the audio for about 3 seconds (PipeWire session restart).',
     applying: 'Applying (restarting PipeWire)…',

@@ -228,6 +228,19 @@ export interface DspStatus {
   ir: DspIrStatus
   target: string | null
   detail: string | null
+  /** Moteur de filtrage : « internal » ou « camilladsp ». */
+  engine: string
+  /** État du moteur camillaDSP (informatif quand le moteur est interne). */
+  camilla: CamillaStatus
+}
+
+/** État du moteur camillaDSP (option « moteur avancé »). */
+export interface CamillaStatus {
+  installed: boolean
+  running: boolean
+  state: string | null
+  version: string | null
+  detail: string | null
 }
 
 export function fetchDsp(): Promise<DspStatus> {
@@ -235,13 +248,15 @@ export function fetchDsp(): Promise<DspStatus> {
 }
 
 /**
- * Modification du DSP : activation, préampli, IR et/ou bandes.
- * L'application redémarre la session PipeWire (quelques secondes de
- * coupure) côté serveur, en tâche de fond — rafraîchir par GET /api/dsp
- * ensuite.
+ * Modification du DSP : activation, moteur, préampli, IR et/ou bandes.
+ * Moteur « internal » : l'application redémarre la session PipeWire
+ * (quelques secondes de coupure) côté serveur, en tâche de fond.
+ * Moteur « camilladsp » : les changements s'appliquent à chaud, sans
+ * coupure. Rafraîchir par GET /api/dsp ensuite.
  */
 export function updateDsp(patch: {
   enabled?: boolean
+  engine?: string
   preamp?: number
   ir_enabled?: boolean
   bands?: DspBand[]

@@ -73,6 +73,24 @@ function watchDspApplying() {
   }, 2000)
 }
 
+/** Change le moteur de filtrage (interne ou camillaDSP). Un changement
+ * de moteur ré-applique le DSP côté serveur (au premier basculement
+ * depuis le moteur interne : un restart PipeWire évacue le fragment). */
+async function changeEngine(engine: string) {
+  dspBusy.value = true
+  dspError.value = null
+  try {
+    const status = await updateDsp({ engine })
+    dsp.value = status
+    watchDspApplying()
+  } catch (err) {
+    dspError.value = err instanceof Error ? err.message : String(err)
+    await loadDsp()
+  } finally {
+    dspBusy.value = false
+  }
+}
+
 /** Active/désactive le DSP : restart PipeWire immédiat (~3 s de coupure). */
 async function toggleDsp() {
   dspBusy.value = true
@@ -89,6 +107,8 @@ async function toggleDsp() {
     dspBusy.value = false
   }
 }
+
+const engineIsCamilla = computed(() => dsp.value?.engine === 'camilladsp')
 
 const dspBandsDirty = computed(() => {
   const current = dsp.value?.bands ?? []
@@ -450,9 +470,36 @@ onUnmounted(() => {
       />
       {{ t('dsp.enableLabel') }}
     </label>
-    <p class="mt-1 text-xs text-amber-400">
+    <p v-if="!engineIsCamilla" class="mt-1 text-xs text-amber-400">
       {{ t('dsp.cutWarning') }}
     </p>
+    <p v-else class="mt-1 text-xs text-emerald-400">
+      {{ t('dsp.camillaHotApply') }}
+    </p>
+
+    <!-- Moteur de filtrage : interne (biquads PipeWire) ou camillaDSP
+         (application à chaud, crossovers/IR avancés si installé). -->
+    <div class="mt-4 flex flex-wrap items-center gap-2 text-xs text-slate-400">
+      <span>{{ t('dsp.engineLabel') }}</span>
+      <select
+        :value="dsp?.engine ?? 'internal'"
+        class="rounded border border-slate-700 bg-slate-800 px-2 py-1 text-slate-200 disabled:opacity-50"
+        :disabled="dspBusy || dsp?.applying"
+        @change="changeEngine(($event.target as HTMLSelectElement).value)"
+      >
+        <option value="internal">{{ t('dsp.engineInternal') }}</option>
+        <option value="camilladsp">{{ t('dsp.engineCamilla') }}</option>
+      </select>
+      <span v-if="dsp?.engine === 'camilladsp'">
+        <template v-if="dsp.camilla.installed">
+          <span v-if="dsp.camilla.running" class="text-emerald-400">
+            {{ t('dsp.camillaRunning') }}{{ dsp.camilla.version ? ` — ${dsp.camilla.version}` : '' }}
+          </span>
+          <span v-else class="text-slate-400">{{ t('dsp.camillaIdle') }}</span>
+        </template>
+        <span v-else class="text-amber-400">{{ t('dsp.camillaMissing') }}</span>
+      </span>
+    </div>
     <p v-if="dsp?.applying" class="mt-1 text-xs text-emerald-300">
       {{ t('dsp.applying') }}
     </p>
