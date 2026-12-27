@@ -7,11 +7,11 @@
 //! l'événement WebSocket `dsp_changed`.
 
 use axum::{
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     routing::{delete, get, post},
     Json, Router,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{ApiError, AppState};
 use crate::dsp::{DspBand, DspPreset, DspStatus};
@@ -30,6 +30,17 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/api/dsp/import", post(dsp_import))
         .route("/api/dsp/ir", post(dsp_ir_upload).delete(dsp_ir_remove))
+        .route(
+            "/api/dsp/camilla/reset-clipping",
+            post(dsp_camilla_reset_clipping),
+        )
+        .route(
+            "/api/dsp/camilla/config",
+            get(dsp_camilla_config_get).put(dsp_camilla_config_put),
+        )
+        .route("/api/dsp/camilla/release", post(dsp_camilla_release))
+        .route("/api/dsp/autoeq/search", get(dsp_autoeq_search))
+        .route("/api/dsp/autoeq/profile", get(dsp_autoeq_profile))
         .layer(DefaultBodyLimit::max(IR_MAX_BYTES))
 }
 
@@ -95,6 +106,16 @@ pub(crate) async fn dsp_update(
     let camilla_installed = state.dsp.camilla_installed().await;
     {
         let mut config = state.config.write().await;
+        // Mode avancé camillaDSP : le YAML de l'utilisateur est en
+        // place, les bandes ne sont plus la source de vérité —
+        // refuser les éditions (l'onglet YAML a la main).
+        if config.dsp_advanced_mode
+            && (patch.bands.is_some() || patch.preamp.is_some() || patch.ir_enabled.is_some())
+        {
+            return Err(ApiError::Invalid(String::from(
+                "mode avancé camillaDSP actif : reprenez le contrôle (POST /api/dsp/camilla/release) avant d'éditer les bandes",
+            )));
+        }
         if let Some(enabled) = patch.enabled {
             if enabled != config.dsp_enabled {
                 needs_apply = true;
@@ -257,6 +278,13 @@ pub(crate) async fn dsp_preset_apply(
     State(state): State<AppState>,
     Json(request): Json<DspPresetApplyRequest>,
 ) -> Result<Json<DspStatus>, ApiError> {
+    // Un preset remplace préampli et bandes : refusé en mode avancé
+    // camillaDSP (le YAML de l'utilisateur a la main).
+    if state.config.read().await.dsp_advanced_mode {
+        return Err(ApiError::Invalid(String::from(
+            "mode avancé camillaDSP actif : reprenez le contrôle (POST /api/dsp/camilla/release) avant d'appliquer un preset",
+        )));
+    }
     let status = state
         .dsp
         .apply_preset(&request.name, &state.config_path)
@@ -378,6 +406,231 @@ pub(crate) async fn dsp_ir_remove(
         .await
         .map_err(|err| ApiError::Invalid(err.to_string()))?;
     Ok(Json(status))
+}
+
+// --- Mesures camillaDSP (moteur camilladsp uniquement) ---
+
+#[utoipa::path(
+    post,
+    path = "/api/dsp/camilla/reset-clipping",
+    tag = "dsp",
+    description = "Remet à zéro le compteur d'échantillons écrêtés du moteur camillaDSP (mesures de la barre d'indicateurs).",
+    responses(
+        (status = 200, description = "Compteur remis à zéro", body = DspStatus),
+        (status = 400, description = "camillaDSP n'est pas lancé")
+    )
+)]
+pub(crate) async fn dsp_camilla_reset_clipping(
+    State(state): State<AppState>,
+) -> Result<Json<DspStatus>, ApiError> {
+    if !state.dsp.camilla_running().await {
+        return Err(ApiError::Invalid(String::from(
+            "camillaDSP n'est pas lancé (moteur camilladsp non actif)",
+        )));
+    }
+    state
+        .dsp
+        .camilla_reset_clipping()
+        .await
+        .map_err(|err| ApiError::Invalid(err.to_string()))?;
+    Ok(Json(state.dsp.status().await))
+}
+
+// --- Onglet « Configuration avancée » (YAML camillaDSP) ---
+
+/// État du YAML camillaDSP : mode avancé, processus et contenu.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct CamillaConfigStatus {
+    /// Mode avancé actif : le YAML déposé a la main.
+    pub advanced: bool,
+    /// Le binaire camillaDSP est présent.
+    pub installed: bool,
+    /// Le processus camillaDSP tourne.
+    pub running: bool,
+    /// Contenu du fichier camilladsp.yml (None s'il n'existe pas).
+    pub yaml: Option<String>,
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct CamillaConfigPut {
+    /// Configuration camillaDSP complète (YAML).
+    pub yaml: String,
+    /// Appliquer à chaud (SetConfig) en plus de l'écrire — défaut vrai.
+    #[serde(default = "default_true")]
+    pub apply: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/dsp/camilla/config",
+    tag = "dsp",
+    responses((status = 200, description = "Mode avancé et YAML camillaDSP courant", body = CamillaConfigStatus))
+)]
+pub(crate) async fn dsp_camilla_config_get(
+    State(state): State<AppState>,
+) -> Json<CamillaConfigStatus> {
+    Json(CamillaConfigStatus {
+        advanced: state.config.read().await.dsp_advanced_mode,
+        installed: state.dsp.camilla_installed().await,
+        running: state.dsp.camilla_running().await,
+        yaml: state.dsp.camilla_read_config(),
+    })
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/dsp/camilla/config",
+    tag = "dsp",
+    request_body = CamillaConfigPut,
+    description = "Dépose une configuration camillaDSP avancée (YAML complet : convolveurs, crossovers, mixeurs…). \
+        Validée par camillaDSP (ValidateConfigJson) puis, si `apply`, appliquée à chaud sans coupure. \
+        Active le mode avancé : l'éditeur de bandes passe en lecture seule tant que la main n'est pas reprise.",
+    responses(
+        (status = 200, description = "YAML validé, écrit (et appliqué)", body = DspStatus),
+        (status = 400, description = "camillaDSP absent/arrêté, ou YAML invalide"),
+        (status = 500, description = "Persistance impossible")
+    )
+)]
+pub(crate) async fn dsp_camilla_config_put(
+    State(state): State<AppState>,
+    Json(body): Json<CamillaConfigPut>,
+) -> Result<Json<DspStatus>, ApiError> {
+    if !state.dsp.camilla_installed().await {
+        return Err(ApiError::Invalid(String::from(
+            "camillaDSP n'est pas installé sur ce système (camilladsp_path introuvable)",
+        )));
+    }
+    if !state.dsp.camilla_running().await {
+        return Err(ApiError::Invalid(String::from(
+            "camillaDSP doit tourner pour valider le YAML : choisissez le moteur camillaDSP et activez le DSP d'abord",
+        )));
+    }
+    state
+        .dsp
+        .camilla_validate(&body.yaml)
+        .await
+        .map_err(ApiError::Invalid)?;
+    state
+        .dsp
+        .camilla_put_config(&body.yaml, body.apply)
+        .await
+        .map_err(|err| ApiError::Invalid(err.to_string()))?;
+    // Mode avancé : le YAML déposé a la main jusqu'à reprise de
+    // contrôle explicite.
+    {
+        let mut config = state.config.write().await;
+        config.dsp_advanced_mode = true;
+        config.validate().map_err(ApiError::Invalid)?;
+        config
+            .save(&state.config_path)
+            .map_err(|err| ApiError::Persist(err.to_string()))?;
+    }
+    Ok(Json(state.dsp.status().await))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/dsp/camilla/release",
+    tag = "dsp",
+    description = "Quitte le mode avancé : le YAML camillaDSP est régénéré depuis les bandes de l'éditeur \
+        (appliqué à chaud si le moteur tourne) et l'éditeur de bandes redevient modifiable.",
+    responses(
+        (status = 200, description = "Main reprise, YAML régénéré", body = DspStatus),
+        (status = 400, description = "Pas en mode avancé"),
+        (status = 500, description = "Persistance impossible")
+    )
+)]
+pub(crate) async fn dsp_camilla_release(
+    State(state): State<AppState>,
+) -> Result<Json<DspStatus>, ApiError> {
+    if !state.config.read().await.dsp_advanced_mode {
+        return Err(ApiError::Invalid(String::from(
+            "le DSP n'est pas en mode avancé",
+        )));
+    }
+    state
+        .dsp
+        .camilla_release()
+        .await
+        .map_err(|err| ApiError::Invalid(err.to_string()))?;
+    {
+        let mut config = state.config.write().await;
+        config.dsp_advanced_mode = false;
+        config.validate().map_err(ApiError::Invalid)?;
+        config
+            .save(&state.config_path)
+            .map_err(|err| ApiError::Persist(err.to_string()))?;
+    }
+    let _ = state.events.send(crate::api::ws::Event::DspChanged);
+    Ok(Json(state.dsp.status().await))
+}
+
+// --- AutoEq : recherche et récupération de profils ---
+
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+pub struct AutoEqSearchQuery {
+    /// Chaîne recherchée dans les noms de profils (2 caractères min.).
+    pub q: String,
+}
+
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+pub struct AutoEqProfileQuery {
+    /// SHA du blob GitHub (identifiant renvoyé par la recherche).
+    pub sha: String,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct AutoEqProfileContent {
+    /// Contenu du profil au format AutoEq/APO (préampli + filtres).
+    pub content: String,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/dsp/autoeq/search",
+    tag = "dsp",
+    params(("q" = String, Query, description = "Chaîne recherchée (nom de casque ou d'écouteur)")),
+    description = "Recherche un profil de correction AutoEq (dépôt jaakkopasanen/AutoEq) par nom de casque ou d'écouteur. \
+        Les résultats sont au format AutoEq/APO, directement réutilisables par l'import APO.",
+    responses(
+        (status = 200, description = "Profils correspondants", body = [crate::dsp::autoeq::AutoEqProfile]),
+        (status = 400, description = "Requête trop courte")
+    )
+)]
+pub(crate) async fn dsp_autoeq_search(
+    State(_state): State<AppState>,
+    Query(query): Query<AutoEqSearchQuery>,
+) -> Result<Json<Vec<crate::dsp::autoeq::AutoEqProfile>>, ApiError> {
+    let profiles = crate::dsp::autoeq::search(&query.q)
+        .await
+        .map_err(ApiError::Invalid)?;
+    Ok(Json(profiles))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/dsp/autoeq/profile",
+    tag = "dsp",
+    params(("sha" = String, Query, description = "SHA du blob renvoyé par la recherche")),
+    description = "Récupère le contenu d'un profil AutoEq (format AutoEq/APO) par son SHA. \
+        Servi par le cache local (un blob est immuable).",
+    responses(
+        (status = 200, description = "Contenu du profil", body = AutoEqProfileContent),
+        (status = 400, description = "SHA invalide ou profil introuvable")
+    )
+)]
+pub(crate) async fn dsp_autoeq_profile(
+    State(_state): State<AppState>,
+    Query(query): Query<AutoEqProfileQuery>,
+) -> Result<Json<AutoEqProfileContent>, ApiError> {
+    let content = crate::dsp::autoeq::profile(&query.sha)
+        .await
+        .map_err(ApiError::Invalid)?;
+    Ok(Json(AutoEqProfileContent { content }))
 }
 
 #[cfg(test)]

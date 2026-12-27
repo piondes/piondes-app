@@ -107,6 +107,10 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         multiroom.clone(),
         camilla.clone(),
     ));
+    // Mesures camillaDSP (RMS/crête, écrêtage, charge) : scrutation en
+    // tâche de fond — l'API sert la dernière valeur, un GET /api/dsp
+    // n'émet aucune requête WebSocket.
+    camilla.spawn_meters_task();
     // Bibliothèque de podcasts : abonnements RSS/Atom persistés dans le
     // répertoire de configuration (podcasts.json + progression + file).
     let podcasts = Arc::new(sources::podcast::PodcastManager::new(

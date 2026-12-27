@@ -124,6 +124,29 @@ export default {
     apoAnalyze: 'Analyze',
     apoApply: 'Apply (replaces preamp and bands)',
     apoResult: '{bands} bands parsed, {skipped} skipped.',
+    curveHint:
+      'Drag a handle to set frequency and gain; the mouse wheel over a handle adjusts the quality factor.',
+    clipCount: 'Clipped',
+    clipReset: 'Reset',
+    cpuLoad: 'DSP load',
+    advancedBanner:
+      'Advanced mode: your camillaDSP YAML configuration is applied as-is — the band editor is read-only.',
+    advancedRelease: 'Take back control',
+    tabAutoEq: 'AutoEq (headphones)',
+    autoEqHint:
+      'Search an AutoEq correction profile for your headphones or in-ears (jaakkopasanen/AutoEq repository — Crinicle, oratory1990, Rtings… measurements).',
+    autoEqPlaceholder: 'e.g. HD 650, Air Pod Pro…',
+    autoEqSearch: 'Search',
+    autoEqNone: 'No profile found for this search.',
+    autoEqApplyHint:
+      'Click a result: the profile is fetched, analysed like an AutoEQ import, then applied on confirmation.',
+    tabYaml: 'Advanced configuration (YAML)',
+    yamlHint:
+      'Full camillaDSP configuration (convolvers, crossovers, mixers…): replaces the automatic generation from the bands.',
+    yamlValidate: 'Validate',
+    yamlApply: 'Apply (advanced mode)',
+    yamlAdvancedNote:
+      'While advanced mode is on, the file is no longer regenerated on restart and the band editor is read-only. “Take back control” regenerates the YAML from the bands.',
     irTitle: 'IR convolver',
     irHint:
       'Upload an impulse WAV (room correction, convolution): it is applied after the equalizer, on both channels. Resampled automatically to the stream rate.',

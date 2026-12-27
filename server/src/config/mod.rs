@@ -137,6 +137,12 @@ pub struct Config {
     /// Port de l'API WebSocket de camillaDSP (localhost uniquement).
     #[serde(default = "default_camilladsp_ws_port")]
     pub camilladsp_ws_port: u16,
+    /// Mode avancé camillaDSP : l'utilisateur a déposé son propre
+    /// YAML (onglet « Configuration avancée ») — le fichier n'est
+    /// plus régénéré depuis les bandes et les éditions de bandes
+    /// sont refusées tant que la main n'est pas reprise.
+    #[serde(default)]
+    pub dsp_advanced_mode: bool,
     /// Réveils programmés (cf. module `alarm`).
     #[serde(default)]
     pub alarms: Vec<Alarm>,
@@ -245,6 +251,7 @@ impl Default for Config {
             dsp_engine: default_dsp_engine(),
             camilladsp_path: default_camilladsp_path(),
             camilladsp_ws_port: default_camilladsp_ws_port(),
+            dsp_advanced_mode: false,
             alarms: Vec::new(),
             podcast_refresh_minutes: 360,
             podcast_storage_dir: None,

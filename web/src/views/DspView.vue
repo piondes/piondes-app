@@ -5,13 +5,20 @@ import { useI18n } from 'vue-i18n'
 import {
   applyDspPreset,
   deleteDspPreset,
+  fetchAutoEqProfile,
+  fetchCamillaConfig,
   fetchDsp,
   fetchDspPresets,
   importDspApo,
+  putCamillaConfig,
+  releaseCamillaControl,
   removeDspIr,
+  resetDspClipping,
   saveDspPreset,
+  searchAutoEq,
   updateDsp,
   uploadDspIr,
+  type AutoEqProfile,
   type DspBand,
   type DspImportResult,
   type DspPreset,
@@ -27,6 +34,7 @@ const dspError = ref<string | null>(null)
 const dspBusy = ref(false)
 const dspSaved = ref(false)
 let dspPollTimer: ReturnType<typeof setInterval> | null = null
+let metersTimer: ReturnType<typeof setInterval> | null = null
 const DSP_MAX_BANDS = 16
 
 /** Presets nommés (liste complète) et nom en cours d'édition. */
@@ -49,8 +57,19 @@ async function loadDsp() {
     dspBands.value = status.bands.map((band) => ({ ...band }))
     dspPreamp.value = status.preamp
     dspPresets.value = presets
+    syncMetersWatch()
   } catch (err) {
     dspError.value = err instanceof Error ? err.message : String(err)
+  }
+}
+
+/** Démarre/arrête la scrutation des mesures selon l'état du moteur. */
+function syncMetersWatch() {
+  if (engineIsCamilla.value && dsp.value?.active) {
+    watchDspMeters()
+  } else if (metersTimer) {
+    clearInterval(metersTimer)
+    metersTimer = null
   }
 }
 
@@ -65,6 +84,7 @@ function watchDspApplying() {
       if (!status.applying) {
         if (dspPollTimer) clearInterval(dspPollTimer)
         dspPollTimer = null
+        syncMetersWatch()
       }
     } catch {
       // PipeWire/piondes redémarre : l'erreur est transitoire, on
@@ -109,6 +129,63 @@ async function toggleDsp() {
 }
 
 const engineIsCamilla = computed(() => dsp.value?.engine === 'camilladsp')
+/** Mode avancé : le YAML camillaDSP de l'utilisateur a la main,
+ * l'éditeur de bandes est en lecture seule (le bandeau et le bouton
+ * de reprise restent visibles même après un passage par le moteur
+ * interne : le drapeau persiste côté serveur). */
+const advancedMode = computed(() => dsp.value?.advanced ?? false)
+
+// --- Mesures camillaDSP (VU-mètres, écrêtage, charge) ---
+
+/** dB → pourcentage de barre : -60 dB (silence) à 0 dB (pleine
+ * échelle, saturation imminente). */
+function dbToPercent(db: number): number {
+  return Math.max(0, Math.min(100, ((db + 60) / 60) * 100))
+}
+
+const metersLeft = computed(() => {
+  const meters = dsp.value?.camilla.meters
+  return {
+    rms: meters?.rms ? dbToPercent(meters.rms[0]) : 0,
+    peak: meters?.peak ? dbToPercent(meters.peak[0]) : 0,
+  }
+})
+const metersRight = computed(() => {
+  const meters = dsp.value?.camilla.meters
+  return {
+    rms: meters?.rms ? dbToPercent(meters.rms[1]) : 0,
+    peak: meters?.peak ? dbToPercent(meters.peak[1]) : 0,
+  }
+})
+
+/** Scrutation légère des mesures (500 ms) quand le moteur camillaDSP
+ * est actif : le serveur sert sa dernière valeur scrutée, la
+ * requête reste un GET /api/dsp ordinaire. Ne touche PAS au tampon
+ * d'édition local des bandes. */
+function watchDspMeters() {
+  if (metersTimer) return
+  metersTimer = setInterval(async () => {
+    const status = await fetchDsp().catch(() => null)
+    if (status) dsp.value = status
+    const stillCamilla = status?.engine === 'camilladsp' && status.active
+    if (!stillCamilla && metersTimer) {
+      clearInterval(metersTimer)
+      metersTimer = null
+    }
+  }, 500)
+}
+
+async function resetClipping() {
+  dspBusy.value = true
+  dspError.value = null
+  try {
+    dsp.value = await resetDspClipping()
+  } catch (err) {
+    dspError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    dspBusy.value = false
+  }
+}
 
 const dspBandsDirty = computed(() => {
   const current = dsp.value?.bands ?? []
@@ -221,6 +298,112 @@ async function applyApoResult() {
     dspBusy.value = false
   }
 }
+
+// --- Onglets de correction : import APO manuel, AutoEq, YAML avancé ---
+
+const dspTab = ref<'apo' | 'autoeq' | 'yaml'>('apo')
+
+// --- AutoEq : recherche de profils de correction ---
+
+const autoEqQuery = ref('')
+const autoEqResults = ref<AutoEqProfile[]>([])
+const autoEqBusy = ref(false)
+const autoEqError = ref<string | null>(null)
+
+async function searchAutoEqNow() {
+  const query = autoEqQuery.value.trim()
+  if (query.length < 2) return
+  autoEqBusy.value = true
+  autoEqError.value = null
+  try {
+    autoEqResults.value = await searchAutoEq(query)
+  } catch (err) {
+    autoEqError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    autoEqBusy.value = false
+  }
+}
+
+/** Récupère le profil choisi, l'aligne sur le flux d'import APO
+ * (analyse puis application sur confirmation) et bascule sur
+ * l'onglet APO pour montrer le résultat. */
+async function pickAutoEqProfile(profile: AutoEqProfile) {
+  autoEqBusy.value = true
+  autoEqError.value = null
+  dspApoResult.value = null
+  try {
+    const { content } = await fetchAutoEqProfile(profile.sha)
+    dspApoText.value = content
+    await analyzeApo()
+    dspTab.value = 'apo'
+  } catch (err) {
+    autoEqError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    autoEqBusy.value = false
+  }
+}
+
+// --- Configuration avancée camillaDSP (YAML) ---
+
+const camillaYaml = ref('')
+const camillaYamlBusy = ref(false)
+const camillaYamlSaved = ref(false)
+const camillaYamlLoaded = ref(false)
+
+async function loadCamillaConfig(force = false) {
+  if (camillaYamlLoaded.value && !force) return
+  try {
+    const status = await fetchCamillaConfig()
+    camillaYaml.value = status.yaml ?? ''
+    camillaYamlLoaded.value = true
+  } catch (err) {
+    dspError.value = err instanceof Error ? err.message : String(err)
+  }
+}
+
+/** Valide (apply=false) ou valide+applique (apply=true) le YAML
+ * déposé. En cas d'erreur de validation, le serveur renvoie le
+ * détail (400). */
+async function applyCamillaYaml(apply: boolean) {
+  camillaYamlBusy.value = true
+  dspError.value = null
+  camillaYamlSaved.value = false
+  try {
+    const status = await putCamillaConfig(camillaYaml.value, apply)
+    dsp.value = status
+    dspBands.value = status.bands.map((band) => ({ ...band }))
+    dspPreamp.value = status.preamp
+    camillaYamlLoaded.value = true
+    if (apply) camillaYamlSaved.value = true
+    syncMetersWatch()
+  } catch (err) {
+    dspError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    camillaYamlBusy.value = false
+  }
+}
+
+/** Reprend le contrôle : le serveur régénère le YAML depuis les
+ * bandes de l'éditeur et l'applique à chaud. */
+async function releaseControl() {
+  dspBusy.value = true
+  dspError.value = null
+  try {
+    const status = await releaseCamillaControl()
+    dsp.value = status
+    dspBands.value = status.bands.map((band) => ({ ...band }))
+    dspPreamp.value = status.preamp
+    await loadCamillaConfig(true)
+  } catch (err) {
+    dspError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    dspBusy.value = false
+  }
+}
+
+watch(dspTab, (tab) => {
+  if (tab === 'yaml' && engineIsCamilla.value) loadCamillaConfig()
+})
 
 // --- Convolveur IR : dépôt, activation, retrait ---
 
@@ -373,6 +556,117 @@ function responseDb(bands: DspBand[], preamp: number, frequency: number): number
 
 const curveCanvas = ref<HTMLCanvasElement | null>(null)
 
+const CURVE_FMIN = 20
+const CURVE_FMAX = 20000
+const CURVE_DBMIN = -24
+const CURVE_DBMAX = 24
+
+function xOfF(f: number, width: number): number {
+  return ((Math.log10(f) - Math.log10(CURVE_FMIN)) / (Math.log10(CURVE_FMAX) - Math.log10(CURVE_FMIN))) * width
+}
+function yOfDb(db: number, height: number): number {
+  return height - ((db - CURVE_DBMIN) / (CURVE_DBMAX - CURVE_DBMIN)) * height
+}
+function fOfX(x: number, width: number): number {
+  const ratio = Math.max(0, Math.min(1, x / Math.max(1, width)))
+  return CURVE_FMIN * Math.pow(CURVE_FMAX / CURVE_FMIN, ratio)
+}
+function dbOfY(y: number, height: number): number {
+  const ratio = Math.max(0, Math.min(1, 1 - y / Math.max(1, height)))
+  return CURVE_DBMIN + ratio * (CURVE_DBMAX - CURVE_DBMIN)
+}
+
+/** Les coupures (passe-bas/passe-haut) ignorent le gain : leur
+ * poignée reste à 0 dB et le drag n'agit que sur la fréquence. */
+function bandUsesGain(kind: DspBand['kind']): boolean {
+  return kind !== 'lowpass' && kind !== 'highpass'
+}
+
+/** Position d'une poignée de bande sur le canvas (CSS pixels). */
+function bandHandle(band: DspBand): { x: number; y: number } | null {
+  const canvas = curveCanvas.value
+  if (!canvas || !band.enabled) return null
+  const width = canvas.clientWidth
+  const height = canvas.clientHeight
+  return {
+    x: xOfF(band.frequency, width),
+    y: yOfDb(bandUsesGain(band.kind) ? band.gain : 0, height),
+  }
+}
+
+/** Drag en cours : index de la bande déplacée (null sinon). */
+const draggingBand = ref<number | null>(null)
+
+function onCurvePointerDown(event: PointerEvent) {
+  const canvas = curveCanvas.value
+  if (!canvas || advancedMode.value || dspBusy.value || dsp.value?.applying) return
+  const rect = canvas.getBoundingClientRect()
+  const x = event.clientX - rect.left
+  const y = event.clientY - rect.top
+  for (let index = dspBands.value.length - 1; index >= 0; index -= 1) {
+    const band = dspBands.value[index]
+    if (!band) continue
+    const handle = bandHandle(band)
+    if (!handle) continue
+    if (Math.hypot(handle.x - x, handle.y - y) <= 14) {
+      draggingBand.value = index
+      canvas.setPointerCapture(event.pointerId)
+      event.preventDefault()
+      return
+    }
+  }
+}
+
+function onCurvePointerMove(event: PointerEvent) {
+  if (draggingBand.value === null) return
+  const canvas = curveCanvas.value
+  const band = dspBands.value[draggingBand.value]
+  if (!canvas || !band) return
+  const rect = canvas.getBoundingClientRect()
+  band.frequency = Math.round(Math.max(10, Math.min(20000, fOfX(event.clientX - rect.left, canvas.clientWidth))))
+  if (bandUsesGain(band.kind)) {
+    band.gain = Math.round(Math.max(-24, Math.min(24, dbOfY(event.clientY - rect.top, canvas.clientHeight))) * 10) / 10
+  }
+  drawCurve()
+}
+
+function onCurvePointerUp(event: PointerEvent) {
+  if (draggingBand.value === null) return
+  draggingBand.value = null
+  const canvas = curveCanvas.value
+  if (canvas?.hasPointerCapture(event.pointerId)) {
+    canvas.releasePointerCapture(event.pointerId)
+  }
+  if (dspBandsDirty.value) applyDspBands()
+}
+
+/** Molette sur une poignée : ajuste le facteur de qualité. */
+function onCurveWheel(event: WheelEvent) {
+  if (advancedMode.value || dspBusy.value || dsp.value?.applying) return
+  const canvas = curveCanvas.value
+  if (!canvas) return
+  const rect = canvas.getBoundingClientRect()
+  const x = event.clientX - rect.left
+  const y = event.clientY - rect.top
+  for (let index = dspBands.value.length - 1; index >= 0; index -= 1) {
+    const band = dspBands.value[index]
+    if (!band) continue
+    const handle = bandHandle(band)
+    if (!handle) continue
+    if (Math.hypot(handle.x - x, handle.y - y) <= 14) {
+      const factor = event.deltaY < 0 ? 1.1 : 1 / 1.1
+      band.q = Math.round(Math.max(0.1, Math.min(20, band.q * factor)) * 10) / 10
+      event.preventDefault()
+      drawCurve()
+      // camillaDSP : application à chaud, bon marché. Moteur interne :
+      // l'application redémarre PipeWire — on laisse le bouton
+      // « Appliquer » faire le travail.
+      if (engineIsCamilla.value && dspBandsDirty.value) applyDspBands()
+      return
+    }
+  }
+}
+
 /** Dessine la courbe : axe X log (20 Hz à 20 kHz), axe Y dB (-24 à +24). */
 function drawCurve() {
   const canvas = curveCanvas.value
@@ -388,13 +682,8 @@ function drawCurve() {
   if (!ctx) return
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   ctx.clearRect(0, 0, width, height)
-  const fMin = 20
-  const fMax = 20000
-  const dbMin = -24
-  const dbMax = 24
-  const xOf = (f: number) =>
-    ((Math.log10(f) - Math.log10(fMin)) / (Math.log10(fMax) - Math.log10(fMin))) * width
-  const yOf = (db: number) => height - ((db - dbMin) / (dbMax - dbMin)) * height
+  const xOf = (f: number) => xOfF(f, width)
+  const yOf = (db: number) => yOfDb(db, height)
 
   ctx.strokeStyle = '#334155'
   ctx.lineWidth = 1
@@ -423,14 +712,27 @@ function drawCurve() {
   ctx.beginPath()
   const steps = 200
   for (let i = 0; i <= steps; i++) {
-    const f = fMin * Math.pow(fMax / fMin, i / steps)
+    const f = CURVE_FMIN * Math.pow(CURVE_FMAX / CURVE_FMIN, i / steps)
     const db = responseDb(dspBands.value, dspPreamp.value, f)
     const x = xOf(f)
-    const y = yOf(Math.max(dbMin, Math.min(dbMax, db)))
+    const y = yOf(Math.max(CURVE_DBMIN, Math.min(CURVE_DBMAX, db)))
     if (i === 0) ctx.moveTo(x, y)
     else ctx.lineTo(x, y)
   }
   ctx.stroke()
+
+  // Poignées des bandes actives : drag = fréquence/gain, molette = Q.
+  dspBands.value.forEach((band, index) => {
+    const handle = bandHandle(band)
+    if (!handle) return
+    ctx.beginPath()
+    ctx.arc(handle.x, handle.y, draggingBand.value === index ? 7 : 5, 0, 2 * Math.PI)
+    ctx.fillStyle = draggingBand.value === index ? '#fbbf24' : '#34d399'
+    ctx.fill()
+    ctx.strokeStyle = '#052e16'
+    ctx.lineWidth = 1.5
+    ctx.stroke()
+  })
 }
 
 watch([dspBands, dspPreamp], drawCurve, { deep: true })
@@ -442,6 +744,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   if (dspPollTimer) clearInterval(dspPollTimer)
+  if (metersTimer) clearInterval(metersTimer)
 })
 </script>
 
@@ -509,6 +812,79 @@ onUnmounted(() => {
       {{ dsp.active ? t('dsp.active') : t('dsp.inactive') }}
     </p>
 
+    <!-- Mode avancé : le YAML de l'utilisateur a la main, l'éditeur de
+         bandes est en lecture seule jusqu'à la reprise de contrôle. -->
+    <div
+      v-if="advancedMode"
+      class="mt-4 flex flex-wrap items-center gap-3 rounded border border-amber-500/50 bg-amber-500/10 p-3"
+    >
+      <span class="text-sm text-amber-300">{{ t('dsp.advancedBanner') }}</span>
+      <button
+        type="button"
+        class="rounded bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-500 disabled:opacity-50"
+        :disabled="dspBusy || dsp?.applying"
+        @click="releaseControl"
+      >
+        {{ t('dsp.advancedRelease') }}
+      </button>
+    </div>
+
+    <!-- Mesures camillaDSP : VU-mètres L/R (RMS + crête), écrêtage,
+         charge de traitement. Uniquement quand le moteur tourne. -->
+    <div
+      v-if="engineIsCamilla && dsp?.camilla.running"
+      class="mt-4 flex flex-wrap items-center gap-4 rounded border border-slate-800 bg-slate-950/60 p-3"
+    >
+      <div class="flex flex-col gap-1">
+        <div class="flex items-center gap-2">
+          <span class="w-2 text-xs text-slate-400">L</span>
+          <div class="relative h-2 w-40 overflow-hidden rounded bg-slate-800">
+            <div
+              class="h-full rounded bg-emerald-500"
+              :style="{ width: `${metersLeft.rms}%` }"
+            ></div>
+            <div
+              class="absolute top-0 h-full w-0.5 bg-amber-300"
+              :style="{ left: `${metersLeft.peak}%` }"
+            ></div>
+          </div>
+        </div>
+        <div class="flex items-center gap-2">
+          <span class="w-2 text-xs text-slate-400">R</span>
+          <div class="relative h-2 w-40 overflow-hidden rounded bg-slate-800">
+            <div
+              class="h-full rounded bg-emerald-500"
+              :style="{ width: `${metersRight.rms}%` }"
+            ></div>
+            <div
+              class="absolute top-0 h-full w-0.5 bg-amber-300"
+              :style="{ left: `${metersRight.peak}%` }"
+            ></div>
+          </div>
+        </div>
+      </div>
+      <div class="flex items-center gap-2 text-xs">
+        <span
+          class="rounded px-2 py-1"
+          :class="dsp.camilla.meters.clipped ? 'bg-red-500/20 text-red-300' : 'bg-slate-800 text-slate-400'"
+        >
+          {{ t('dsp.clipCount') }} : {{ dsp.camilla.meters.clipped ?? 0 }}
+        </span>
+        <button
+          v-if="dsp.camilla.meters.clipped"
+          type="button"
+          class="rounded border border-slate-700 px-2 py-1 text-slate-300 hover:border-slate-500 disabled:opacity-50"
+          :disabled="dspBusy"
+          @click="resetClipping"
+        >
+          {{ t('dsp.clipReset') }}
+        </button>
+      </div>
+      <span v-if="dsp.camilla.meters.load !== null" class="text-xs text-slate-400">
+        {{ t('dsp.cpuLoad') }} : {{ dsp.camilla.meters.load }} %
+      </span>
+    </div>
+
     <div class="mt-4 flex flex-col gap-2">
       <span class="text-xs text-slate-400">{{ t('dsp.bandsTitle') }}</span>
       <label class="flex items-center gap-2 text-xs text-slate-400">
@@ -519,7 +895,8 @@ onUnmounted(() => {
           min="-24"
           max="24"
           step="0.5"
-          class="w-16 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+          class="w-16 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none disabled:opacity-50"
+          :disabled="advancedMode"
         />
         dB
       </label>
@@ -530,8 +907,9 @@ onUnmounted(() => {
       >
         <select
           v-model="band.kind"
-          class="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+          class="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none disabled:opacity-50"
           :aria-label="t('dsp.kind')"
+          :disabled="advancedMode"
         >
           <option value="peaking">{{ t('dsp.kindPeaking') }}</option>
           <option value="lowshelf">{{ t('dsp.kindLowShelf') }}</option>
@@ -546,7 +924,8 @@ onUnmounted(() => {
             type="number"
             min="10"
             max="20000"
-            class="w-20 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+            class="w-20 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none disabled:opacity-50"
+            :disabled="advancedMode"
           />
           Hz
         </label>
@@ -558,7 +937,8 @@ onUnmounted(() => {
             min="-24"
             max="24"
             step="0.5"
-            class="w-16 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+            class="w-16 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none disabled:opacity-50"
+            :disabled="advancedMode"
           />
           dB
         </label>
@@ -570,16 +950,23 @@ onUnmounted(() => {
             min="0.1"
             max="20"
             step="0.1"
-            class="w-16 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+            class="w-16 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none disabled:opacity-50"
+            :disabled="advancedMode"
           />
         </label>
         <label class="flex items-center gap-1 text-xs text-slate-400">
-          <input v-model="band.enabled" type="checkbox" class="h-4 w-4 accent-emerald-600" />
+          <input
+            v-model="band.enabled"
+            type="checkbox"
+            class="h-4 w-4 accent-emerald-600 disabled:opacity-50"
+            :disabled="advancedMode"
+          />
           {{ t('dsp.bandEnabled') }}
         </label>
         <button
           type="button"
-          class="ml-auto rounded border border-slate-700 px-2 py-1 text-xs text-slate-400 hover:border-red-500 hover:text-red-400"
+          class="ml-auto rounded border border-slate-700 px-2 py-1 text-xs text-slate-400 hover:border-red-500 hover:text-red-400 disabled:opacity-50"
+          :disabled="advancedMode"
           @click="removeDspBand(index)"
         >
           {{ t('dsp.removeBand') }}
@@ -589,7 +976,7 @@ onUnmounted(() => {
         <button
           type="button"
           class="rounded border border-slate-700 px-3 py-1.5 text-sm text-slate-300 hover:border-slate-500 disabled:opacity-50"
-          :disabled="dspBands.length >= DSP_MAX_BANDS"
+          :disabled="dspBands.length >= DSP_MAX_BANDS || advancedMode"
           @click="addDspBand"
         >
           {{ t('dsp.addBand') }}
@@ -597,7 +984,7 @@ onUnmounted(() => {
         <button
           type="button"
           class="rounded bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
-          :disabled="dspBusy || dsp?.applying || !dspBandsDirty"
+          :disabled="dspBusy || dsp?.applying || !dspBandsDirty || advancedMode"
           @click="applyDspBands"
         >
           {{ t('dsp.apply') }}
@@ -610,10 +997,16 @@ onUnmounted(() => {
 
     <div class="mt-4 flex flex-col gap-1">
       <span class="text-xs text-slate-400">{{ t('dsp.curve') }}</span>
+      <span class="text-xs text-slate-500">{{ t('dsp.curveHint') }}</span>
       <canvas
         ref="curveCanvas"
-        class="h-40 w-full rounded border border-slate-800 bg-slate-950 sm:h-56"
+        class="h-40 w-full cursor-crosshair touch-none rounded border border-slate-800 bg-slate-950 sm:h-56"
         :aria-label="t('dsp.curve')"
+        @pointerdown="onCurvePointerDown"
+        @pointermove="onCurvePointerMove"
+        @pointerup="onCurvePointerUp"
+        @pointercancel="onCurvePointerUp"
+        @wheel="onCurveWheel"
       ></canvas>
     </div>
 
@@ -633,7 +1026,7 @@ onUnmounted(() => {
         <button
           type="button"
           class="rounded border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:border-slate-500 disabled:opacity-50"
-          :disabled="dspBusy || dsp?.applying || !dspPresetSelected"
+          :disabled="dspBusy || dsp?.applying || !dspPresetSelected || advancedMode"
           @click="applySelectedPreset"
         >
           {{ t('dsp.presetApply') }}
@@ -668,38 +1061,140 @@ onUnmounted(() => {
       </div>
     </div>
 
+    <!-- Correction : import APO manuel, profils AutoEq, YAML avancé
+         (camillaDSP uniquement). -->
     <div class="mt-4 flex flex-col gap-2">
-      <span class="text-xs text-slate-400">{{ t('dsp.apoTitle') }}</span>
-      <p class="text-xs text-slate-500">{{ t('dsp.apoHint') }}</p>
-      <textarea
-        v-model="dspApoText"
-        rows="4"
-        class="rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
-        :placeholder="t('dsp.apoPlaceholder')"
-      ></textarea>
-      <div class="flex flex-wrap items-center gap-2">
+      <div class="flex flex-wrap gap-1 border-b border-slate-800 pb-1">
         <button
           type="button"
-          class="rounded border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:border-slate-500 disabled:opacity-50"
-          :disabled="!dspApoText.trim()"
-          @click="analyzeApo"
+          class="rounded px-3 py-1.5 text-xs"
+          :class="dspTab === 'apo' ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:text-slate-200'"
+          @click="dspTab = 'apo'"
         >
-          {{ t('dsp.apoAnalyze') }}
+          {{ t('dsp.apoTitle') }}
         </button>
         <button
-          v-if="dspApoResult"
           type="button"
-          class="rounded bg-emerald-600 px-2 py-1 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
-          :disabled="dspBusy || dsp?.applying"
-          @click="applyApoResult"
+          class="rounded px-3 py-1.5 text-xs"
+          :class="dspTab === 'autoeq' ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:text-slate-200'"
+          @click="dspTab = 'autoeq'"
         >
-          {{ t('dsp.apoApply') }}
+          {{ t('dsp.tabAutoEq') }}
+        </button>
+        <button
+          v-if="engineIsCamilla"
+          type="button"
+          class="rounded px-3 py-1.5 text-xs"
+          :class="dspTab === 'yaml' ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:text-slate-200'"
+          @click="dspTab = 'yaml'"
+        >
+          {{ t('dsp.tabYaml') }}
         </button>
       </div>
-      <p v-if="dspApoResult" class="text-xs text-slate-400">
-        {{ t('dsp.apoResult', { bands: dspApoResult.bands.length, skipped: dspApoResult.skipped }) }}
-        <span class="text-slate-200">{{ t('dsp.preamp') }} {{ dspApoResult.preamp }} dB</span>
-      </p>
+
+      <template v-if="dspTab === 'apo'">
+        <p class="text-xs text-slate-500">{{ t('dsp.apoHint') }}</p>
+        <textarea
+          v-model="dspApoText"
+          rows="4"
+          class="rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+          :placeholder="t('dsp.apoPlaceholder')"
+        ></textarea>
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            class="rounded border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:border-slate-500 disabled:opacity-50"
+            :disabled="!dspApoText.trim()"
+            @click="analyzeApo"
+          >
+            {{ t('dsp.apoAnalyze') }}
+          </button>
+          <button
+            v-if="dspApoResult"
+            type="button"
+            class="rounded bg-emerald-600 px-2 py-1 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+            :disabled="dspBusy || dsp?.applying || advancedMode"
+            @click="applyApoResult"
+          >
+            {{ t('dsp.apoApply') }}
+          </button>
+        </div>
+        <p v-if="dspApoResult" class="text-xs text-slate-400">
+          {{ t('dsp.apoResult', { bands: dspApoResult.bands.length, skipped: dspApoResult.skipped }) }}
+          <span class="text-slate-200">{{ t('dsp.preamp') }} {{ dspApoResult.preamp }} dB</span>
+        </p>
+      </template>
+
+      <template v-else-if="dspTab === 'autoeq'">
+        <p class="text-xs text-slate-500">{{ t('dsp.autoEqHint') }}</p>
+        <div class="flex flex-wrap items-center gap-2">
+          <input
+            v-model="autoEqQuery"
+            type="search"
+            :placeholder="t('dsp.autoEqPlaceholder')"
+            class="w-56 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+            @keydown.enter.prevent="searchAutoEqNow"
+          />
+          <button
+            type="button"
+            class="rounded border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:border-slate-500 disabled:opacity-50"
+            :disabled="autoEqBusy || autoEqQuery.trim().length < 2"
+            @click="searchAutoEqNow"
+          >
+            {{ t('dsp.autoEqSearch') }}
+          </button>
+        </div>
+        <p v-if="autoEqError" class="text-xs text-red-400">{{ autoEqError }}</p>
+        <p v-if="!autoEqError && autoEqResults.length === 0 && autoEqQuery" class="text-xs text-slate-500">
+          {{ t('dsp.autoEqNone') }}
+        </p>
+        <ul v-if="autoEqResults.length" class="max-h-64 overflow-y-auto rounded border border-slate-800">
+          <li
+            v-for="profile in autoEqResults"
+            :key="profile.sha"
+            class="flex cursor-pointer items-center justify-between gap-2 border-b border-slate-800 px-2 py-1.5 text-xs last:border-b-0 hover:bg-slate-800"
+            @click="pickAutoEqProfile(profile)"
+          >
+            <span class="text-slate-200">{{ profile.name }}</span>
+            <span class="text-slate-500">{{ profile.source }}</span>
+          </li>
+        </ul>
+        <p class="text-xs text-slate-500">
+          {{ t('dsp.autoEqApplyHint') }}
+        </p>
+      </template>
+
+      <template v-else>
+        <p class="text-xs text-slate-500">{{ t('dsp.yamlHint') }}</p>
+        <textarea
+          v-model="camillaYaml"
+          rows="12"
+          class="rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+          spellcheck="false"
+        ></textarea>
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            class="rounded border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:border-slate-500 disabled:opacity-50"
+            :disabled="camillaYamlBusy || !camillaYaml.trim()"
+            @click="applyCamillaYaml(false)"
+          >
+            {{ t('dsp.yamlValidate') }}
+          </button>
+          <button
+            type="button"
+            class="rounded bg-emerald-600 px-2 py-1 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+            :disabled="camillaYamlBusy || !camillaYaml.trim()"
+            @click="applyCamillaYaml(true)"
+          >
+            {{ t('dsp.yamlApply') }}
+          </button>
+          <span v-if="camillaYamlSaved" class="text-xs text-emerald-400">
+            {{ t('dsp.saved') }}
+          </span>
+        </div>
+        <p class="text-xs text-slate-500">{{ t('dsp.yamlAdvancedNote') }}</p>
+      </template>
     </div>
 
     <div class="mt-4 flex flex-col gap-2">

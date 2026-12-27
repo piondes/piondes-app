@@ -71,6 +71,22 @@ impl From<CamillaError> for DspError {
     }
 }
 
+/// Mesures du moteur camillaDSP, scrutées en tâche de fond tant que
+/// le processus tourne (un GET /api/dsp n'émet aucune requête
+/// WebSocket : il sert la dernière valeur collectée).
+#[derive(Debug, Clone, Default, Serialize, utoipa::ToSchema)]
+pub struct CamillaMeters {
+    /// RMS par canal en dB (0 dB = pleine échelle), stéréo —
+    /// `None` quand l'entrée est silencieuse.
+    pub rms: Option<[f32; 2]>,
+    /// Crête par canal en dB — `None` quand l'entrée est silencieuse.
+    pub peak: Option<[f32; 2]>,
+    /// Échantillons écrêtés depuis le dernier reset.
+    pub clipped: Option<u64>,
+    /// Charge de traitement camillaDSP (pourcentage).
+    pub load: Option<u8>,
+}
+
 /// État du moteur camillaDSP exposé par l'API.
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct CamillaStatus {
@@ -83,6 +99,8 @@ pub struct CamillaStatus {
     pub state: Option<String>,
     /// Version rapportée par le binaire, si récupérable.
     pub version: Option<String>,
+    /// Mesures (RMS/crête, écrêtage, charge) — vides si arrêté.
+    pub meters: CamillaMeters,
     /// Dernier incident informatif.
     pub detail: Option<String>,
 }
@@ -104,6 +122,8 @@ pub struct CamillaManager {
     state: Mutex<Option<String>>,
     version: Mutex<Option<String>>,
     detail: Mutex<Option<String>>,
+    /// Dernières mesures collectées par la scrutation de fond.
+    meters: Mutex<CamillaMeters>,
     /// Sérialise les activations (spawn + routage) : deux requêtes
     /// concurrentes ne doivent pas doubler le null-sink ni le spawn.
     starting: Mutex<()>,
@@ -124,6 +144,7 @@ impl CamillaManager {
             state: Mutex::new(None),
             version: Mutex::new(None),
             detail: Mutex::new(None),
+            meters: Mutex::new(CamillaMeters::default()),
             starting: Mutex::new(()),
         }
     }
@@ -144,7 +165,8 @@ impl CamillaManager {
         self.config.read().await.camilladsp_ws_port
     }
 
-    async fn is_running(&self) -> bool {
+    /// Le processus camillaDSP est-il lancé ?
+    pub async fn is_running(&self) -> bool {
         let mut guard = self.child.lock().await;
         match guard.as_mut() {
             Some(child) => match child.try_wait() {
@@ -166,6 +188,7 @@ impl CamillaManager {
             running: self.is_running().await,
             state: self.state.lock().await.clone(),
             version: self.version.lock().await.clone(),
+            meters: self.meters.lock().await.clone(),
             detail: self.detail.lock().await.clone(),
         }
     }
@@ -265,6 +288,146 @@ impl CamillaManager {
         }
     }
 
+    // --- Mesures (scrutation de fond) ---
+
+    /// Envoie plusieurs commandes sur UNE seule connexion WebSocket
+    /// et collecte les réponses dans l'ordre (la scrutation des
+    /// mesures regroupe ainsi quatre commandes par connexion).
+    async fn ws_batch(&self, commands: &[&str]) -> Option<Vec<serde_json::Value>> {
+        use tokio_tungstenite::tungstenite::Message;
+        let port = self.ws_port().await;
+        let url = format!("ws://127.0.0.1:{port}");
+        let (mut stream, _) = tokio_tungstenite::connect_async(&url).await.ok()?;
+        for command in commands {
+            stream
+                .send(Message::text(format!("\"{command}\"")))
+                .await
+                .ok()?;
+        }
+        let mut responses = Vec::with_capacity(commands.len());
+        for _ in commands {
+            let text = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    match stream.next().await {
+                        Some(Ok(Message::Text(text))) => return Some(text),
+                        Some(Ok(Message::Close(_))) | None => return None,
+                        Some(Ok(_)) => {}
+                        Some(Err(_)) => return None,
+                    }
+                }
+            })
+            .await
+            .ok()??;
+            responses.push(serde_json::from_str::<serde_json::Value>(&text).ok()?);
+        }
+        Some(responses)
+    }
+
+    /// Scrute les mesures camillaDSP (RMS/crête par canal, écrêtage,
+    /// charge) et les mémorise. Processus arrêté ou injoignable :
+    /// mesures remises à vide.
+    pub async fn refresh_meters(&self) {
+        let mut meters = CamillaMeters::default();
+        if self.is_running().await {
+            if let Some(responses) = self
+                .ws_batch(&[
+                    "GetCaptureSignalRms",
+                    "GetCaptureSignalPeak",
+                    "GetClippedSamples",
+                    "GetProcessingLoad",
+                ])
+                .await
+            {
+                for response in responses {
+                    let Some((key, body)) = response
+                        .as_object()
+                        .and_then(|map| map.iter().next().map(|(k, v)| (k.as_str(), v)))
+                    else {
+                        continue;
+                    };
+                    match key {
+                        "GetCaptureSignalRms" => meters.rms = db_pair(body),
+                        "GetCaptureSignalPeak" => meters.peak = db_pair(body),
+                        "GetClippedSamples" => {
+                            meters.clipped = body.get("value").and_then(|v| v.as_u64());
+                        }
+                        "GetProcessingLoad" => {
+                            meters.load = body
+                                .get("value")
+                                .and_then(|v| v.as_f64())
+                                .map(|load| load.clamp(0.0, 100.0) as u8);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        *self.meters.lock().await = meters;
+    }
+
+    /// Remet à zéro le compteur d'échantillons écrêtés.
+    pub async fn reset_clipping(&self) -> Result<(), CamillaError> {
+        let response = self
+            .ws_command(serde_json::json!("ResetClippedSamples"))
+            .await?;
+        let body = response
+            .get("ResetClippedSamples")
+            .cloned()
+            .unwrap_or_default();
+        if body.get("result").and_then(|v| v.as_str()) != Some("Ok") {
+            return Err(CamillaError::Rejected(String::from(
+                "ResetClippedSamples rejeté par camillaDSP",
+            )));
+        }
+        self.meters.lock().await.clipped = Some(0);
+        Ok(())
+    }
+
+    /// Lance la scrutation périodique des mesures : 300 ms quand le
+    /// processus tourne, 1 s sinon (retour au repos). À appeler une
+    /// seule fois au démarrage du serveur.
+    pub fn spawn_meters_task(self: &Arc<Self>) {
+        let manager = Arc::clone(self);
+        tokio::spawn(async move {
+            loop {
+                if manager.is_running().await {
+                    manager.refresh_meters().await;
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                } else {
+                    // Remise à vide (une seule fois suffit, mais le
+                    // coût d'une seconde de sommeil est négligeable).
+                    manager.refresh_meters().await;
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            }
+        });
+    }
+
+    /// Valide un YAML camillaDSP sans l'appliquer (commande
+    /// `ValidateConfig` de son API WebSocket — pas
+    /// `ValidateConfigJson`, qui attend la config au format JSON).
+    /// Rend `Err` avec les erreurs rapportées.
+    pub async fn validate_config(&self, yaml: &str) -> Result<(), String> {
+        let response = self
+            .ws_command(serde_json::json!({ "ValidateConfig": yaml }))
+            .await
+            .map_err(|err| err.to_string())?;
+        let body = response.get("ValidateConfig").cloned().unwrap_or_default();
+        // Config valide : result est la chaîne « Ok » (value porte
+        // alors la config normalisée). Invalide : result est un objet
+        // d'erreur et value le détail.
+        if body.get("result").and_then(|v| v.as_str()) == Some("Ok") {
+            return Ok(());
+        }
+        let detail = body
+            .get("value")
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .or_else(|| body.get("result").map(|v| v.to_string()))
+            .unwrap_or_else(|| String::from("configuration rejetée"));
+        Err(detail)
+    }
+
     // --- Cycle de vie ---
 
     /// Charge le sink virtuel d'entrée et lance camillaDSP. Le sink
@@ -283,7 +446,30 @@ impl CamillaManager {
             // Déjà en place : simple mise à jour à chaud.
             return self.update(bands, preamp, ir_path, target).await;
         }
+        let yaml = config_yaml(bands, preamp, ir_path, target);
+        self.spawn_with_config(&yaml).await
+    }
 
+    /// Activation en mode avancé : le fichier camilladsp.yml existant
+    /// est utilisé TEL QUEL — le YAML déposé par l'utilisateur n'est
+    /// jamais régénéré, il survit aux redémarrages tant que la main
+    /// n'est pas reprise (POST /api/dsp/camilla/release).
+    pub async fn activate_existing(&self) -> Result<(), CamillaError> {
+        let _guard = self.starting.lock().await;
+        if self.is_running().await && self.module.lock().await.is_some() {
+            // Déjà en place : le YAML avancé reste appliqué.
+            return Ok(());
+        }
+        let config_path = self.config_path();
+        let yaml = std::fs::read_to_string(&config_path)
+            .map_err(|err| CamillaError::Io(err.to_string()))?;
+        self.spawn_with_config(&yaml).await
+    }
+
+    /// Sink virtuel d'entrée + processus camillaDSP avec le YAML
+    /// fourni (généré depuis les bandes, ou YAML avancé existant) :
+    /// partagé par `activate` et `activate_existing`.
+    async fn spawn_with_config(&self, yaml: &str) -> Result<(), CamillaError> {
         let binary = self.binary().await;
         let config_path = self.config_path();
 
@@ -306,8 +492,7 @@ impl CamillaManager {
         //    cible par nom (accepté côté lecture).
         // Le fichier de configuration est un argument POSITIONNEL de
         // camillaDSP (`-c` est le flag « check and exit »).
-        let yaml = config_yaml(bands, preamp, ir_path, target);
-        if let Err(err) = std::fs::write(&config_path, &yaml) {
+        if let Err(err) = std::fs::write(&config_path, yaml) {
             return Err(CamillaError::Io(err.to_string()));
         }
         let child = Command::new(&binary)
@@ -354,10 +539,7 @@ impl CamillaManager {
         let _ = pactl(&["set-sink-mute", SINK_NAME, "0"]).await;
 
         *self.detail.lock().await = None;
-        tracing::info!(
-            target,
-            "moteur camillaDSP activé : sources routées par {SINK_NAME}"
-        );
+        tracing::info!("moteur camillaDSP activé : sources routées par {SINK_NAME}");
         let _ = self.events.send(crate::api::ws::Event::DspChanged);
         Ok(())
     }
@@ -425,14 +607,32 @@ impl CamillaManager {
         target: &str,
     ) -> Result<(), CamillaError> {
         let yaml = config_yaml(bands, preamp, ir_path, target);
+        self.update_yaml(&yaml).await
+    }
+
+    /// Dépose un YAML brut (mode avancé) : écrit le fichier, applique
+    /// à chaud (SetConfig) et revérifie le câblage de capture —
+    /// SetConfig peut recréer les flux.
+    pub async fn update_yaml(&self, yaml: &str) -> Result<(), CamillaError> {
         let config_path = self.config_path();
-        if let Err(err) = std::fs::write(&config_path, &yaml) {
+        if let Err(err) = std::fs::write(&config_path, yaml) {
             return Err(CamillaError::Io(err.to_string()));
         }
-        self.set_config(&yaml).await?;
-        // SetConfig peut recréer les flux : le câblage est revérifié.
+        self.set_config(yaml).await?;
         self.wire_capture().await;
         Ok(())
+    }
+
+    /// Lit le fichier de configuration camillaDSP (None s'il
+    /// n'existe pas encore).
+    pub fn read_config(&self) -> Option<String> {
+        std::fs::read_to_string(self.config_path()).ok()
+    }
+
+    /// Écrit le fichier de configuration camillaDSP (YAML avancé) sans
+    /// l'appliquer : utilisé à la prochaine activation.
+    pub fn write_config(&self, yaml: &str) -> Result<(), CamillaError> {
+        std::fs::write(self.config_path(), yaml).map_err(|err| CamillaError::Io(err.to_string()))
     }
 
     /// Arrête camillaDSP et décharge le sink virtuel : PipeWire
@@ -493,6 +693,20 @@ async fn pw_link(output: &str, input: &str) -> bool {
         .output()
         .await
         .is_ok_and(|out| out.status.success())
+}
+
+/// Extrait une paire stéréo en dB de la réponse d'une commande de
+/// mesure (`value: [gauche, droite]`). Tableau vide (silence) ou
+/// malformed : `None`.
+fn db_pair(body: &serde_json::Value) -> Option<[f32; 2]> {
+    let values = body.get("value")?.as_array()?;
+    if values.len() != 2 {
+        return None;
+    }
+    Some([
+        values.first()?.as_f64()? as f32,
+        values.get(1)?.as_f64()? as f32,
+    ])
 }
 
 /// Traduit un type de bande en type Biquad camillaDSP.

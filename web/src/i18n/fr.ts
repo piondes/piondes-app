@@ -118,6 +118,29 @@ export default {
     apoAnalyze: 'Analyser',
     apoApply: 'Appliquer (remplace préampli et bandes)',
     apoResult: '{bands} bandes reconnues, {skipped} ignorées.',
+    curveHint:
+      'Glissez une poignée pour régler fréquence et gain ; la molette sur une poignée règle le facteur de qualité.',
+    clipCount: 'Écrêté',
+    clipReset: 'Remettre à zéro',
+    cpuLoad: 'Charge DSP',
+    advancedBanner:
+      'Mode avancé : votre configuration YAML camillaDSP est appliquée telle quelle — l’éditeur de bandes est en lecture seule.',
+    advancedRelease: 'Reprendre le contrôle',
+    tabAutoEq: 'AutoEq (casques)',
+    autoEqHint:
+      'Recherchez un profil de correction AutoEq pour votre casque ou vos écouteurs (dépôt jaakkopasanen/AutoEq, mesures Crinicle, oratory1990, Rtings…).',
+    autoEqPlaceholder: 'ex. HD 650, Air Pod Pro…',
+    autoEqSearch: 'Rechercher',
+    autoEqNone: 'Aucun profil trouvé pour cette recherche.',
+    autoEqApplyHint:
+      'Cliquez un résultat : le profil est récupéré, analysé comme un import AutoEQ, puis appliqué sur confirmation.',
+    tabYaml: 'Configuration avancée (YAML)',
+    yamlHint:
+      'Configuration camillaDSP complète (convolveurs, crossovers, mixeurs…) : remplace la génération automatique depuis les bandes.',
+    yamlValidate: 'Valider',
+    yamlApply: 'Appliquer (mode avancé)',
+    yamlAdvancedNote:
+      'Tant que le mode avancé est actif, le fichier n’est plus régénéré au redémarrage et l’éditeur de bandes est en lecture seule. « Reprendre le contrôle » régénère le YAML depuis les bandes.',
     irTitle: 'Convolveur IR (impulse)',
     irHint:
       'Déposez un WAV d’impulse (correction de salle, convolution) : il est appliqué après l’égaliseur, sur les deux canaux. Ré-échantillonné automatiquement à la fréquence du flux.',

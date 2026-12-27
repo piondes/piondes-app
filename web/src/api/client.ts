@@ -230,6 +230,8 @@ export interface DspStatus {
   detail: string | null
   /** Moteur de filtrage : « internal » ou « camilladsp ». */
   engine: string
+  /** Mode avancé camillaDSP : le YAML de l'utilisateur a la main. */
+  advanced: boolean
   /** État du moteur camillaDSP (informatif quand le moteur est interne). */
   camilla: CamillaStatus
 }
@@ -240,7 +242,17 @@ export interface CamillaStatus {
   running: boolean
   state: string | null
   version: string | null
+  /** Mesures scrutées par le serveur (moteur camilladsp actif). */
+  meters: CamillaMeters
   detail: string | null
+}
+
+/** Mesures camillaDSP : RMS/crête par canal (dB), écrêtage, charge. */
+export interface CamillaMeters {
+  rms: [number, number] | null
+  peak: [number, number] | null
+  clipped: number | null
+  load: number | null
 }
 
 export function fetchDsp(): Promise<DspStatus> {
@@ -306,6 +318,63 @@ export function uploadDspIr(file: File): Promise<DspStatus> {
 
 export function removeDspIr(): Promise<DspStatus> {
   return requestJson<DspStatus>('/api/dsp/ir', { method: 'DELETE' })
+}
+
+// --- camillaDSP : mesures, YAML avancé, reprise de contrôle ---
+
+/** Remet à zéro le compteur d'échantillons écrêtés camillaDSP. */
+export function resetDspClipping(): Promise<DspStatus> {
+  return requestJson<DspStatus>('/api/dsp/camilla/reset-clipping', { method: 'POST' })
+}
+
+export interface CamillaConfigStatus {
+  advanced: boolean
+  installed: boolean
+  running: boolean
+  /** Contenu du fichier camilladsp.yml (null s'il n'existe pas). */
+  yaml: string | null
+}
+
+/** Lit le YAML camillaDSP courant et l'état du mode avancé. */
+export function fetchCamillaConfig(): Promise<CamillaConfigStatus> {
+  return requestJson<CamillaConfigStatus>('/api/dsp/camilla/config')
+}
+
+/**
+ * Dépose un YAML camillaDSP avancé : validé par camillaDSP puis
+ * appliqué à chaud si `apply`. Active le mode avancé (l'éditeur de
+ * bandes passe en lecture seule jusqu'à `releaseCamillaControl`).
+ */
+export function putCamillaConfig(yaml: string, apply: boolean): Promise<DspStatus> {
+  return requestJson<DspStatus>('/api/dsp/camilla/config', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ yaml, apply }),
+  })
+}
+
+/** Reprend la main : régénère le YAML depuis les bandes de l'éditeur. */
+export function releaseCamillaControl(): Promise<DspStatus> {
+  return requestJson<DspStatus>('/api/dsp/camilla/release', { method: 'POST' })
+}
+
+// --- AutoEq : profils de correction par nom de casque/écouteur ---
+
+export interface AutoEqProfile {
+  name: string
+  path: string
+  sha: string
+  source: string
+}
+
+/** Recherche un profil AutoEq (dépôt jaakkopasanen/AutoEq, proxy serveur). */
+export function searchAutoEq(query: string): Promise<AutoEqProfile[]> {
+  return requestJson<AutoEqProfile[]>(`/api/dsp/autoeq/search?q=${encodeURIComponent(query)}`)
+}
+
+/** Récupère le contenu d'un profil AutoEq au format AutoEq/APO. */
+export function fetchAutoEqProfile(sha: string): Promise<{ content: string }> {
+  return requestJson<{ content: string }>(`/api/dsp/autoeq/profile?sha=${encodeURIComponent(sha)}`)
 }
 
 // --- Arrêt propre du Pi (helper root piondes-power) ---
