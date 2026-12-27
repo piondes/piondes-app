@@ -98,6 +98,9 @@ struct Pipeline {
     /// Mis à false par le pump à sa sortie (EOF rtl_fm, mort du
     /// lecteur) : c'est le signal de mort du pipeline.
     alive: Arc<AtomicBool>,
+    /// Décodage stéréo actif (mis à jour par le pump à chaque lot :
+    /// pilote verrouillé et fondu réalisé).
+    stereo: Arc<AtomicBool>,
 }
 
 /// Gestionnaire de la source FM : processus rtl_fm + lecteur pw-play +
@@ -156,11 +159,14 @@ impl FmManager {
             let _ = self.events.send(Event::SourceChanged);
         }
 
-        let (freq, redsea_path, running) = {
+        let (freq, redsea_path, running, stereo) = {
             let pipeline = self.pipeline.lock().await;
             let running = pipeline
                 .as_ref()
                 .is_some_and(|current| current.alive.load(Ordering::Relaxed));
+            let stereo = pipeline
+                .as_ref()
+                .is_some_and(|current| current.stereo.load(Ordering::Relaxed));
             let freq = match pipeline.as_ref() {
                 Some(current) => current.freq_mhz,
                 None => self.config.read().await.fm_freq_mhz,
@@ -169,12 +175,13 @@ impl FmManager {
                 freq,
                 self.config.read().await.fm_redsea_path.clone(),
                 running,
+                stereo,
             )
         };
         FmStatus {
             running,
             freq_mhz: freq,
-            stereo: false,
+            stereo: running && stereo,
             rds: self.rds.lock().expect("état RDS").clone(),
             rds_available: binary_available(&redsea_path),
             error: None,
@@ -220,7 +227,7 @@ impl FmManager {
     /// Démarre la réception FM sur une fréquence (celle de la config
     /// par défaut) et joue l'audio. La fréquence est persistée.
     pub async fn start(&self, freq_mhz: Option<f64>) -> Result<FmStatus, FmError> {
-        let (rtl_fm_path, player_path, redsea_path, deemphasis, min, max, default_freq) = {
+        let (rtl_fm_path, player_path, redsea_path, deemphasis, min, max, default_freq, force_mono) = {
             let config = self.config.read().await;
             (
                 config.fm_rtl_fm_path.clone(),
@@ -230,6 +237,7 @@ impl FmManager {
                 config.fm_min_freq_mhz,
                 config.fm_max_freq_mhz,
                 config.fm_freq_mhz,
+                config.fm_force_mono,
             )
         };
         let freq = freq_mhz.unwrap_or(default_freq);
@@ -329,11 +337,13 @@ impl FmManager {
         // Pump : MPX → tee redesa + DSP → pw-play. Thread bloquant
         // dédié : ~171 000 échantillons/s de FIR n'ont rien à faire
         // dans le runtime async.
+        let stereo = Arc::new(AtomicBool::new(false));
         {
-            let decoder = dsp::MonoDecoder::new(deemphasis);
+            let decoder = dsp::FmDecoder::new(deemphasis, force_mono);
             let events = self.events.clone();
             let pump_rtl_fm = Arc::clone(&rtl_fm_handle);
             let pump_alive = Arc::clone(&alive);
+            let pump_stereo = Arc::clone(&stereo);
             std::thread::spawn(move || {
                 pump(
                     rtl_stdout,
@@ -344,6 +354,7 @@ impl FmManager {
                     decoder,
                     pump_rtl_fm,
                     pump_alive,
+                    pump_stereo,
                     events,
                 );
             });
@@ -353,6 +364,7 @@ impl FmManager {
             freq_mhz: freq,
             rtl_fm: rtl_fm_handle,
             alive: Arc::clone(&alive),
+            stereo,
         });
 
         // Un dongle absent ou occupé (DAB+ en cours) fait mourir
@@ -481,13 +493,14 @@ impl FmManager {
 }
 
 /// Boucle de pompage (thread dédié, bloquant) :
-/// MPX s16 de rtl_fm → tee vers redesa + DSP mono → pw-play.
+/// MPX s16 de rtl_fm → tee vers redesa + DSP stéréo → pw-play.
 ///
 /// À l'EOF de rtl_fm (arrêt demandé, dongle débranché, crash) ou à la
 /// mort du lecteur : ferme les entrées aval (pw-play et redesa
 /// sortent sur EOF), récolte les processus, tue rtl_fm s'il vit
 /// encore (lecteur mort en premier : le dongle doit être libéré) et
-/// signale la fin au manager via le drapeau `alive`.
+/// signale la fin au manager via le drapeau `alive`. Le décodage
+/// stéréo (pilote verrouillé) est publié dans `stereo` à chaque lot.
 #[allow(clippy::too_many_arguments)]
 fn pump(
     mut rtl_stdout: ChildStdout,
@@ -495,15 +508,16 @@ fn pump(
     player_stdin: ChildStdin,
     mut redsea: Option<Child>,
     mut redsea_stdin: Option<ChildStdin>,
-    mut decoder: dsp::MonoDecoder,
+    mut decoder: dsp::FmDecoder,
     rtl_fm: Arc<std::sync::Mutex<Option<Child>>>,
     alive: Arc<AtomicBool>,
+    stereo: Arc<AtomicBool>,
     events: broadcast::Sender<Event>,
 ) {
     let mut player_stdin = player_stdin;
     let mut input = [0u8; 8192];
-    let mut mono: Vec<f32> = Vec::with_capacity(4096);
-    let mut pcm: Vec<u8> = Vec::with_capacity(8192 * 2);
+    let mut samples: Vec<f32> = Vec::with_capacity(4096 * 2);
+    let mut pcm: Vec<u8> = Vec::with_capacity(8192 * 2 * 2);
     loop {
         let read = match rtl_stdout.read(&mut input) {
             Ok(0) | Err(_) => break,
@@ -518,13 +532,15 @@ fn pump(
                 }
             }
         }
-        mono.clear();
-        decoder.process_s16le(&input[..read], &mut mono);
+        samples.clear();
+        decoder.process_s16le(&input[..read], &mut samples);
+        stereo.store(decoder.stereo(), Ordering::Relaxed);
         pcm.clear();
-        for sample in &mono {
-            let value = (sample * 32767.0).clamp(-32768.0, 32767.0) as i16;
-            pcm.extend_from_slice(&value.to_le_bytes());
-            pcm.extend_from_slice(&value.to_le_bytes());
+        for chunk in samples.as_chunks::<2>().0 {
+            for channel in chunk {
+                let value = (channel * 32767.0).clamp(-32768.0, 32767.0) as i16;
+                pcm.extend_from_slice(&value.to_le_bytes());
+            }
         }
         if player_stdin.write_all(&pcm).is_err() {
             break;
