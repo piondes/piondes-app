@@ -54,6 +54,7 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
             "config": config,
             "sources": crate::sources::all_statuses(
                 &state.dab,
+                &state.fm,
                 &state.spotify,
                 &state.bluetooth,
                 &state.multiroom,

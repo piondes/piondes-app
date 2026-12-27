@@ -428,6 +428,7 @@ async fn playback_status(state: &AppState) -> Result<Value, (i64, String)> {
     let now_playing = match config.active_source {
         SourceKind::Spotify => serde_json::to_value(state.spotify.status().await),
         SourceKind::Dab => serde_json::to_value(state.dab.status().await),
+        SourceKind::Fm => serde_json::to_value(state.fm.status().await),
         SourceKind::Radio => serde_json::to_value(state.radio.status().await),
         SourceKind::Bluetooth => serde_json::to_value(state.bluetooth.status().await),
         SourceKind::Multiroom => serde_json::to_value(state.multiroom.status().await),
@@ -487,6 +488,7 @@ async fn select_source(state: &AppState, args: &Value) -> Result<Value, (i64, St
     })?;
     let kind = match source {
         "dab" => SourceKind::Dab,
+        "fm" => SourceKind::Fm,
         "spotify" => SourceKind::Spotify,
         "radio" => SourceKind::Radio,
         "bluetooth" => SourceKind::Bluetooth,

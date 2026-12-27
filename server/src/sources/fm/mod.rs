@@ -1,0 +1,687 @@
+//! Source FM : réception RTL-SDR via `rtl_fm`, RDS via `redesa`.
+//!
+//! Architecture (cf. `plans/FM_RADIO_PLAN.md`) :
+//! - un processus `rtl_fm -f <fréquence>M -s 171k -` persistant possède
+//!   le dongle RTL-SDR (le même que le DAB+ : l'exclusivité passe par
+//!   le coordinateur de sources) et sort le **multiplex FM brut** en
+//!   s16 LE à 171 kHz — audio L+R, pilote stéréo, sous-porteuse et RDS ;
+//! - un thread dédié (le « pump ») lit ce MPX et le distribue :
+//!   - tel quel vers `redesa` (si installé) pour le décodage RDS
+//!     (JSON Lines, consommé par [`rds`]) ;
+//!   - vers le DSP maison ([`dsp`]) qui en tire l'audio mono 48 kHz,
+//!     écrit sur l'entrée standard de `pw-play` (s16 stéréo, PCM brut) ;
+//! - sans `redesa`, la FM fonctionne sans métadonnées (dégradation
+//!   gracieuse) ; sans `rtl_fm`, la source est indisponible.
+//!
+//! Le mode `-M wbfm` de rtl_fm est volontairement absent : mono, il
+//! détruirait pilote stéréo et RDS (phase 4 : DSP stéréo maison).
+
+pub mod dsp;
+pub mod rds;
+
+use std::{
+    io::{BufRead, Read, Write},
+    path::PathBuf,
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
+
+use serde::{Deserialize, Serialize};
+use tokio::sync::{broadcast, Mutex, RwLock};
+
+use crate::{
+    api::ws::Event,
+    config::Config,
+    sources::{binary_available, SourceKind, SourceStatus},
+};
+
+pub use rds::FmRds;
+
+/// Fréquence d'échantillonnage du MPX de rtl_fm (référence partagée
+/// avec le module DSP et l'argument `-r` de redesa).
+pub const MPX_RATE_HZ: u32 = 171_000;
+
+/// Preset FM persisté en configuration.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FmPreset {
+    pub name: String,
+    /// Fréquence en MHz (ex. 98,5).
+    pub freq_mhz: f64,
+}
+
+/// État de la source FM exposé à l'UI.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct FmStatus {
+    /// Le pipeline de réception (rtl_fm + audio) est-il lancé ?
+    pub running: bool,
+    /// Fréquence accordée (MHz).
+    pub freq_mhz: f64,
+    /// Décodage stéréo actif (faux tant que la phase stéréo n'est pas
+    /// implémentée : le pipeline sort du mono dupliqué).
+    pub stereo: bool,
+    /// Dernier état RDS consolidé (champs vides tant que rien n'est
+    /// décodé ou que redesa est absent).
+    pub rds: FmRds,
+    /// `redesa` est-il installé ? (sinon : FM sans métadonnées).
+    pub rds_available: bool,
+    /// Dernière erreur, le cas échéant.
+    pub error: Option<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum FmError {
+    #[error("rtl_fm est introuvable : {0} (paquet rtl-sdr)")]
+    RtlFmMissing(String),
+    #[error("impossible de lancer rtl_fm : {0}")]
+    RtlFmSpawn(String),
+    #[error("le pipeline FM s'est arrêté immédiatement : dongle RTL-SDR absent ou occupé (DAB+ en cours ?), lecteur audio indisponible ?")]
+    RtlFmExited,
+    #[error("impossible de lancer le lecteur audio : {0}")]
+    PlayerSpawn(String),
+    #[error("fréquence {freq} MHz hors de la bande FM ({min}–{max} MHz)")]
+    InvalidFrequency { freq: f64, min: f64, max: f64 },
+    #[error("persistance de la configuration impossible : {0}")]
+    Persist(String),
+}
+
+/// Pipeline de réception en cours : handles des processus et drapeau
+/// de vie du thread pump.
+struct Pipeline {
+    freq_mhz: f64,
+    /// Processus rtl_fm (handle de contrôle : tué pour arrêter la
+    /// réception ; son stdout appartient au pump).
+    rtl_fm: Arc<std::sync::Mutex<Option<Child>>>,
+    /// Mis à false par le pump à sa sortie (EOF rtl_fm, mort du
+    /// lecteur) : c'est le signal de mort du pipeline.
+    alive: Arc<AtomicBool>,
+}
+
+/// Gestionnaire de la source FM : processus rtl_fm + lecteur pw-play +
+/// décodage RDS redesa, présets persistés.
+pub struct FmManager {
+    config: Arc<RwLock<Config>>,
+    config_path: PathBuf,
+    events: broadcast::Sender<Event>,
+    pipeline: Mutex<Option<Pipeline>>,
+    /// Dernier état RDS consolidé (partagé avec le thread de lecture
+    /// de redesa : mutex standard, verrous courts).
+    rds: Arc<std::sync::Mutex<FmRds>>,
+}
+
+impl FmManager {
+    pub fn new(
+        config: Arc<RwLock<Config>>,
+        config_path: PathBuf,
+        events: broadcast::Sender<Event>,
+    ) -> Self {
+        Self {
+            config,
+            config_path,
+            events,
+            pipeline: Mutex::new(None),
+            rds: Arc::new(std::sync::Mutex::new(FmRds::default())),
+        }
+    }
+
+    /// Statut consolidé : pipeline vivant, RDS, disponibilité redesa.
+    /// Un pipeline mort depuis l'extérieur (dongle débranché, rtl_fm
+    /// tué) est récolté ici : pas d'état fantôme « en lecture » (même
+    /// leçon que le DAB+, PROC-02).
+    pub async fn status(&self) -> FmStatus {
+        let mut died = false;
+        {
+            let mut pipeline = self.pipeline.lock().await;
+            if let Some(current) = pipeline.as_ref() {
+                if !current.alive.load(Ordering::Relaxed) {
+                    died = true;
+                }
+            }
+            if died {
+                let dead = pipeline.take();
+                drop(pipeline);
+                if let Some(dead) = dead {
+                    if let Some(mut child) = dead.rtl_fm.lock().expect("rtl_fm").take() {
+                        let _ = child.wait();
+                    }
+                }
+            }
+        }
+        if died {
+            tracing::warn!("pipeline FM arrêté : réception interrompue");
+            *self.rds.lock().expect("état RDS") = FmRds::default();
+            let _ = self.events.send(Event::SourceChanged);
+        }
+
+        let (freq, redsea_path, running) = {
+            let pipeline = self.pipeline.lock().await;
+            let running = pipeline
+                .as_ref()
+                .is_some_and(|current| current.alive.load(Ordering::Relaxed));
+            let freq = match pipeline.as_ref() {
+                Some(current) => current.freq_mhz,
+                None => self.config.read().await.fm_freq_mhz,
+            };
+            (
+                freq,
+                self.config.read().await.fm_redsea_path.clone(),
+                running,
+            )
+        };
+        FmStatus {
+            running,
+            freq_mhz: freq,
+            stereo: false,
+            rds: self.rds.lock().expect("état RDS").clone(),
+            rds_available: binary_available(&redsea_path),
+            error: None,
+        }
+    }
+
+    /// Statut condensé pour la liste générale des sources.
+    /// « Disponible » signifie : rtl_fm installé — la source est
+    /// utilisable même arrêtée ; le détail porte la réception.
+    pub async fn source_status(&self) -> SourceStatus {
+        let rtl_fm_path = self.config.read().await.fm_rtl_fm_path.clone();
+        if !binary_available(&rtl_fm_path) {
+            return SourceStatus::coded(
+                SourceKind::Fm,
+                false,
+                format!("rtl_fm introuvable : {rtl_fm_path}"),
+                "rtl_fm_missing",
+                &[("path", rtl_fm_path)],
+            );
+        }
+        let status = self.status().await;
+        if status.running {
+            let freq = format!("{:.1}", status.freq_mhz);
+            let (detail, ps) = match status.rds.ps.as_deref() {
+                Some(ps) => (format!("{} MHz — {ps}", freq), Some(ps.to_string())),
+                None => (format!("{freq} MHz"), None),
+            };
+            let mut params = vec![("freq", freq)];
+            if let Some(ps) = ps {
+                params.push(("ps", ps));
+            }
+            return SourceStatus::coded(SourceKind::Fm, true, detail, "playing_fm", &params);
+        }
+        SourceStatus::coded(
+            SourceKind::Fm,
+            true,
+            String::from("réception FM arrêtée"),
+            "fm_stopped",
+            &[],
+        )
+    }
+
+    /// Démarre la réception FM sur une fréquence (celle de la config
+    /// par défaut) et joue l'audio. La fréquence est persistée.
+    pub async fn start(&self, freq_mhz: Option<f64>) -> Result<FmStatus, FmError> {
+        let (rtl_fm_path, player_path, redsea_path, deemphasis, min, max, default_freq) = {
+            let config = self.config.read().await;
+            (
+                config.fm_rtl_fm_path.clone(),
+                config.fm_player_path.clone(),
+                config.fm_redsea_path.clone(),
+                config.fm_deemphasis_us,
+                config.fm_min_freq_mhz,
+                config.fm_max_freq_mhz,
+                config.fm_freq_mhz,
+            )
+        };
+        let freq = freq_mhz.unwrap_or(default_freq);
+        if !(min..=max).contains(&freq) {
+            return Err(FmError::InvalidFrequency { freq, min, max });
+        }
+        self.stop_pipeline().await;
+        if !binary_available(&rtl_fm_path) {
+            return Err(FmError::RtlFmMissing(rtl_fm_path));
+        }
+
+        // rtl_fm : capture du MPX brut (s16 LE, 171 kHz) sur stdout.
+        let mut rtl_fm = Command::new(&rtl_fm_path)
+            .arg("-f")
+            .arg(format!("{freq}M"))
+            .arg("-s")
+            .arg("171k")
+            .arg("-")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|err| match err.kind() {
+                std::io::ErrorKind::NotFound => FmError::RtlFmMissing(rtl_fm_path.clone()),
+                _ => FmError::RtlFmSpawn(err.to_string()),
+            })?;
+        let rtl_stdout: ChildStdout = rtl_fm.stdout.take().expect("stdout piped");
+
+        // pw-play : PCM brut s16 stéréo 48 kHz sur stdin.
+        let mut player = Command::new(&player_path)
+            .arg("--format")
+            .arg("s16")
+            .arg("--rate")
+            .arg("48000")
+            .arg("--channels")
+            .arg("2")
+            .arg("-")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|err| {
+                let _ = rtl_fm.kill();
+                let _ = rtl_fm.wait();
+                match err.kind() {
+                    std::io::ErrorKind::NotFound => {
+                        FmError::PlayerSpawn(format!("{player_path} introuvable"))
+                    }
+                    _ => FmError::PlayerSpawn(err.to_string()),
+                }
+            })?;
+        let player_stdin: ChildStdin = player.stdin.take().expect("stdin piped");
+
+        // redesa (optionnel) : RDS depuis le même MPX, dupliqué par le pump.
+        let mut redsea = if binary_available(&redsea_path) {
+            Command::new(&redsea_path)
+                .arg("--input")
+                .arg("mpx")
+                .arg("-r")
+                .arg(MPX_RATE_HZ.to_string())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .ok()
+        } else {
+            None
+        };
+        let redsea_stdin: Option<ChildStdin> = redsea.as_mut().and_then(|child| child.stdin.take());
+        let redsea_stdout = redsea.as_mut().and_then(|child| child.stdout.take());
+
+        let alive = Arc::new(AtomicBool::new(true));
+        let rtl_fm_handle = Arc::new(std::sync::Mutex::new(Some(rtl_fm)));
+        let rds_active = redsea.is_some();
+
+        // Lecture du JSON Lines de redesa : consolide l'état RDS et
+        // prévient le front au premier changement (PS, RadioText…).
+        if let Some(stdout) = redsea_stdout {
+            let rds_state = Arc::clone(&self.rds);
+            let events = self.events.clone();
+            std::thread::spawn(move || {
+                let reader = std::io::BufReader::new(stdout);
+                for line in reader.lines() {
+                    match line {
+                        Ok(line) => {
+                            let mut state = rds_state.lock().expect("état RDS");
+                            if rds::apply_line(&mut state, &line) {
+                                drop(state);
+                                let _ = events.send(Event::SourceChanged);
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+        }
+
+        // Pump : MPX → tee redesa + DSP → pw-play. Thread bloquant
+        // dédié : ~171 000 échantillons/s de FIR n'ont rien à faire
+        // dans le runtime async.
+        {
+            let decoder = dsp::MonoDecoder::new(deemphasis);
+            let events = self.events.clone();
+            let pump_rtl_fm = Arc::clone(&rtl_fm_handle);
+            let pump_alive = Arc::clone(&alive);
+            std::thread::spawn(move || {
+                pump(
+                    rtl_stdout,
+                    player,
+                    player_stdin,
+                    redsea,
+                    redsea_stdin,
+                    decoder,
+                    pump_rtl_fm,
+                    pump_alive,
+                    events,
+                );
+            });
+        }
+
+        *self.pipeline.lock().await = Some(Pipeline {
+            freq_mhz: freq,
+            rtl_fm: rtl_fm_handle,
+            alive: Arc::clone(&alive),
+        });
+
+        // Un dongle absent ou occupé (DAB+ en cours) fait mourir
+        // rtl_fm presque immédiatement : sans ce contrôle, la source
+        // répondait « ok » pour une réception morte.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        {
+            let pipeline = self.pipeline.lock().await;
+            if let Some(current) = pipeline.as_ref() {
+                let rtl_fm_alive = current
+                    .rtl_fm
+                    .lock()
+                    .expect("rtl_fm")
+                    .as_mut()
+                    .is_some_and(|child| matches!(child.try_wait(), Ok(None)));
+                if !rtl_fm_alive || !current.alive.load(Ordering::Relaxed) {
+                    drop(pipeline);
+                    self.stop_pipeline().await;
+                    return Err(FmError::RtlFmExited);
+                }
+            }
+        }
+
+        {
+            let mut config = self.config.write().await;
+            config.fm_freq_mhz = freq;
+            if let Err(err) = config.save(&self.config_path) {
+                tracing::warn!(error = %err, "fréquence FM non persistée");
+            }
+        }
+        tracing::info!(freq_mhz = freq, rds_active, "réception FM démarrée");
+        self.emit_source_changed();
+        Ok(self.status().await)
+    }
+
+    /// Arrête la réception (rtl_fm relâche le dongle, audio et RDS coupés).
+    pub async fn stop(&self) -> FmStatus {
+        self.stop_pipeline().await;
+        *self.rds.lock().expect("état RDS") = FmRds::default();
+        self.emit_source_changed();
+        self.status().await
+    }
+
+    /// Tue rtl_fm (le pump voit l'EOF et ferme tout l'aval par
+    /// lui-même), puis attend la fin du pump pour un état cohérent.
+    async fn stop_pipeline(&self) {
+        let Some(pipeline) = self.pipeline.lock().await.take() else {
+            return;
+        };
+        if let Some(mut child) = pipeline.rtl_fm.lock().expect("rtl_fm").take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while pipeline.alive.load(Ordering::Relaxed) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        *self.rds.lock().expect("état RDS") = FmRds::default();
+    }
+
+    // --- Presets ---
+
+    pub async fn presets(&self) -> Vec<FmPreset> {
+        self.config.read().await.fm_presets.clone()
+    }
+
+    /// Ajoute ou met à jour un preset (le nom est la clé : changer la
+    /// fréquence d'un preset existant le met à jour).
+    pub async fn upsert_preset(&self, name: &str, freq_mhz: f64) -> Result<Vec<FmPreset>, FmError> {
+        {
+            let mut config = self.config.write().await;
+            let (min, max) = (config.fm_min_freq_mhz, config.fm_max_freq_mhz);
+            if !(min..=max).contains(&freq_mhz) {
+                return Err(FmError::InvalidFrequency {
+                    freq: freq_mhz,
+                    min,
+                    max,
+                });
+            }
+            if name.trim().is_empty() {
+                return Err(FmError::InvalidFrequency {
+                    freq: freq_mhz,
+                    min,
+                    max,
+                });
+            }
+            if let Some(preset) = config
+                .fm_presets
+                .iter_mut()
+                .find(|preset| preset.name == name)
+            {
+                preset.freq_mhz = freq_mhz;
+            } else {
+                config.fm_presets.push(FmPreset {
+                    name: name.trim().to_string(),
+                    freq_mhz,
+                });
+            }
+            if let Err(err) = config.save(&self.config_path) {
+                return Err(FmError::Persist(err.to_string()));
+            }
+        }
+        let _ = self.events.send(Event::ConfigChanged);
+        Ok(self.presets().await)
+    }
+
+    pub async fn remove_preset(&self, name: &str) -> Result<Vec<FmPreset>, FmError> {
+        {
+            let mut config = self.config.write().await;
+            let before = config.fm_presets.len();
+            config.fm_presets.retain(|preset| preset.name != name);
+            if config.fm_presets.len() == before {
+                return Ok(config.fm_presets.clone());
+            }
+            if let Err(err) = config.save(&self.config_path) {
+                return Err(FmError::Persist(err.to_string()));
+            }
+        }
+        let _ = self.events.send(Event::ConfigChanged);
+        Ok(self.presets().await)
+    }
+
+    fn emit_source_changed(&self) {
+        let _ = self.events.send(Event::SourceChanged);
+    }
+}
+
+/// Boucle de pompage (thread dédié, bloquant) :
+/// MPX s16 de rtl_fm → tee vers redesa + DSP mono → pw-play.
+///
+/// À l'EOF de rtl_fm (arrêt demandé, dongle débranché, crash) ou à la
+/// mort du lecteur : ferme les entrées aval (pw-play et redesa
+/// sortent sur EOF), récolte les processus, tue rtl_fm s'il vit
+/// encore (lecteur mort en premier : le dongle doit être libéré) et
+/// signale la fin au manager via le drapeau `alive`.
+#[allow(clippy::too_many_arguments)]
+fn pump(
+    mut rtl_stdout: ChildStdout,
+    mut player: Child,
+    player_stdin: ChildStdin,
+    mut redsea: Option<Child>,
+    mut redsea_stdin: Option<ChildStdin>,
+    mut decoder: dsp::MonoDecoder,
+    rtl_fm: Arc<std::sync::Mutex<Option<Child>>>,
+    alive: Arc<AtomicBool>,
+    events: broadcast::Sender<Event>,
+) {
+    let mut player_stdin = player_stdin;
+    let mut input = [0u8; 8192];
+    let mut mono: Vec<f32> = Vec::with_capacity(4096);
+    let mut pcm: Vec<u8> = Vec::with_capacity(8192 * 2);
+    loop {
+        let read = match rtl_stdout.read(&mut input) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => read,
+        };
+        if let Some(child) = redsea.as_mut() {
+            if let Some(stdin) = redsea_stdin.as_mut() {
+                // redesa mort : on abandonne le tee sans casser la chaîne.
+                if stdin.write_all(&input[..read]).is_err() {
+                    redsea_stdin = None;
+                    let _ = child.kill();
+                }
+            }
+        }
+        mono.clear();
+        decoder.process_s16le(&input[..read], &mut mono);
+        pcm.clear();
+        for sample in &mono {
+            let value = (sample * 32767.0).clamp(-32768.0, 32767.0) as i16;
+            pcm.extend_from_slice(&value.to_le_bytes());
+            pcm.extend_from_slice(&value.to_le_bytes());
+        }
+        if player_stdin.write_all(&pcm).is_err() {
+            break;
+        }
+    }
+    // Fermeture de l'aval : les processus sortent sur EOF, puis sont
+    // récoltés. rtl_fm peut encore vivre (lecteur mort en premier) :
+    // il faut libérer le dongle.
+    drop(player_stdin);
+    drop(redsea_stdin);
+    let _ = player.wait();
+    if let Some(mut child) = redsea.take() {
+        let _ = child.wait();
+    }
+    if let Some(mut child) = rtl_fm.lock().expect("rtl_fm").take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    alive.store(false, Ordering::Relaxed);
+    let _ = events.send(Event::SourceChanged);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manager_with(config: Config) -> Arc<FmManager> {
+        static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let instance = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (events, _rx) = broadcast::channel(16);
+        Arc::new(FmManager::new(
+            Arc::new(RwLock::new(config)),
+            std::env::temp_dir().join(format!(
+                "piondes-fm-test-{}-{instance}.toml",
+                std::process::id()
+            )),
+            events,
+        ))
+    }
+
+    fn manager() -> Arc<FmManager> {
+        // rtl_fm volontairement introuvable : les tests de démarrage
+        // échouent honnêtement sans toucher au matériel.
+        let mut config = crate::api::tests::test_config();
+        config.fm_rtl_fm_path = String::from("/nonexistent/piondes-test-rtl_fm");
+        config.fm_player_path = String::from("/nonexistent/piondes-test-pw-play");
+        manager_with(config)
+    }
+
+    #[tokio::test]
+    async fn status_is_stopped_by_default() {
+        let status = manager().status().await;
+        assert!(!status.running);
+        assert!(!status.stereo);
+        assert_eq!(status.freq_mhz, 98.5);
+        assert_eq!(status.rds, FmRds::default());
+    }
+
+    #[tokio::test]
+    async fn start_without_rtl_fm_reports_missing_binary() {
+        let result = manager().start(Some(98.5)).await;
+        assert!(
+            matches!(result, Err(FmError::RtlFmMissing(_))),
+            "attendu rtl_fm introuvable, obtenu :{result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn start_rejects_out_of_band_frequency() {
+        // 108,5 MHz est hors bande européenne (87,5–108).
+        let result = manager().start(Some(108.5)).await;
+        assert!(matches!(
+            result,
+            Err(FmError::InvalidFrequency { freq: 108.5, .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn start_with_missing_player_fails_and_cleans_up() {
+        // « true » est un binaire valide : rtl_fm se lance, puis meurt
+        // immédiatement ; le lecteur introuvable doit faire échouer le
+        // démarrage sans laisser de processus rtl_fm derrière lui.
+        let mut config = crate::api::tests::test_config();
+        config.fm_rtl_fm_path = String::from("true");
+        config.fm_player_path = String::from("/nonexistent/piondes-test-pw-play");
+        let manager = manager_with(config);
+        let result = manager.start(Some(98.5)).await;
+        assert!(
+            matches!(result, Err(FmError::PlayerSpawn(_))),
+            "lecteur introuvable attendu, obtenu :{result:?}"
+        );
+        let status = manager.status().await;
+        assert!(!status.running);
+    }
+
+    #[tokio::test]
+    async fn start_with_exiting_rtl_fm_fails_honestly() {
+        // rtl_fm et lecteur valides mais morts immédiatement : le
+        // contrôle post-lancement doit rapporter l'échec au lieu d'un
+        // succès fantôme, et ne laisser aucun pipeline vivant.
+        let mut config = crate::api::tests::test_config();
+        config.fm_rtl_fm_path = String::from("true");
+        config.fm_player_path = String::from("true");
+        let manager = manager_with(config);
+        let result = manager.start(Some(98.5)).await;
+        assert!(
+            matches!(result, Err(FmError::RtlFmExited)),
+            "échec de réception attendu, obtenu :{result:?}"
+        );
+        let status = manager.status().await;
+        assert!(!status.running, "aucun pipeline résiduel");
+    }
+
+    #[tokio::test]
+    async fn presets_upsert_remove_and_persist() {
+        let manager = manager();
+        let path = manager.config_path.clone();
+        let _ = std::fs::remove_file(&path);
+
+        let presets = manager
+            .upsert_preset("FIP", 105.7)
+            .await
+            .expect("ajout du preset");
+        assert_eq!(presets.len(), 1);
+        assert_eq!(presets[0].name, "FIP");
+
+        // Mise à jour par nom (même clé, nouvelle fréquence).
+        let presets = manager
+            .upsert_preset("FIP", 105.7)
+            .await
+            .expect("mise à jour du preset");
+        assert_eq!(presets.len(), 1);
+        let presets = manager
+            .upsert_preset("France Inter", 87.8)
+            .await
+            .expect("second preset");
+        assert_eq!(presets.len(), 2);
+
+        let reloaded = Config::load(&path).expect("rechargement de la configuration");
+        assert_eq!(reloaded.fm_presets.len(), 2);
+        assert_eq!(reloaded.fm_presets[0].freq_mhz, 105.7);
+
+        let presets = manager.remove_preset("FIP").await.expect("suppression");
+        assert_eq!(presets.len(), 1);
+        assert_eq!(presets[0].name, "France Inter");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn preset_rejects_out_of_band_frequency() {
+        let manager = manager();
+        let result = manager.upsert_preset("Hors bande", 200.0).await;
+        assert!(matches!(result, Err(FmError::InvalidFrequency { .. })));
+    }
+
+    #[test]
+    fn source_kind_is_fm() {
+        assert_eq!(serde_json::to_string(&SourceKind::Fm).unwrap(), "\"fm\"");
+    }
+}

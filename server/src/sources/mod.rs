@@ -7,6 +7,7 @@ pub mod airplay;
 pub mod bluetooth;
 pub mod coordinator;
 pub mod dab;
+pub mod fm;
 pub mod podcast;
 pub mod radio;
 pub mod snapcast;
@@ -17,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use airplay::AirplayManager;
 use bluetooth::BluetoothManager;
 use dab::DabManager;
+use fm::FmManager;
 use radio::RadioManager;
 use snapcast::MultiroomManager;
 use spotify::SpotifyManager;
@@ -57,6 +59,7 @@ pub fn binary_available(program: &str) -> bool {
 #[serde(rename_all = "kebab-case")]
 pub enum SourceKind {
     Dab,
+    Fm,
     Spotify,
     Bluetooth,
     Multiroom,
@@ -117,8 +120,10 @@ impl SourceStatus {
 }
 
 /// Statuts de toutes les sources, dans l'ordre d'affichage de l'UI.
+#[allow(clippy::too_many_arguments)]
 pub async fn all_statuses(
     dab: &DabManager,
+    fm: &FmManager,
     spotify: &SpotifyManager,
     bluetooth: &BluetoothManager,
     multiroom: &MultiroomManager,
@@ -128,6 +133,7 @@ pub async fn all_statuses(
 ) -> Vec<SourceStatus> {
     vec![
         dab.source_status().await,
+        fm.source_status().await,
         spotify.source_status().await,
         bluetooth.source_status().await,
         multiroom.source_status().await,
@@ -154,6 +160,7 @@ mod tests {
     fn source_kind_round_trip() {
         let kinds = [
             SourceKind::Dab,
+            SourceKind::Fm,
             SourceKind::Spotify,
             SourceKind::Bluetooth,
             SourceKind::Multiroom,
@@ -172,6 +179,7 @@ mod tests {
     async fn all_statuses_covers_every_kind() {
         let kinds = [
             SourceKind::Dab,
+            SourceKind::Fm,
             SourceKind::Spotify,
             SourceKind::Bluetooth,
             SourceKind::Multiroom,
@@ -183,6 +191,11 @@ mod tests {
         let dab = DabManager::new(
             std::sync::Arc::new(tokio::sync::RwLock::new(crate::api::tests::test_config())),
             std::env::temp_dir().join("piondes-sources-test.toml"),
+            events.clone(),
+        );
+        let fm = FmManager::new(
+            std::sync::Arc::new(tokio::sync::RwLock::new(crate::api::tests::test_config())),
+            std::env::temp_dir().join("piondes-fm-sources-test.toml"),
             events.clone(),
         );
         let spotify = SpotifyManager::new(
@@ -216,7 +229,7 @@ mod tests {
             events.clone(),
         );
         let statuses = all_statuses(
-            &dab, &spotify, &bluetooth, &multiroom, &radio, &airplay, &podcasts,
+            &dab, &fm, &spotify, &bluetooth, &multiroom, &radio, &airplay, &podcasts,
         )
         .await;
         assert_eq!(statuses.len(), kinds.len());

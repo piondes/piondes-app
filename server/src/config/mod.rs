@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use crate::alarm::Alarm;
 use crate::dsp::{DspBand, DspPreset};
 use crate::sources::{
-    dab::DabFavorite, dab::DabScanResult, radio::RadioStation, snapcast::MultiroomAutostart,
-    SourceKind,
+    dab::DabFavorite, dab::DabScanResult, fm::FmPreset, radio::RadioStation,
+    snapcast::MultiroomAutostart, SourceKind,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -80,6 +80,25 @@ pub struct Config {
     /// Dernier scan des canaux DAB+ (persisté : survit aux redémarrages).
     #[serde(default)]
     pub dab_last_scan: Option<DabScanResult>,
+    /// Dernière fréquence FM accordée (MHz) — persistée à chaque accord.
+    pub fm_freq_mhz: f64,
+    /// Presets FM persistés (nom + fréquence en MHz).
+    #[serde(default)]
+    pub fm_presets: Vec<FmPreset>,
+    /// Constante de temps de désaccentuation FM (µs) : 50 (Europe)
+    /// ou 75 (USA/Japon).
+    pub fm_deemphasis_us: u32,
+    /// Borne basse de la bande FM (MHz) — Europe : 87,5.
+    pub fm_min_freq_mhz: f64,
+    /// Borne haute de la bande FM (MHz) — Europe : 108.
+    pub fm_max_freq_mhz: f64,
+    /// Chemin du binaire rtl_fm (radio FM, paquet rtl-sdr).
+    pub fm_rtl_fm_path: String,
+    /// Chemin du binaire redesa (RDS FM — optionnel : sans lui, la FM
+    /// fonctionne sans métadonnées).
+    pub fm_redsea_path: String,
+    /// Lecteur du flux FM brut (pw-play lit le PCM s16 sur stdin).
+    pub fm_player_path: String,
     /// Serveur FSAPI actif (app UNDOK / Frontier Silicon, port dédié).
     pub fsapi_enabled: bool,
     /// Port du serveur FSAPI : UNDOK ne permet de configurer que l'IP,
@@ -238,6 +257,14 @@ impl Default for Config {
             radio_stations: Vec::new(),
             dab_favorites: Vec::new(),
             dab_last_scan: None,
+            fm_freq_mhz: 98.5,
+            fm_presets: Vec::new(),
+            fm_deemphasis_us: 50,
+            fm_min_freq_mhz: 87.5,
+            fm_max_freq_mhz: 108.0,
+            fm_rtl_fm_path: String::from("rtl_fm"),
+            fm_redsea_path: String::from("redsea"),
+            fm_player_path: String::from("pw-play"),
             fsapi_enabled: true,
             fsapi_port: 80,
             fsapi_pin: String::from("1234"),
@@ -506,6 +533,36 @@ impl Config {
         }
         if self.dab_channel.trim().is_empty() {
             return Err(String::from("dab_channel ne peut pas être vide"));
+        }
+        if self.fm_rtl_fm_path.trim().is_empty() || self.fm_player_path.trim().is_empty() {
+            return Err(String::from(
+                "les chemins fm_rtl_fm_path et fm_player_path ne peuvent pas être vides",
+            ));
+        }
+        if self.fm_deemphasis_us != 50 && self.fm_deemphasis_us != 75 {
+            return Err(String::from(
+                "fm_deemphasis_us doit valoir 50 (Europe) ou 75 (USA/Japon)",
+            ));
+        }
+        if self.fm_min_freq_mhz <= 0.0 || self.fm_min_freq_mhz >= self.fm_max_freq_mhz {
+            return Err(String::from(
+                "la bande FM est invalide : fm_min_freq_mhz doit être positif et strictement inférieur à fm_max_freq_mhz",
+            ));
+        }
+        if self.fm_freq_mhz < self.fm_min_freq_mhz || self.fm_freq_mhz > self.fm_max_freq_mhz {
+            return Err(String::from(
+                "fm_freq_mhz doit être dans la bande FM configurée",
+            ));
+        }
+        for preset in &self.fm_presets {
+            if preset.name.trim().is_empty() {
+                return Err(String::from("les presets FM doivent avoir un nom non vide"));
+            }
+            if preset.freq_mhz < self.fm_min_freq_mhz || preset.freq_mhz > self.fm_max_freq_mhz {
+                return Err(String::from(
+                    "les presets FM doivent être dans la bande FM configurée",
+                ));
+            }
         }
         if self.dsp_enabled
             && self.dsp_bands.iter().filter(|b| b.enabled).count() == 0

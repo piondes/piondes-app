@@ -66,6 +66,13 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         config_path.clone(),
         event_tx.clone(),
     ));
+    // Radio FM (RTL-SDR) : même dongle que le DAB+, exclusivité via le
+    // coordinateur.
+    let fm = Arc::new(sources::fm::FmManager::new(
+        config.clone(),
+        config_path.clone(),
+        event_tx.clone(),
+    ));
     let spotify = Arc::new(sources::spotify::SpotifyManager::new(
         config.clone(),
         config_path.clone(),
@@ -147,6 +154,7 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     // multiroom) et applique l'exclusivité en un seul endroit.
     let coordinator = sources::coordinator::SourceCoordinator::new(
         dab.clone(),
+        fm.clone(),
         spotify.clone(),
         radio.clone(),
         bluetooth.clone(),
@@ -195,6 +203,7 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         config,
         events: event_tx,
         dab,
+        fm,
         spotify,
         radio,
         bluetooth,
