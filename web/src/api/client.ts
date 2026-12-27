@@ -377,6 +377,30 @@ export function fetchAutoEqProfile(sha: string): Promise<{ content: string }> {
   return requestJson<{ content: string }>(`/api/dsp/autoeq/profile?sha=${encodeURIComponent(sha)}`)
 }
 
+// --- Analyseur de spectre (FFT maison, activable) ---
+
+export interface SpectrumStatus {
+  enabled: boolean
+  running: boolean
+  detail: string | null
+  /** 64 bandes log (20 Hz à 20 kHz) en dBFS, plancher -60 dB. */
+  bands: number[]
+}
+
+/** État de l'analyseur + dernier frame (poll ~10 Hz quand actif). */
+export function fetchSpectrum(): Promise<SpectrumStatus> {
+  return requestJson<SpectrumStatus>('/api/dsp/spectrum')
+}
+
+/** Active ou arrête l'analyseur (persisté, effet immédiat). */
+export function updateSpectrum(enabled: boolean): Promise<SpectrumStatus> {
+  return requestJson<SpectrumStatus>('/api/dsp/spectrum', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled }),
+  })
+}
+
 // --- Arrêt propre du Pi (helper root piondes-power) ---
 
 export interface PoweroffStatus {

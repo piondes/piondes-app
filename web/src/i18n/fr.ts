@@ -141,6 +141,9 @@ export default {
     yamlApply: 'Appliquer (mode avancé)',
     yamlAdvancedNote:
       'Tant que le mode avancé est actif, le fichier n’est plus régénéré au redémarrage et l’éditeur de bandes est en lecture seule. « Reprendre le contrôle » régénère le YAML depuis les bandes.',
+    spectrumToggle: 'Analyseur de spectre',
+    spectrumHint:
+      'Analyse en temps réel du signal (64 bandes, 20 Hz à 20 kHz) — activable à la demande, fonctionne quel que soit le moteur.',
     irTitle: 'Convolveur IR (impulse)',
     irHint:
       'Déposez un WAV d’impulse (correction de salle, convolution) : il est appliqué après l’égaliseur, sur les deux canaux. Ré-échantillonné automatiquement à la fréquence du flux.',

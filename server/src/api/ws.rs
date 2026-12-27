@@ -35,6 +35,10 @@ pub enum Event {
     /// Podcasts : téléchargements (progression, fin, annulation,
     /// erreur) — le front rafraîchit l'état des téléchargements.
     PodcastDownloadChanged,
+    /// Analyseur de spectre : activé ou arrêté. Les frames eux-mêmes
+    /// ne passent PAS par ce bus (coalesceur à fenêtre de calme) :
+    /// le front les poll (GET /api/dsp/spectrum).
+    SpectrumChanged,
 }
 
 pub async fn handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {
