@@ -74,6 +74,12 @@ jobs:
             strip_bin: strip
     runs-on: ubuntu-24.04
     container: debian:trixie
+    env:
+      # Container GitHub : $HOME vaut /github/home mais l'euid est
+      # root (maison /root) — rustup refuse ce désaccord, et ses
+      # shims (cargo, rustup) cherchent ~/.rustup. HOME aligné sur
+      # l'euid pour tout le job.
+      HOME: /root
     steps:
       - name: Dépendances système (git, pkg-config, PipeWire/ALSA multiarch)
         env:
