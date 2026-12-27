@@ -1,8 +1,15 @@
 # Plan — Vue « Cast » : PiOndes comme récepteur Chromecast Audio
 
-Statut : **spike réalisé le 27/12/2026** (résultats en §2) — le
-développement est conditionné à l'obtention de certificats de device
-réels (cf. `CAST_CERTS.md`).
+Statut : **spike réalisé le 27/12/2026** (résultats en §2) —
+**bloqué au 27/12/2026 faute de matériel d'extraction** : seul un
+Chromecast de 1re génération sur micrologiciel ancien est rootable ;
+le Chromecast Gen 2 disponible est verrouillé par bootloader (comme
+Audio, Ultra et tous les modèles récents), l'extraction y est
+impossible. Le développement reprendra si une Gen 1 jamais mise à jour
+est obtenue ; en attendant, l'usage « audio YouTube/Android vers le
+Pi » reste couvert par le Bluetooth A2DP et Spotify Connect
+(cf. `CAST_CERTS.md` pour la procédure à appliquer le jour où le
+matériel adéquat est disponible).
 
 ## 1. Objectif et principe
 
