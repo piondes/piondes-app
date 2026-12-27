@@ -9,6 +9,7 @@ import {
   fetchCamillaConfig,
   fetchDsp,
   fetchDspPresets,
+  fetchSpectrum,
   importDspApo,
   putCamillaConfig,
   releaseCamillaControl,
@@ -17,12 +18,14 @@ import {
   saveDspPreset,
   searchAutoEq,
   updateDsp,
+  updateSpectrum,
   uploadDspIr,
   type AutoEqProfile,
   type DspBand,
   type DspImportResult,
   type DspPreset,
   type DspStatus,
+  type SpectrumStatus,
 } from '@/api/client'
 
 const { t } = useI18n({ useScope: 'global' })
@@ -57,7 +60,9 @@ async function loadDsp() {
     dspBands.value = status.bands.map((band) => ({ ...band }))
     dspPreamp.value = status.preamp
     dspPresets.value = presets
+    spectrum.value = await fetchSpectrum().catch(() => null)
     syncMetersWatch()
+    syncSpectrumWatch()
   } catch (err) {
     dspError.value = err instanceof Error ? err.message : String(err)
   }
@@ -185,6 +190,80 @@ async function resetClipping() {
   } finally {
     dspBusy.value = false
   }
+}
+
+// --- Analyseur de spectre (FFT maison, activable) ---
+
+const spectrum = ref<SpectrumStatus | null>(null)
+const spectrumCanvas = ref<HTMLCanvasElement | null>(null)
+let spectrumTimer: ReturnType<typeof setInterval> | null = null
+
+/** Hauteur d'une barre : dBFS (-60..0) → 0..100 %. */
+function bandHeight(db: number): number {
+  return Math.max(0, Math.min(1, (db + 60) / 60)) * 100
+}
+
+/** Scrutation légère (~10 Hz) : le serveur sert le dernier frame
+ * calculé — les frames ne passent pas par le bus WebSocket. */
+function syncSpectrumWatch() {
+  const shouldRun = spectrum.value?.enabled ?? false
+  if (shouldRun && !spectrumTimer) {
+    spectrumTimer = setInterval(async () => {
+      const status = await fetchSpectrum().catch(() => null)
+      if (status) {
+        spectrum.value = status
+        drawSpectrum()
+      }
+    }, 100)
+  } else if (!shouldRun && spectrumTimer) {
+    clearInterval(spectrumTimer)
+    spectrumTimer = null
+  }
+}
+
+async function toggleSpectrum() {
+  const target = !spectrum.value?.enabled
+  dspBusy.value = true
+  dspError.value = null
+  try {
+    spectrum.value = await updateSpectrum(target)
+    syncSpectrumWatch()
+  } catch (err) {
+    dspError.value = err instanceof Error ? err.message : String(err)
+    spectrum.value = await fetchSpectrum().catch(() => spectrum.value)
+  } finally {
+    dspBusy.value = false
+  }
+}
+
+/** Dessine les barres : une par bande log, dégradé selon le niveau. */
+function drawSpectrum() {
+  const canvas = spectrumCanvas.value
+  if (!canvas) return
+  const dpr = window.devicePixelRatio || 1
+  const width = canvas.clientWidth
+  const height = canvas.clientHeight
+  if (canvas.width !== width * dpr || canvas.height !== height * dpr) {
+    canvas.width = width * dpr
+    canvas.height = height * dpr
+  }
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.clearRect(0, 0, width, height)
+  const bands = spectrum.value?.bands ?? []
+  if (!bands.length) return
+  const gap = 1.5
+  const barWidth = (width - gap * (bands.length - 1)) / bands.length
+  bands.forEach((db, index) => {
+    const barHeight = (bandHeight(db) / 100) * height
+    if (barHeight <= 0.5) return
+    const x = index * (barWidth + gap)
+    // Dégradé : emerald dans les niveaux bas, ambre en approche 0 dB.
+    const level = bandHeight(db) / 100
+    ctx.fillStyle = level > 0.85 ? '#f59e0b' : '#34d399'
+    ctx.fillRect(x, height - barHeight, barWidth, barHeight)
+  })
 }
 
 const dspBandsDirty = computed(() => {
@@ -745,6 +824,7 @@ onMounted(async () => {
 onUnmounted(() => {
   if (dspPollTimer) clearInterval(dspPollTimer)
   if (metersTimer) clearInterval(metersTimer)
+  if (spectrumTimer) clearInterval(spectrumTimer)
 })
 </script>
 
@@ -1007,6 +1087,29 @@ onUnmounted(() => {
         @pointerup="onCurvePointerUp"
         @pointercancel="onCurvePointerUp"
         @wheel="onCurveWheel"
+      ></canvas>
+    </div>
+
+    <!-- Analyseur de spectre : FFT côté serveur sur le monitor du
+         sink par défaut — activable, fonctionne tous moteurs. -->
+    <div class="mt-4 flex flex-col gap-2">
+      <label class="flex items-center gap-2 text-sm text-slate-300">
+        <input
+          type="checkbox"
+          class="h-4 w-4 accent-emerald-600"
+          :checked="spectrum?.enabled ?? false"
+          :disabled="dspBusy"
+          @change="toggleSpectrum"
+        />
+        {{ t('dsp.spectrumToggle') }}
+      </label>
+      <p class="text-xs text-slate-500">{{ t('dsp.spectrumHint') }}</p>
+      <p v-if="spectrum?.detail" class="text-xs text-amber-400">{{ spectrum.detail }}</p>
+      <canvas
+        v-if="spectrum?.enabled"
+        ref="spectrumCanvas"
+        class="h-28 w-full rounded border border-slate-800 bg-slate-950"
+        :aria-label="t('dsp.spectrumToggle')"
       ></canvas>
     </div>
 

@@ -20,6 +20,7 @@ export type ServerEvent =
   | { type: 'podcast_queue_changed' }
   | { type: 'podcast_playback_changed' }
   | { type: 'podcast_download_changed' }
+  | { type: 'spectrum_changed' }
 
 interface InitMessage {
   type: 'init'

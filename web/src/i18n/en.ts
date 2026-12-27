@@ -147,6 +147,9 @@ export default {
     yamlApply: 'Apply (advanced mode)',
     yamlAdvancedNote:
       'While advanced mode is on, the file is no longer regenerated on restart and the band editor is read-only. “Take back control” regenerates the YAML from the bands.',
+    spectrumToggle: 'Spectrum analyzer',
+    spectrumHint:
+      'Real-time signal analysis (64 bands, 20 Hz to 20 kHz) — on-demand, works with either engine.',
     irTitle: 'IR convolver',
     irHint:
       'Upload an impulse WAV (room correction, convolution): it is applied after the equalizer, on both channels. Resampled automatically to the stream rate.',

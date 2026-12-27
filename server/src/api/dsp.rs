@@ -41,6 +41,10 @@ pub fn routes() -> Router<AppState> {
         .route("/api/dsp/camilla/release", post(dsp_camilla_release))
         .route("/api/dsp/autoeq/search", get(dsp_autoeq_search))
         .route("/api/dsp/autoeq/profile", get(dsp_autoeq_profile))
+        .route(
+            "/api/dsp/spectrum",
+            get(dsp_spectrum_status).put(dsp_spectrum_update),
+        )
         .layer(DefaultBodyLimit::max(IR_MAX_BYTES))
 }
 
@@ -631,6 +635,64 @@ pub(crate) async fn dsp_autoeq_profile(
         .await
         .map_err(ApiError::Invalid)?;
     Ok(Json(AutoEqProfileContent { content }))
+}
+
+// --- Analyseur de spectre (FFT maison, activable) ---
+
+/// Requête de bascule de l'analyseur.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct SpectrumPatch {
+    /// Active (true) ou arrête (false) l'analyseur.
+    pub enabled: bool,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/dsp/spectrum",
+    tag = "dsp",
+    description = "État de l'analyseur de spectre et dernier frame calculé (64 bandes log, 20 Hz à 20 kHz, dBFS). \
+        Le front poll cette route (~10 Hz) quand l'analyseur est actif : les frames ne passent pas par le bus WebSocket (coalesceur).",
+    responses((status = 200, description = "État + dernier frame", body = crate::dsp::spectrum::SpectrumStatus))
+)]
+pub(crate) async fn dsp_spectrum_status(
+    State(state): State<AppState>,
+) -> Json<crate::dsp::spectrum::SpectrumStatus> {
+    Json(state.spectrum.status().await)
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/dsp/spectrum",
+    tag = "dsp",
+    request_body = SpectrumPatch,
+    description = "Active ou arrête l'analyseur de spectre (persisté, démarré/arrêté immédiatement). \
+        Le tap (`parec` sur le monitor du sink par défaut) est en lecture seule : aucune coupure audio.",
+    responses(
+        (status = 200, description = "Nouvel état", body = crate::dsp::spectrum::SpectrumStatus),
+        (status = 500, description = "Persistance impossible")
+    )
+)]
+pub(crate) async fn dsp_spectrum_update(
+    State(state): State<AppState>,
+    Json(patch): Json<SpectrumPatch>,
+) -> Result<Json<crate::dsp::spectrum::SpectrumStatus>, ApiError> {
+    {
+        let mut config = state.config.write().await;
+        if config.dsp_spectrum_enabled == patch.enabled {
+            return Ok(Json(state.spectrum.status().await));
+        }
+        config.dsp_spectrum_enabled = patch.enabled;
+        config.validate().map_err(ApiError::Invalid)?;
+        config
+            .save(&state.config_path)
+            .map_err(|err| ApiError::Persist(err.to_string()))?;
+    }
+    if patch.enabled {
+        state.spectrum.enable().await;
+    } else {
+        state.spectrum.disable().await;
+    }
+    Ok(Json(state.spectrum.status().await))
 }
 
 #[cfg(test)]

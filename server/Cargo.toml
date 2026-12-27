@@ -33,6 +33,7 @@ utoipa-swagger-ui = { version = "10.0.2", features = ["axum"] }
 # (cohérent avec rustls/zbus, cf. INSTALL §4.4 « que du Rust pur »).
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tar = "0.4"
+rustfft = "6.4.1"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
