@@ -15,6 +15,9 @@ export default {
     synced: 'reception synchronized',
     unsynced: 'reception not synchronized',
     dab_stopped: 'DAB+ reception stopped',
+    rtl_fm_missing: 'rtl_fm not found: {path}',
+    playing_fm: 'playing: {freq} MHz',
+    fm_stopped: 'FM reception stopped',
     soloist_stopped: 'Soloist stopped',
     soloist_not_installed: 'Soloist not found ({path}) — download it from the Spotify page',
     soloist_expired: 'Soloist build expired (90 days) — re-download it from the Spotify page',
@@ -198,6 +201,7 @@ export default {
     unavailable: 'Unavailable',
     labels: {
       dab: 'DAB+ radio',
+      fm: 'FM radio',
       spotify: 'Spotify',
       radio: 'Internet radio',
       podcast: 'Podcasts',
@@ -262,6 +266,22 @@ export default {
     noStationsTitle: 'No known stations yet.',
     noStationsHint:
       'Run a search: found stations are remembered, even after a restart.',
+  },
+  fm: {
+    nowPlaying: 'Current reception',
+    tuning: 'Tuning',
+    frequency: 'Frequency (MHz)',
+    retune: 'Retune',
+    frequencyInvalid: 'Frequency must be between 87.5 and 108 MHz.',
+    presets: 'Presets',
+    presetNamePlaceholder: 'e.g. “FIP”',
+    savePreset: 'Save',
+    noPresetsTitle: 'No preset yet.',
+    noPresetsHint: 'Tune a frequency then save it: it survives restarts.',
+    rdsUnavailable:
+      'RDS unavailable: redesa is not installed — the radio works, without station name or dynamic text.',
+    stereo: 'Stereo',
+    mono: 'Mono',
   },
   radio: {
     nowPlaying: 'Now playing',
@@ -481,6 +501,8 @@ export default {
   settings: {
     toolNames: {
       welle_cli: 'welle-cli (DAB+ radio)',
+      rtl_fm: 'rtl_fm (FM radio)',
+      redsea: 'redesa (FM RDS)',
       soloist: 'soloist (Spotify)',
       snapclient: 'snapclient (multiroom, client)',
       snapserver: 'snapserver (multiroom, local server)',

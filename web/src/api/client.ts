@@ -3,7 +3,7 @@
  * Les types reflètent la sérialisation serde du serveur (champs snake_case).
  */
 
-export type SourceKind = 'dab' | 'spotify' | 'radio' | 'podcast' | 'bluetooth' | 'multiroom' | 'airplay'
+export type SourceKind = 'dab' | 'fm' | 'spotify' | 'radio' | 'podcast' | 'bluetooth' | 'multiroom' | 'airplay'
 
 export interface SourceStatus {
   kind: SourceKind
@@ -20,6 +20,19 @@ export interface AppConfig {
   active_source: SourceKind
   volume: number
   dab_channel: string
+  /** Radio FM : dernière fréquence accordée (MHz). */
+  fm_freq_mhz: number
+  /** Radio FM : presets persistés (nom + fréquence). */
+  fm_presets: FmPreset[]
+  /** Radio FM : constante de désaccentuation (µs, 50 ou 75). */
+  fm_deemphasis_us: number
+  /** Radio FM : bornes de la bande (MHz). */
+  fm_min_freq_mhz: number
+  fm_max_freq_mhz: number
+  /** Radio FM : chemins des outils (rtl-sdr, redesa, pw-play). */
+  fm_rtl_fm_path: string
+  fm_redsea_path: string
+  fm_player_path: string
   snapserver_host: string | null
   snapserver_port: number
   snapclient_path: string
@@ -112,7 +125,7 @@ export function updateBootConfig(patch: {
   })
 }
 
-export const SOURCE_ORDER: SourceKind[] = ['dab', 'spotify', 'radio', 'podcast', 'bluetooth', 'multiroom', 'airplay']
+export const SOURCE_ORDER: SourceKind[] = ['dab', 'fm', 'spotify', 'radio', 'podcast', 'bluetooth', 'multiroom', 'airplay']
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init)
@@ -614,6 +627,66 @@ export function addDabFavorite(favorite: DabFavorite): Promise<DabFavorite[]> {
 
 export function removeDabFavorite(channel: string, sid: string): Promise<DabFavorite[]> {
   return requestJson<DabFavorite[]>(`/api/dab/favorites/${encodeURIComponent(channel)}/${encodeURIComponent(sid)}`, {
+    method: 'DELETE',
+  })
+}
+
+// --- Radio FM (RTL-SDR) ---
+
+export interface FmRds {
+  /** Code d'identification du programme (ex. « 0xD3C2 »). */
+  pi: string | null
+  /** Nom du programme (PS) — null tant que rien n'est décodé. */
+  ps: string | null
+  /** Texte dynamique (RadioText). */
+  radiotext: string | null
+  /** Type de programme (PTY). */
+  prog_type: string | null
+}
+
+export interface FmStatus {
+  running: boolean
+  freq_mhz: number
+  /** Décodage stéréo actif (mono tant que le DSP stéréo n'est pas là). */
+  stereo: boolean
+  /** Dernier état RDS consolidé (champs null sans décodage ou sans redesa). */
+  rds: FmRds
+  /** redesa est-il installé ? (sinon : FM sans métadonnées) */
+  rds_available: boolean
+  error: string | null
+}
+
+export interface FmPreset {
+  name: string
+  /** Fréquence en MHz (ex. 98.5). */
+  freq_mhz: number
+}
+
+export function fetchFmStatus(): Promise<FmStatus> {
+  return requestJson<FmStatus>('/api/fm')
+}
+
+/** Accorde la fréquence et joue (exclusivité des sources côté serveur). */
+export function startFm(freqMhz?: number): Promise<FmStatus> {
+  return postJson<FmStatus>('/api/fm', { freq_mhz: freqMhz ?? null })
+}
+
+/** Arrête la réception (le dongle RTL-SDR est libéré). */
+export function stopFm(): Promise<FmStatus> {
+  return requestJson<FmStatus>('/api/fm', { method: 'DELETE' })
+}
+
+export function fetchFmPresets(): Promise<FmPreset[]> {
+  return requestJson<FmPreset[]>('/api/fm/presets')
+}
+
+/** Ajoute un preset ou met à jour sa fréquence (le nom est la clé). */
+export function addFmPreset(preset: FmPreset): Promise<FmPreset[]> {
+  return postJson<FmPreset[]>('/api/fm/presets', preset)
+}
+
+export function removeFmPreset(name: string): Promise<FmPreset[]> {
+  return requestJson<FmPreset[]>(`/api/fm/presets/${encodeURIComponent(name)}`, {
     method: 'DELETE',
   })
 }

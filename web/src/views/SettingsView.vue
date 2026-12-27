@@ -28,6 +28,8 @@ const { t } = useI18n({ useScope: 'global' })
  * Le libellé affiché vient du catalogue i18n (settings.toolNames.<id>). */
 const FIELDS = [
   { id: 'welle_cli', key: 'welle_cli_path' },
+  { id: 'rtl_fm', key: 'fm_rtl_fm_path' },
+  { id: 'redsea', key: 'fm_redsea_path' },
   { id: 'soloist', key: 'soloist_path' },
   { id: 'snapclient', key: 'snapclient_path' },
   { id: 'snapserver', key: 'snapserver_path' },
@@ -38,6 +40,8 @@ type PathKey = (typeof FIELDS)[number]['key']
 
 const paths = reactive<Record<PathKey, string>>({
   welle_cli_path: '',
+  fm_rtl_fm_path: '',
+  fm_redsea_path: '',
   soloist_path: '',
   snapclient_path: '',
   snapserver_path: '',
