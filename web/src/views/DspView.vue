@@ -141,6 +141,13 @@ const engineIsCamilla = computed(() => dsp.value?.engine === 'camilladsp')
  * de reprise restent visibles même après un passage par le moteur
  * interne : le drapeau persiste côté serveur). */
 const advancedMode = computed(() => dsp.value?.advanced ?? false)
+/** Courbe verrouillée : sauvegarde ou application en cours, ou mode
+ * avancé — les poignées ne sont pas déplaçables (gardes
+ * pointer/molette + retour visuel : badge, canvas atténué,
+ * poignées grisées). */
+const curveLocked = computed(
+  () => dspBusy.value || (dsp.value?.applying ?? false) || advancedMode.value,
+)
 
 // --- Installation de camillaDSP (sans root, depuis la release piondes) ---
 
@@ -742,7 +749,7 @@ const draggingBand = ref<number | null>(null)
 
 function onCurvePointerDown(event: PointerEvent) {
   const canvas = curveCanvas.value
-  if (!canvas || advancedMode.value || dspBusy.value || dsp.value?.applying) return
+  if (!canvas || curveLocked.value) return
   const rect = canvas.getBoundingClientRect()
   const x = event.clientX - rect.left
   const y = event.clientY - rect.top
@@ -785,7 +792,7 @@ function onCurvePointerUp(event: PointerEvent) {
 
 /** Molette sur une poignée : ajuste le facteur de qualité. */
 function onCurveWheel(event: WheelEvent) {
-  if (advancedMode.value || dspBusy.value || dsp.value?.applying) return
+  if (curveLocked.value) return
   const canvas = curveCanvas.value
   if (!canvas) return
   const rect = canvas.getBoundingClientRect()
@@ -870,7 +877,12 @@ function drawCurve() {
     if (!handle) return
     ctx.beginPath()
     ctx.arc(handle.x, handle.y, draggingBand.value === index ? 9 : 7, 0, 2 * Math.PI)
-    ctx.fillStyle = draggingBand.value === index ? '#fbbf24' : '#34d399'
+    // Verrouillées (sauvegarde/application/mode avancé) : grisées.
+    ctx.fillStyle = curveLocked.value
+      ? '#475569'
+      : draggingBand.value === index
+        ? '#fbbf24'
+        : '#34d399'
     ctx.fill()
     ctx.strokeStyle = '#052e16'
     ctx.lineWidth = 1.5
@@ -879,6 +891,7 @@ function drawCurve() {
 }
 
 watch([dspBands, dspPreamp], drawCurve, { deep: true })
+watch(curveLocked, drawCurve)
 
 onMounted(async () => {
   await loadDsp()
@@ -1157,11 +1170,20 @@ onUnmounted(() => {
     </div>
 
     <div class="mt-4 flex flex-col gap-1">
-      <span class="text-xs text-slate-400">{{ t('dsp.curve') }}</span>
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="text-xs text-slate-400">{{ t('dsp.curve') }}</span>
+        <span
+          v-if="curveLocked"
+          class="animate-pulse text-xs text-amber-400"
+        >
+          {{ t('dsp.curveLocked') }}
+        </span>
+      </div>
       <span class="text-xs text-slate-500">{{ t('dsp.curveHint') }}</span>
       <canvas
         ref="curveCanvas"
-        class="h-40 w-full cursor-crosshair touch-none rounded border border-slate-800 bg-slate-950 sm:h-56"
+        class="h-40 w-full touch-none rounded border border-slate-800 bg-slate-950 sm:h-56"
+        :class="curveLocked ? 'cursor-not-allowed opacity-50' : 'cursor-crosshair'"
         :aria-label="t('dsp.curve')"
         @pointerdown="onCurvePointerDown"
         @pointermove="onCurvePointerMove"
