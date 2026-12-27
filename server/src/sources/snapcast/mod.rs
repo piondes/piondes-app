@@ -1054,7 +1054,7 @@ pub fn is_hardware_sink(name: &str) -> bool {
 /// `piondes_dsp` quand l'égaliseur est actif (l'audio multiroom
 /// repasserait dans la chaîne de filtrage, et en mode partage
 /// rebouclerait aussi vers le snapserver).
-async fn hardware_sink(previous: Option<String>) -> Option<String> {
+pub(crate) async fn hardware_sink(previous: Option<String>) -> Option<String> {
     if let Some(previous) = previous {
         if is_hardware_sink(&previous) {
             return Some(previous);

@@ -1,9 +1,10 @@
-//! Routes REST de l'égaliseur DSP (sink module-filter-chain PipeWire).
-//!
-//! L'application (activation ou changement de bandes/préampli/IR)
-//! redémarre la session PipeWire : quelques secondes de coupure audio,
-//! orchestrées en tâche de fond — la réponse renvoie l'état immédiat,
-//! la fin est poussée par l'événement WebSocket `dsp_changed`.
+//! Routes REST de l'égaliseur DSP — deux moteurs (champ `engine`) :
+//! « internal » (module-filter-chain PipeWire, chaque application
+//! redémarre la session) et « camilladsp » (processus camillaDSP,
+//! application **à chaud** par son API WebSocket, sans coupure).
+//! Dans les deux cas, l'application tourne en tâche de fond : la
+//! réponse renvoie l'état immédiat, la fin est poussée par
+//! l'événement WebSocket `dsp_changed`.
 
 use axum::{
     extract::{DefaultBodyLimit, Path, State},
@@ -46,9 +47,14 @@ pub(crate) async fn dsp_status(State(state): State<AppState>) -> Json<DspStatus>
 /// et/ou bandes.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct DspPatch {
-    /// Active (true) ou désactive (false) le DSP — restart PipeWire.
+    /// Active (true) ou désactive (false) le DSP.
     #[serde(default)]
     pub enabled: Option<bool>,
+    /// Moteur de filtrage : « internal » (module-filter-chain,
+    /// défaut) ou « camilladsp » (changements à chaud, sans coupure).
+    /// Un changement de moteur ré-applique le DSP.
+    #[serde(default)]
+    pub engine: Option<String>,
     /// Préampli en dB (-24 à +24).
     #[serde(default)]
     pub preamp: Option<f32>,
@@ -66,11 +72,12 @@ pub struct DspPatch {
     path = "/api/dsp",
     tag = "dsp",
     request_body = DspPatch,
-    description = "Active/désactive l'égaliseur, règle le préampli, le convolveur IR ou remplace \
-        les bandes. L'application redémarre la session PipeWire (quelques secondes de coupure \
-        audio) : elle est lancée en tâche de fond, la fin est notifiée par l'événement WebSocket \
-        `dsp_changed`. L'activation exige au moins une bande active, un préampli non nul ou une \
-        impulse.",
+    description = "Active/désactive l'égaliseur, choisit le moteur (`engine` : internal ou \
+        camilladsp), règle le préampli, le convolveur IR ou remplace les bandes. Avec le moteur \
+        interne l'application redémarre la session PipeWire (quelques secondes de coupure, en \
+        tâche de fond, fin notifiée par `dsp_changed`) ; avec camillaDSP les changements \
+        s'appliquent à chaud. L'activation exige au moins une bande active, un préampli non nul \
+        ou une impulse.",
     responses(
         (status = 200, description = "Configuration enregistrée, application lancée", body = DspStatus),
         (status = 400, description = "Champs invalides ou rien à appliquer"),
@@ -89,6 +96,17 @@ pub(crate) async fn dsp_update(
                 needs_apply = true;
             }
             config.dsp_enabled = enabled;
+        }
+        if let Some(engine) = patch.engine.as_deref() {
+            if engine != "internal" && engine != "camilladsp" {
+                return Err(ApiError::Invalid(String::from(
+                    "engine doit être « internal » ou « camilladsp »",
+                )));
+            }
+            if engine != config.dsp_engine {
+                needs_apply = true;
+            }
+            config.dsp_engine = engine.to_string();
         }
         if let Some(preamp) = patch.preamp {
             if config.dsp_enabled && preamp != config.dsp_preamp {

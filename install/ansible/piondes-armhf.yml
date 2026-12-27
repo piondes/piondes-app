@@ -6,6 +6,8 @@
 # arm32 (cf. INSTALL.md §4.1, commentaires « 32 bits »). Convient aux
 # Raspberry Pi 2 (armhf) — les cartes armhf tierces à base d'armv7
 # (Banana Pi, Orange Pi…) passent aussi par ce playbook.
+# camillaDSP (moteur DSP avancé) : non installé — pas de prébuilt
+# pipewire armv7 publié ; le Pi 2 garde le moteur DSP interne.
 #
 # Usage :
 #   ansible-playbook -i <ip-du-pi>, install/ansible/piondes-armhf.yml \

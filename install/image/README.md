@@ -59,6 +59,7 @@ L'équivalent du playbook Ansible (`install/ansible/` — non modifié) :
 | PipeWire, mpv, BlueZ, Avahi | apt (dans le chroot) | paquets |
 | snapclient + snapserver v0.35.0 | release GitHub snapcast, `.deb` with-pipewire | paquets |
 | soloist (Spotify Connect) | **non embarqué** — terms Spotify : « Do not redistribute Spotify Soloist archives or binaries directly », et builds expirant 90 jours après leur build | téléchargé depuis la page Spotify de l'interface (ou install.sh/playbook) |
+| camillaDSP v4.1.3 (moteur DSP avancé) | release GitHub camilladsp, prébuilt pipewire **aarch64 uniquement** (aucun build armv7 pipewire publié : le Pi 2 garde le moteur DSP interne) | binaire |
 | welle-cli v2.7 | sources welle.io | compilé dans le chroot (flags armhf : retrait `MPG123_NO_LARGENAME` + `-D_FILE_OFFSET_BITS=64`) |
 | shairport-sync 5.9 | sources | compilé `--with-pipewire` (le paquet Debian n'a pas ce backend) |
 | piondes | release GitHub de ce dépôt | binaire |

@@ -259,7 +259,12 @@ fn is_stale_child(argv: &[String], config: &Config, config_dir: &Path) -> bool {
     if argv0 == &config.airplay_binary && argv_has_pair(argv, "-o", "pipewire") {
         return true;
     }
-    false
+    // camillaDSP : binaire configuré et configuration écrite par
+    // PiOndes dans son répertoire — un camillaDSP lancé à la main
+    // avec sa propre config est épargné.
+    let expected_camilla = config_dir.join("camilladsp").join("camilladsp.yml");
+    argv0 == &config.camilladsp_path
+        && argv_has_pair(argv, "-c", expected_camilla.to_string_lossy().as_ref())
 }
 
 #[cfg(test)]

@@ -24,6 +24,10 @@
 #    (https://developer.spotify.com) : il n'est pas redistribuable et ne peut
 #    pas être récupéré par ce script. Le déposer dans /usr/local/bin/ (défaut de la
 #    configuration piondes, modifiable dans l'UI).
+#  - camillaDSP (moteur DSP avancé, optionnel) : prébuilt backend PipeWire
+#    sur https://github.com/HEnquist/camilladsp/releases (camilladsp-linux-
+#    pipewire-{aarch64,amd64}.tar.gz) à déposer dans /usr/local/bin/ —
+#    l'égaliseur fonctionne sans lui (moteur interne PipeWire).
 #  - welle-cli : pas de paquet Raspberry Pi OS officiel, il faut le compiler
 #    depuis les sources (https://github.com/AlbrechtL/welle.io) :
 #      cmake -B build -DBUILD_WELLE_IO=OFF && cmake --build build

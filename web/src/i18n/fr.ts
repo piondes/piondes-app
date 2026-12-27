@@ -71,8 +71,17 @@ export default {
   dsp: {
     title: 'DSP — égaliseur',
     hint:
-      'Égaliseur paramétrique appliqué à toutes les sources par un sink PipeWire (module-filter-chain, biquads natifs). Désactivé par défaut.',
+      'Égaliseur paramétrique appliqué à toutes les sources. Deux moteurs : interne (sink PipeWire module-filter-chain) ou camillaDSP (avancé, application à chaud). Désactivé par défaut.',
     enableLabel: 'Activer le DSP',
+    engineLabel: 'Moteur de filtrage :',
+    engineInternal: 'Interne (PipeWire)',
+    engineCamilla: 'camillaDSP (avancé)',
+    camillaHotApply:
+      'Moteur camillaDSP : les changements de bandes s’appliquent à chaud, sans coupure audio.',
+    camillaRunning: 'camillaDSP en route',
+    camillaIdle: 'camillaDSP installé, arrêté',
+    camillaMissing:
+      'camillaDSP introuvable — installez-le (image PiOndes, playbook Ansible ou release GitHub) ou gardez le moteur interne.',
     cutWarning:
       'Attention : chaque activation ou modification coupe le son environ 3 secondes (redémarrage de la session PipeWire).',
     applying: 'Application en cours (redémarrage de PipeWire)…',

@@ -10,7 +10,11 @@ mod process;
 mod sources;
 mod stale;
 
-use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use tokio::sync::{broadcast, RwLock};
 use tracing_subscriber::EnvFilter;
@@ -87,11 +91,21 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         config_path.clone(),
         event_tx.clone(),
     ));
+    let camilla = Arc::new(dsp::camilla::CamillaManager::new(
+        config.clone(),
+        config_path
+            .parent()
+            .map(Path::new)
+            .unwrap_or(Path::new("."))
+            .to_path_buf(),
+        event_tx.clone(),
+    ));
     let dsp = Arc::new(dsp::DspManager::new(
         config.clone(),
         event_tx.clone(),
         spotify.clone(),
         multiroom.clone(),
+        camilla.clone(),
     ));
     // Bibliothèque de podcasts : abonnements RSS/Atom persistés dans le
     // répertoire de configuration (podcasts.json + progression + file).
@@ -387,6 +401,8 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!("arrêt : libération des processus enfants");
     state.dab.stop().await;
     state.spotify.stop().await;
+    // camillaDSP (moteur DSP avancé) : processus + sink virtuel.
+    state.dsp.shutdown().await;
     state.radio.stop_playback().await;
     // Le partage coupe AVANT le client : le sink virtuel est déchargé et
     // le sink matériel restauré.
