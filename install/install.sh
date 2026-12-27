@@ -60,13 +60,15 @@ REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 echo "=== Installation de PiOndes pour l'utilisateur ${INSTALL_USER} ==="
 
-# 1. Paquets système : pile audio, Bluetooth.
+# 1. Paquets système : pile audio, Bluetooth, outils RTL-SDR (rtl_fm,
+#    rtl_power : radio FM).
 sudo apt-get update
 sudo apt-get install -y \
   pipewire pipewire-audio wireplumber pulseaudio-utils \
   libspa-0.2-bluetooth \
   bluez rfkill \
-  libusb-1.0-0 usbutils
+  libusb-1.0-0 usbutils \
+  rtl-sdr
 
 # 2. Règle udev pour l'accès au dongle RTL-SDR sans root.
 echo "SUBSYSTEM==\"usb\", ATTRS{idVendor}==\"0bda\", ATTRS{idProduct}==\"2838\", MODE=\"0660\", GROUP=\"plugdev\"" \

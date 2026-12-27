@@ -19,7 +19,7 @@ For the general architecture, see the [README](README.md).
 | Item | Role | Required |
 |---|---|---|
 | Raspberry Pi 2 to 5 (prebuilt image) — other ARM boards: Debian 13 Trixie 32/64-bit OS | host | yes |
-| RTL-SDR RTL2832U dongle (e.g. RTL2832U + R820T2) | DAB+ radio | for DAB+ |
+| RTL-SDR RTL2832U dongle (e.g. RTL2832U + R820T2) | DAB+ and FM radio (shared, one at a time) | for DAB+/FM |
 | I2S DAC HAT (HiFiBerry, IQaudio, Allo…) | quality audio output | recommended |
 | Spotify Premium account | Spotify Connect | for Spotify |
 | An existing Snapcast server | multiroom | for multiroom |
@@ -159,12 +159,15 @@ user), `piondes_reboot` (final Pi reboot, default `false`).
 The playbook performs, in order:
 
 - **system packages**: upgrades, PipeWire + WirePlumber, BlueZ and
-  A2DP codecs (`libspa-0.2-bluetooth`), `mpv`, USB tools, rfkill;
+  A2DP codecs (`libspa-0.2-bluetooth`), `mpv`, USB tools, rfkill,
+  `rtl-sdr` (rtl_fm + rtl_power, FM radio);
 - **udev rule** for rootless access to the RTL-SDR dongle;
 - **Snapcast** (GitHub v0.35.0 `.deb` with PipeWire, arm64 or armhf);
 - **Soloist** (official Spotify CDN tarball, arm64 or arm32);
 - **welle-cli**: clones welle.io v2.7, applies the armhf compilation
   patch and flags (required on armhf — see §4.2), builds;
+- **redesa** (FM RDS): clones windytan/redsea v1.3.1, builds with
+  meson — optional at runtime (FM works without RDS metadata);
 - **piondes server**: GitHub release by default, or `piondes_binary`,
   or compiled on the Pi (`-e piondes_release=`);
 - **install.sh**: initial configuration
@@ -182,8 +185,12 @@ The playbook performs, in order:
    code, served on `/api-docs/openapi.json`).
 2. Settings page: every installed tool must show "Installed".
 3. Working global volume (slider, top right): PipeWire is operational.
-4. DAB+ page: run a band III scan, add favourites.
-5. Multiroom page: start the local server, enable sharing — the Pi's
+4. DAB+ page: run the scan, add favourites.
+5. FM page: tune a local station (87.5–108 MHz, 100 kHz steps) —
+   the RTL-SDR dongle is shared with DAB+ (one at a time); with
+   **redesa** installed, the station name (RDS) shows up after a few
+   seconds. A band scan (`rtl_power`) finds the receivable stations.
+6. Multiroom page: start the local server, enable sharing — the Pi's
    audio is pushed to the other rooms.
 
 ### 2.4 Control: UNDOK and AI agents (MCP)
@@ -260,6 +267,7 @@ manual binary update.
 | No logs with `journalctl -u piondes` | piondes is a **user** unit: use `journalctl --user -u piondes -f` (as the installing user). Logs lost on reboot? persistent journal: `sudo mkdir -p /var/log/journal && sudo systemctl restart systemd-journald` (install.sh does it) |
 | A source stays "Unavailable" | Settings page: is the tool path correct? "Missing" badge? |
 | DAB+ receives nothing | Antenna connected? `journalctl --user -u piondes`; does the dongle show up in `lsusb`? |
+| FM fails to start or stays silent | Same dongle as DAB+: is DAB+ not already playing? Antenna connected (FM broadcast needs a decent one)? `rtl_fm` present (`apt install rtl-sdr`)? Is `rtl_fm` visible in Settings → tools? |
 | No sound although playback progresses | DAC active? `pactl info` and `pactl list short sinks`; is the config.txt setting applied (reboot)? |
 | Cannot write config.txt from the UI | Does `/etc/sudoers.d/piondes` exist? re-run `install/install.sh` |
 | Snapcast connects then drops | Latency too low on Wi-Fi: raise it on the Multiroom page |
@@ -284,6 +292,8 @@ sudo apt update && sudo apt full-upgrade -y
 sudo apt install --no-install-recommends pipewire pipewire-alsa pipewire-pulse wireplumber
 sudo apt install libspa-0.2-bluetooth
 sudo apt install -y rfkill
+# RTL-SDR tools (FM radio: rtl_fm, rtl_power)
+sudo apt install -y rtl-sdr
 
 # Snapcast (GitHub .deb with PipeWire)
 # 32-bit: replace arm64 with armhf below
@@ -345,6 +355,19 @@ sudo install -m 0755 build/welle-cli /usr/local/bin/welle-cli
 Plug the RTL-SDR dongle, then check in the interface (DAB+ page) that
 the source shows as "available" — the Settings page also shows each
 tool's availability.
+
+#### redesa (FM RDS) by hand
+
+Optional: without it, FM works without station names. Small meson
+build, dependencies all in Trixie:
+
+```sh
+sudo apt install -y meson ninja-build libliquid-dev libsndfile1-dev nlohmann-json3-dev
+git clone https://github.com/windytan/redsea.git
+cd redsea && git checkout v1.3.1
+meson setup build && ninja -C build
+sudo install -m 0755 build/redesa /usr/local/bin/redesa
+```
 
 ### 4.3 Installing PiOndes without cross-compilation
 

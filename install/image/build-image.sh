@@ -20,6 +20,7 @@
 #     de MPG123_NO_LARGENAME + -D_FILE_OFFSET_BITS=64) ;
 #   - redesa v1.3.1 (RDS FM) : compilé dans le chroot (meson) —
 #     optionnel au runtime : sans lui, la FM marche sans métadonnées ;
+#   - rtl_fm + rtl_power (radio FM) : paquet rtl-sdr ;
 #   - shairport-sync 5.9 : compilé --with-pipewire (le paquet Debian
 #     n'a pas le backend PipeWire) ;
 #   - binaire piondes (release GitHub) ;
@@ -237,10 +238,12 @@ export DEBIAN_FRONTEND=noninteractive
 
 echo "--> chroot : paquets (pile audio + dépendances de compilation)"
 apt-get update
-# Pile audio et runtime (liste du playbook, INSTALL_FR.md §4.1).
+# Pile audio et runtime (liste du playbook, INSTALL_FR.md §4.1) —
+# rtl-sdr apporte rtl_fm et rtl_power (radio FM).
 apt-get install -y --no-install-recommends \\
   pipewire pipewire-alsa pipewire-pulse wireplumber libspa-0.2-bluetooth \\
-  rfkill mpv bluez avahi-daemon curl git ca-certificates xxd plocate
+  rfkill mpv bluez avahi-daemon curl git ca-certificates xxd plocate \\
+  rtl-sdr
 # Dépendances de compilation de welle-cli, redesa et shairport-sync
 # (purge ensuite : l'image reste légère).
 apt-get install -y --no-install-recommends \\

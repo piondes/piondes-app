@@ -57,6 +57,7 @@ L'équivalent du playbook Ansible (`install/ansible/` — non modifié) :
 |---|---|---|
 | Raspberry Pi OS Lite Trixie | téléchargement officiel, SHA256 pinné | base |
 | PipeWire, mpv, BlueZ, Avahi | apt (dans le chroot) | paquets |
+| rtl_fm + rtl_power (radio FM) | paquet `rtl-sdr` | apt |
 | snapclient + snapserver v0.35.0 | release GitHub snapcast, `.deb` with-pipewire | paquets |
 | soloist (Spotify Connect) | **non embarqué** — terms Spotify : « Do not redistribute Spotify Soloist archives or binaries directly », et builds expirant 90 jours après leur build | téléchargé depuis la page Spotify de l'interface (ou install.sh/playbook) |
 | camillaDSP (moteur DSP avancé) | **non embarqué** — release camilladsp-v* du dépôt piondes (aarch64, armv7, x86_64, backend PipeWire) | téléchargé depuis la vue DSP de l'interface (bouton « Installer camillaDSP », ~/.local/bin, sans root) |
