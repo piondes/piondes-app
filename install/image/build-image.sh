@@ -18,6 +18,8 @@
 #     interne (module-filter-chain) reste le défaut ;
 #   - welle-cli v2.7 : compilé dans le chroot (flags armhf : retrait
 #     de MPG123_NO_LARGENAME + -D_FILE_OFFSET_BITS=64) ;
+#   - redesa v1.3.1 (RDS FM) : compilé dans le chroot (meson) —
+#     optionnel au runtime : sans lui, la FM marche sans métadonnées ;
 #   - shairport-sync 5.9 : compilé --with-pipewire (le paquet Debian
 #     n'a pas le backend PipeWire) ;
 #   - binaire piondes (release GitHub) ;
@@ -58,7 +60,7 @@ BASE_ARMHF_URL="https://downloads.raspberrypi.com/raspios_lite_armhf/images/rasp
 BASE_ARMHF_SHA256="d9ead21a4e8d4109a37811b0a84594fc3c0dc095805943cc6a958d0da79a6dee"
 
 # Marge ajoutée à la partition rootfs pour le build (paquets +
-# compilation de welle-cli et shairport-sync), rendue après.
+# compilation de welle-cli, redesa et shairport-sync), rendue après.
 GROW_GIB=4
 
 # Binaires préconstruits — mêmes sources que les playbooks.
@@ -69,6 +71,8 @@ WELLE_REPO="https://github.com/AlbrechtL/welle.io.git"
 # camillaDSP », release camilladsp-v* du dépôt piondes : aarch64,
 # armv7 et x86_64), sans droit root.
 WELLE_VERSION="v2.7"
+REDSEA_REPO="https://github.com/windytan/redsea.git"
+REDSEA_VERSION="v1.3.1"
 SHAIRPORT_REPO="https://github.com/mikebrady/shairport-sync.git"
 SHAIRPORT_VERSION="5.9"
 
@@ -237,15 +241,16 @@ apt-get update
 apt-get install -y --no-install-recommends \\
   pipewire pipewire-alsa pipewire-pulse wireplumber libspa-0.2-bluetooth \\
   rfkill mpv bluez avahi-daemon curl git ca-certificates xxd plocate
-# Dépendances de compilation de welle-cli et shairport-sync (purge
-# ensuite : l'image reste légère).
+# Dépendances de compilation de welle-cli, redesa et shairport-sync
+# (purge ensuite : l'image reste légère).
 apt-get install -y --no-install-recommends \\
   build-essential cmake pkg-config autoconf automake libtool \\
   libasound2-dev libfaad-dev libmpg123-dev libfftw3-dev librtlsdr-dev \\
   libusb-1.0-0-dev mesa-common-dev libglu1-mesa-dev libpulse-dev \\
   libsoapysdr-dev libairspy-dev libmp3lame-dev \\
   libssl-dev libpopt-dev libdaemon-dev libavahi-client-dev libconfig-dev \\
-  libsndfile-dev libpipewire-0.3-dev
+  libsndfile-dev libpipewire-0.3-dev \\
+  meson ninja-build libliquid-dev nlohmann-json3-dev
 
 echo "--> chroot : snapclient + snapserver (.deb with-pipewire)"
 curl -fsSL --retry 3 -o /tmp/snapclient.deb "${SNAPCLIENT_DEB}"
@@ -279,6 +284,12 @@ cat >> "$ROOT_MNT/tmp/piondes-image-install.sh" <<EOF
 cmake --build /usr/local/src/welle.io/build -j\$(nproc)
 install -m 0755 /usr/local/src/welle.io/build/welle-cli /usr/local/bin/welle-cli
 
+echo "--> chroot : redesa ${REDSEA_VERSION} (RDS FM, meson)"
+git clone --depth 1 --branch "${REDSEA_VERSION}" "${REDSEA_REPO}" /usr/local/src/redsea
+meson setup /usr/local/src/redsea-build /usr/local/src/redsea
+ninja -C /usr/local/src/redsea-build
+install -m 0755 /usr/local/src/redsea-build/redesa /usr/local/bin/redesa
+
 echo "--> chroot : shairport-sync ${SHAIRPORT_VERSION} (backend PipeWire)"
 git clone --depth 1 --branch "${SHAIRPORT_VERSION}" "${SHAIRPORT_REPO}" /usr/local/src/shairport-sync
 cd /usr/local/src/shairport-sync
@@ -293,7 +304,7 @@ make -j\$(nproc)
 make install
 
 echo "--> chroot : nettoyage"
-rm -rf /usr/local/src/welle.io /usr/local/src/shairport-sync
+rm -rf /usr/local/src/welle.io /usr/local/src/shairport-sync /usr/local/src/redsea /usr/local/src/redsea-build
 rm -f /tmp/snapclient.deb /tmp/snapserver.deb
 apt-get purge -y \\
   build-essential cmake pkg-config autoconf automake libtool git \\
@@ -301,7 +312,8 @@ apt-get purge -y \\
   libusb-1.0-0-dev mesa-common-dev libglu1-mesa-dev libpulse-dev \\
   libsoapysdr-dev libairspy-dev libmp3lame-dev \\
   libssl-dev libpopt-dev libdaemon-dev libavahi-client-dev libconfig-dev \\
-  libsndfile-dev libpipewire-0.3-dev
+  libsndfile-dev libpipewire-0.3-dev \\
+  meson ninja-build libliquid-dev nlohmann-json3-dev
 apt-get autoremove -y
 apt-get clean
 rm -rf /var/lib/apt/lists/*
