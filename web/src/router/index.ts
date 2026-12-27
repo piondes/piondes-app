@@ -22,6 +22,11 @@ const router = createRouter({
       component: () => import('../views/DabView.vue'),
     },
     {
+      path: '/fm',
+      name: 'fm',
+      component: () => import('../views/FmView.vue'),
+    },
+    {
       path: '/spotify',
       name: 'spotify',
       component: () => import('../views/SpotifyView.vue'),
