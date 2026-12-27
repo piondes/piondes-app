@@ -89,6 +89,10 @@ pub(crate) async fn dsp_update(
     Json(patch): Json<DspPatch>,
 ) -> Result<Json<DspStatus>, ApiError> {
     let mut needs_apply = false;
+    // Avant le lock d'écriture : la présence du binaire camillaDSP lit
+    // la configuration (chemin `camilladsp_path`) — l'appeler sous le
+    // lock écrivain serait un interblocage.
+    let camilla_installed = state.dsp.camilla_installed().await;
     {
         let mut config = state.config.write().await;
         if let Some(enabled) = patch.enabled {
@@ -101,6 +105,16 @@ pub(crate) async fn dsp_update(
             if engine != "internal" && engine != "camilladsp" {
                 return Err(ApiError::Invalid(String::from(
                     "engine doit être « internal » ou « camilladsp »",
+                )));
+            }
+            // Sans binaire camillaDSP sur le système, le moteur est
+            // inutilisable : refuser le choix AVANT la persistance —
+            // la configuration ne doit jamais rester sur un moteur
+            // qui ne peut pas s'activer (image armhf, install.sh sans
+            // le prébuilt).
+            if engine == "camilladsp" && !camilla_installed {
+                return Err(ApiError::Invalid(String::from(
+                    "camillaDSP n'est pas installé sur ce système (camilladsp_path introuvable) — le moteur interne reste disponible",
                 )));
             }
             if engine != config.dsp_engine {
@@ -364,4 +378,36 @@ pub(crate) async fn dsp_ir_remove(
         .await
         .map_err(|err| ApiError::Invalid(err.to_string()))?;
     Ok(Json(status))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::api::tests::OneShotExt;
+
+    /// Sans binaire camillaDSP sur le système (chemin par défaut
+    /// inexistant), le moteur camillaDSP n'est pas sélectionnable :
+    /// la configuration ne doit jamais rester sur un moteur
+    /// inutilisable (image armhf, installation sans le prébuilt).
+    #[tokio::test]
+    async fn engine_camilladsp_rejected_without_binary() {
+        let state = crate::api::tests::test_state();
+        assert!(
+            !state.dsp.camilla_installed().await,
+            "le chemin camilladsp par défaut ne doit pas exister dans CI"
+        );
+        let response = crate::api::router(state)
+            .oneshot_put_json("/api/dsp", &serde_json::json!({ "engine": "camilladsp" }))
+            .await;
+        assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+    }
+
+    /// Le moteur interne reste sélectionnable sans camillaDSP.
+    #[tokio::test]
+    async fn engine_internal_always_selectable() {
+        let state = crate::api::tests::test_state();
+        let response = crate::api::router(state)
+            .oneshot_put_json("/api/dsp", &serde_json::json!({ "engine": "internal" }))
+            .await;
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+    }
 }

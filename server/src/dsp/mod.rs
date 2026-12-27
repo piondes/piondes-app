@@ -970,6 +970,13 @@ impl DspManager {
         Ok(self.status().await)
     }
 
+    /// Le binaire camillaDSP est-il présent sur le système ? Contrôle
+    /// d'accès du sélecteur de moteur (`PUT /api/dsp`) : sans binaire,
+    /// le moteur camillaDSP n'est pas sélectionnable.
+    pub async fn camilla_installed(&self) -> bool {
+        self.camilla.status().await.installed
+    }
+
     /// Arrêt propre du moteur camillaDSP (shutdown du serveur) :
     /// le processus est tué et le sink virtuel déchargé.
     pub async fn shutdown(&self) {
