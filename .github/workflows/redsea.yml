@@ -111,7 +111,7 @@ jobs:
             "/usr/lib/$TRIPLET/libfec.so" \
             "/usr/lib/$TRIPLET/libfftw3f.so"
 
-      - name: Sources redsea v$REDSEA_VERSION
+      - name: Sources redsea v${{ inputs.version || '1.3.1' }}
         run: |
           git clone --branch "v$REDSEA_VERSION" --depth 1 \
             https://github.com/windytan/redsea.git /src
@@ -181,7 +181,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    name: GitHub Release redsea-v$REDSEA_VERSION
+    name: GitHub Release redsea-v${{ inputs.version || '1.3.1' }}
     needs: build
     # Publication uniquement manuelle : un run déclenché autrement
     # (validation) construit mais ne publie rien.
