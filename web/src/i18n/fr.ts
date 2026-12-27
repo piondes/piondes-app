@@ -123,6 +123,7 @@ export default {
     apoResult: '{bands} bandes reconnues, {skipped} ignorées.',
     curveHint:
       'Glissez une poignée pour régler fréquence et gain ; la molette sur une poignée règle le facteur de qualité.',
+    curveLocked: 'Sauvegarde en cours — poignées verrouillées',
     clipCount: 'Écrêté',
     clipReset: 'Remettre à zéro',
     cpuLoad: 'Charge DSP',

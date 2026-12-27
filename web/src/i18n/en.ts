@@ -129,6 +129,7 @@ export default {
     apoResult: '{bands} bands parsed, {skipped} skipped.',
     curveHint:
       'Drag a handle to set frequency and gain; the mouse wheel over a handle adjusts the quality factor.',
+    curveLocked: 'Saving — handles locked',
     clipCount: 'Clipped',
     clipReset: 'Reset',
     cpuLoad: 'DSP load',
