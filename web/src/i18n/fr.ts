@@ -277,6 +277,7 @@ export default {
       'Accordez une fréquence puis mémorisez-la : elle survivra aux redémarrages.',
     rdsUnavailable:
       'RDS indisponible : redsea n’est pas installé — la radio fonctionne, sans nom de station ni texte dynamique.',
+    installRedsea: 'Installer redsea (RDS)',
     stereo: 'Stéréo',
     mono: 'Mono',
     scan: 'Scanner la bande FM',

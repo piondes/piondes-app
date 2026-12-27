@@ -13,8 +13,14 @@
   dongle (503 honnête).
 - **Phase 2 (IHM)** : `FmView.vue` (`/fm`), store pinia, carte source
   à l'accueil, chemins rtl_fm/redsea dans Réglages, i18n FR+EN.
-- **Phase 3 (RDS)** : redsea v1.3.1 compilé dans l'image (job meson,
-  purge des deps) et les deux playbooks — optionnel au runtime.
+- **Phase 3 (RDS)** : initialement « redsea compilé dans l'image
+  et les playbooks » — **remplacé en cours de route** par la
+  livraison multiarch : workflow `redsea.yml` (binaires
+  aarch64/armv7/x86_64, liquid-dsp/fec/fftw liés statiquement,
+  release `redsea-v*` du dépôt piondes) et bouton « Installer
+  redsea » dans la vue FM (`~/.local/bin`, sans root) ; plus de
+  compilation dans l'image/playbooks, seule `libsndfile1` reste
+  requise au runtime.
 - **Phase 4 (stéréo)** : `FmDecoder` — passe-bande RBJ pilote, PLL,
   démodulation DSB-SC 2·sin(2φ), matrice avec fondu mono/stéréo
   (hystérésis, ~0,5 s), `fm_force_mono`. Vérifié sur MPX synthétique
@@ -129,10 +135,10 @@ coordinateur de sources (`server/src/sources/coordinator.rs`).
    pas par `-M wbfm` : cela éviterait de tout remanier ensuite.
 4. **RDS optionnel** : `redsea` absent → la vue FM affiche la
    fréquence et le niveau, sans métadonnées ; un badge « RDS non
-   disponible » pointe vers l'installation (même esprit que le bouton
-   « Installer camillaDSP », mais ici installation par image/playbook,
-   pas par téléchargement IHM — `redsea` est GPL, redistribuable, donc
-   embarquable).
+   disponible » propose l'installation en un clic (même esprit que le
+   bouton « Installer camillaDSP » : téléchargement depuis l'IHM, binaires
+   de la release `redsea-v*` du dépôt piondes — décision finale, la
+   compilation dans l'image/playbooks a été abandonnée).
 5. **Exclusivité du dongle via le coordinateur** : nouveau
    `SourceKind::Fm` + opérations `FmStart { freq_mhz }`,
    `FmStop`. Le coordinateur arrête déjà toute source exclusive avant
@@ -200,9 +206,13 @@ server/src/sources/fm/
 
 - **Paquet `rtl-sdr`** (runtime) : ajouté à l'image, aux deux playbooks
   et à `install.sh` — quelques centaines de Ko, aucun risque ;
-- **redsea** : compilé dans l'image (job type welle-cli : clone, meson,
-  install, purge des deps de build) et dans les deux playbooks ;
-  **optionnel** au runtime ;
+- **redsea** : **plus compilé** ni dans l'image ni dans les playbooks —
+  workflow GitHub `redsea.yml` (cross-build meson 3 arches,
+  liquid-dsp/fec/fftw liés statiquement, tar.gz + SHA256SUMS, release
+  `redsea-v*`) et module `server/src/sources/fm/install.rs` : bouton
+  « Installer redsea » de la vue FM télécharge le binaire vers
+  `~/.local/bin` (sans root), met à jour `fm_redsea_path` ; seule
+  `libsndfile1` est requise au runtime (image + playbooks) ;
 - pas de dépendance Rust nouvelle (DSP maison, serde déjà là).
 
 ## 4. Phases
@@ -241,8 +251,8 @@ langues.
   exposition dans `/api/fm/status` ;
 - IHM : PS + Radiotext + PTY, badge « RDS indisponible » si redsea
   absent ;
-- build redsea dans l'image + playbooks (+ purge des deps de build
-  dans l'image, cf. welle-cli).
+- ~~build redsea dans l'image + playbooks~~ → remplacé : bouton IHM +
+  release multiarch `redsea-v*` (cf. Phase 3).
 
 **Validation** : sur le Pi, PS et Radiotext d'une station nationale
 cohérents avec ce qu'affiche un récepteur du commerce ; sans redsea,
@@ -271,8 +281,9 @@ locales connues ; le seek s'arrête sur la station suivante.
 
 ### Phase 6 — Déploiement et documentation (branche `docs/fm`)
 
-- paquet `rtl-sdr` + build redsea : image, playbooks aarch64/armhf,
-  `install.sh` ;
+- paquet `rtl-sdr` + `libsndfile1` (runtime redsea) : image, playbooks
+  aarch64/armhf, `install.sh` ; redsea lui-même : bouton IHM
+  (release `redsea-v*`) ;
 - `INSTALL.md` / `INSTALL_FR.md` (prérequis : l'antenne compte en FM
   broadcast, bande 87,5–108, table de dépannage : « FM muette »,
   « dongle occupé par le DAB+ ») ;
@@ -310,11 +321,14 @@ audit des liens, équivalence FR/EN.
 - **i18n** : `en.ts` avec `satisfies typeof fr`, pas `as` ;
 - **Timeouts coordinateur** : `FmStart`/`FmPlay` ≠ 30 s par défaut —
   raisonner par opération ;
-- **image/playbooks armhf et aarch64** : le DSP maison est du Rust pur,
-  zéro divergence de build entre architectures ; seul redsea se
-  compile (meson, deps `any` arch) ;
-- **paquets de build purgés** dans l'image après compilation de
-  redsea (cf. welle-cli), sinon l'image gonfle ;
-- **pas de téléchargement IHM pour redsea** (contrairement à
-  camillaDSP/Soloist) : GPL, donc redistribuable — embarquable dans
-  l'image et les playbooks sans souci de licence.
+- **redsea n'est plus compilé** dans l'image ni les playbooks : le
+  workflow `redsea.yml` le cross-compile pour aarch64/armv7/x86_64
+  (liquid-dsp/fec/fftw liés statiquement, une seule dépendance
+  runtime : libsndfile1) et le publie en release `redsea-v*` du
+  dépôt piondes — installation depuis la vue FM, sans root, comme
+  camillaDSP/Soloist ;
+- **piège cross-build** : linker liquid statique exige de retirer les
+  `.so` de liquid/fec/fftw3f avant meson (le linker résout les `.a`)
+  et d'ajouter `-lfec -lfftw3f` (libliquid.a référence les symboles
+  fec viterbi et fftwf_*) ; guillemets simples obligatoires dans le
+  cross-file meson.

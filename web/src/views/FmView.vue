@@ -161,8 +161,16 @@ const stationName = computed(() => {
       </span>
       <span v-if="freqMhz === null" class="text-xs text-amber-400">{{ t('fm.frequencyInvalid') }}</span>
     </div>
-    <p v-if="fm.status && !fm.status.rds_available" class="mt-3 text-xs text-slate-500">
-      {{ t('fm.rdsUnavailable') }}
+    <p v-if="fm.status && !fm.status.rds_available" class="mt-3 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+      <span>{{ t('fm.rdsUnavailable') }}</span>
+      <button
+        type="button"
+        class="rounded border border-slate-600 px-2 py-0.5 text-xs text-slate-200 hover:border-slate-400 disabled:opacity-50"
+        :disabled="fm.installing"
+        @click="fm.installRedsea()"
+      >
+        {{ fm.installing ? t('common.loading') : t('fm.installRedsea') }}
+      </button>
     </p>
   </section>
 

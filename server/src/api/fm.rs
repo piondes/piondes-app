@@ -20,6 +20,7 @@ pub fn routes() -> Router<AppState> {
                 .delete(fm_scan_cancel),
         )
         .route("/api/fm/seek", post(fm_seek))
+        .route("/api/fm/redsea/install", post(fm_redsea_install))
         .route("/api/fm/presets", get(fm_presets_list).post(fm_preset_add))
         .route("/api/fm/presets/{name}", delete(fm_preset_remove))
 }
@@ -161,6 +162,57 @@ pub(crate) async fn fm_seek(
         _ => Err(ApiError::Unavailable(
             "réponse inattendue du coordinateur de sources".to_string(),
         )),
+    }
+}
+
+// --- Installation de redsea (RDS, sans root) ---
+
+#[utoipa::path(
+    post,
+    path = "/api/fm/redsea/install",
+    tag = "fm",
+    description = "Télécharge redsea depuis la release `redsea-v<version>` du dépôt piondes \
+        (binaires liquid-dsp/fec/fftw liés statiquement, aarch64/armv7/x86_64) et l'installe \
+        vers ~/.local/bin/redsea — aucun droit root requis. Met à jour fm_redsea_path \
+        dans la configuration : le RDS devient disponible.",
+    responses(
+        (status = 200, description = "redsea installé", body = crate::sources::fm::install::RedseaInstallReport),
+        (status = 400, description = "Architecture non supportée"),
+        (status = 503, description = "Téléchargement échoué")
+    )
+)]
+pub(crate) async fn fm_redsea_install(
+    State(state): State<AppState>,
+) -> Result<Json<crate::sources::fm::install::RedseaInstallReport>, ApiError> {
+    let http = crate::sources::podcast::feed::http_client();
+    let path = crate::sources::fm::install::install(&http).await?;
+
+    // Le chemin d'installation (sans root) remplace l'ancien : la
+    // configuration doit suivre et persister.
+    {
+        let mut config = state.config.write().await;
+        config.fm_redsea_path = path.display().to_string();
+        config
+            .save(&state.config_path)
+            .map_err(|err| ApiError::Persist(err.to_string()))?;
+    }
+    let _ = state.events.send(crate::api::ws::Event::ConfigChanged);
+
+    let report = crate::sources::fm::install::RedseaInstallReport {
+        path: path.display().to_string(),
+        version: crate::sources::fm::install::version_of(&path).await,
+    };
+    Ok(Json(report))
+}
+
+impl From<crate::sources::fm::install::RedseaInstallError> for ApiError {
+    fn from(err: crate::sources::fm::install::RedseaInstallError) -> Self {
+        match &err {
+            crate::sources::fm::install::RedseaInstallError::UnsupportedArch(_) => {
+                ApiError::Invalid(err.to_string())
+            }
+            _ => ApiError::Unavailable(err.to_string()),
+        }
     }
 }
 

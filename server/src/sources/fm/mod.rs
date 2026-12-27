@@ -17,6 +17,7 @@
 //! détruirait pilote stéréo et RDS (phase 4 : DSP stéréo maison).
 
 pub mod dsp;
+pub mod install;
 pub mod rds;
 pub mod scan;
 

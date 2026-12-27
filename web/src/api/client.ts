@@ -726,6 +726,20 @@ export function seekFm(up: boolean): Promise<FmStatus> {
   return postJson<FmStatus>('/api/fm/seek', { up })
 }
 
+// --- Installation de redsea (RDS, sans root) ---
+
+export interface RedseaInstallReport {
+  /** Chemin du binaire installé (~/.local/bin/redsea). */
+  path: string
+  /** Version rapportée par `redsea --version`. */
+  version: string | null
+}
+
+/** Télécharge redsea depuis la release piondes, sans root. */
+export function installRedsea(): Promise<RedseaInstallReport> {
+  return postJson<RedseaInstallReport>('/api/fm/redsea/install', {})
+}
+
 // --- Source Spotify (Soloist) ---
 
 export interface SpotifyTrack {

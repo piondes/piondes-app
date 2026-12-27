@@ -1,0 +1,219 @@
+---
+# PiOndes — publication de redsea (décodeur RDS FM) pour les 3 arches.
+#
+# redsea (windytan/redsea, GPL-3.0 : redistribution autorisée) n'est
+# packagé nulle part et ne publie aucun prébuilt : ce workflow le
+# compile pour aarch64 (Pi 3/4/5), armv7 (Pi 2) et x86_64 (machine de
+# dev), et publie les tarballs dans la GitHub Release
+# `redsea-v<version>` du dépôt piondes — l'IHM (bouton « Installer
+# redsea » de la vue FM) y télécharge sans droit root, vers
+# `~/.local/bin`.
+#
+# Cross-compilation : container Debian Trixie (même base que
+# Raspberry Pi OS Trixie — glibc compatible) + multiarch : Debian
+# héberge liquid-dsp, libfec, libsndfile et fftw en arm64/armhf, sans
+# qemu — la compilation est rapide.
+#
+# liquid-dsp, libfec et fftw3f (dépendances de liquid) sont liés
+# STATIQUEMENT : les liens dev `.so` sont retirés avant le build, le
+# linker tombe sur les `.a`, et `-lfec -lfftw3f` résolvent les
+# symboles restants (viterbi, fftwf_*) après libliquid.a. Le binaire
+# final ne dépend dynamiquement que de `libsndfile.so.1` (présente
+# sur le Pi : installée avec la pile audio) et du runtime C++
+# standard — aucun paquet runtime supplémentaire à installer.
+#
+# Déclenchement : manuel (workflow_dispatch, version en entrée) —
+# une release existante est mise à jour (les assets sont remplacés).
+
+name: redsea
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version redsea (tag de windytan/redsea, ex. 1.3.1)"
+        required: true
+        default: "1.3.1"
+
+permissions:
+  contents: read
+
+env:
+  # Repli : un run déclenché autrement (validation) n'a pas d'entrée
+  # « version » — la même valeur que le défaut du workflow_dispatch.
+  REDSEA_VERSION: ${{ inputs.version || '1.3.1' }}
+
+jobs:
+  build:
+    name: redsea ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            pkg_arch: arm64
+            triplet: aarch64-linux-gnu
+            cpu_family: aarch64
+            cpu: aarch64
+            cross_gcc: g++-aarch64-linux-gnu
+            libc_dev: libc6-dev-arm64-cross
+            strip_bin: aarch64-linux-gnu-strip
+          - arch: armv7
+            pkg_arch: armhf
+            triplet: arm-linux-gnueabihf
+            cpu_family: arm
+            cpu: armv7
+            cross_gcc: g++-arm-linux-gnueabihf
+            libc_dev: libc6-dev-armhf-cross
+            strip_bin: arm-linux-gnueabihf-strip
+          # Machine de dev : build natif dans le même container.
+          - arch: x86_64
+            pkg_arch: amd64
+            triplet: x86_64-linux-gnu
+            cpu_family: x86_64
+            cpu: x86_64
+            cross_gcc: ""
+            libc_dev: ""
+            strip_bin: strip
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    env:
+      HOME: /root
+    steps:
+      - name: Dépendances système (meson + multiarch liquid/fec/sndfile/fftw)
+        env:
+          PKG_ARCH: ${{ matrix.pkg_arch }}
+          TRIPLET: ${{ matrix.triplet }}
+          CROSS_GCC: ${{ matrix.cross_gcc }}
+          LIBC_DEV: ${{ matrix.libc_dev }}
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git pkg-config build-essential \
+            meson ninja-build nlohmann-json3-dev
+          if [ -n "$CROSS_GCC" ]; then
+            dpkg --add-architecture "$PKG_ARCH"
+            apt-get update
+            apt-get install -y --no-install-recommends \
+              "$CROSS_GCC" "$LIBC_DEV" \
+              "libliquid-dev:$PKG_ARCH" "libfec-dev:$PKG_ARCH" \
+              "libsndfile-dev:$PKG_ARCH" "libfftw3-dev:$PKG_ARCH"
+          else
+            apt-get install -y --no-install-recommends \
+              libliquid-dev libfec-dev libsndfile-dev libfftw3-dev
+          fi
+          # liquid-dsp, libfec et fftw3f STATIQUES : les liens dev
+          # .so disparaissent, le linker résout -lliquid/-lfec/-lfftw3f
+          # sur les .a — le binaire publié ne dépend que de libsndfile.
+          rm -f \
+            "/usr/lib/$TRIPLET/libliquid.so" \
+            "/usr/lib/$TRIPLET/libfec.so" \
+            "/usr/lib/$TRIPLET/libfftw3f.so"
+
+      - name: Sources redsea v$REDSEA_VERSION
+        run: |
+          git clone --branch "v$REDSEA_VERSION" --depth 1 \
+            https://github.com/windytan/redsea.git /src
+          ls /src/meson.build
+
+      - name: Cross-file meson
+        if: matrix.cross_gcc != ''
+        env:
+          TRIPLET: ${{ matrix.triplet }}
+          CPU_FAMILY: ${{ matrix.cpu_family }}
+          CPU: ${{ matrix.cpu }}
+        run: |
+          cat > /src/cross.txt <<EOF
+          [binaries]
+          c = '${TRIPLET}-gcc'
+          cpp = '${TRIPLET}-g++'
+          pkg-config = 'pkg-config'
+
+          [host_machine]
+          system = 'linux'
+          cpu_family = '$CPU_FAMILY'
+          cpu = '$CPU'
+          endian = 'little'
+          EOF
+          cat /src/cross.txt
+
+      - name: meson setup + ninja
+        working-directory: /src
+        env:
+          PKG_ARCH: ${{ matrix.pkg_arch }}
+          CROSS_GCC: ${{ matrix.cross_gcc }}
+          TRIPLET: ${{ matrix.triplet }}
+        run: |
+          if [ -n "$CROSS_GCC" ]; then
+            # pkg-config côté cible : les .pc multiarch de la cible.
+            export PKG_CONFIG_PATH="/usr/lib/$TRIPLET/pkgconfig"
+            meson setup build --cross-file cross.txt -Dcpp_link_args='-lfec -lfftw3f'
+          else
+            meson setup build -Dcpp_link_args='-lfec -lfftw3f'
+          fi
+          ninja -C build
+
+      - name: Artefact (binaire strippé + tar.gz)
+        env:
+          TRIPLET: ${{ matrix.triplet }}
+          CROSS_GCC: ${{ matrix.cross_gcc }}
+        run: |
+          cd /src
+          if [ -n "$CROSS_GCC" ]; then
+            "${{ matrix.strip_bin }}" build/redsea
+          else
+            strip build/redsea
+          fi
+          # Contrôle : liquid/fec/fftw3f bien statiques (absents de
+          # NEEDED), libsndfile seule dépendance externe.
+          readelf -d build/redsea | grep NEEDED
+          mkdir -p /out
+          tar -czf "/out/redsea-$REDSEA_VERSION-${{ matrix.arch }}.tar.gz" \
+            -C build redsea
+          ls -l /out
+
+      - name: Publier l'artefact du job
+        uses: actions/upload-artifact@v4
+        with:
+          name: redsea-${{ matrix.arch }}
+          path: /out/redsea-${{ env.REDSEA_VERSION }}-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: GitHub Release redsea-v$REDSEA_VERSION
+    needs: build
+    # Publication uniquement manuelle : un run déclenché autrement
+    # (validation) construit mais ne publie rien.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Sommes de contrôle
+        working-directory: artifacts
+        run: |
+          sha256sum redsea-*.tar.gz > SHA256SUMS
+          ls -l
+
+      - name: Publier / mettre à jour la release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: redsea-v${{ env.REDSEA_VERSION }}
+          name: redsea ${{ env.REDSEA_VERSION }} (RDS FM)
+          body: |
+            redsea ${{ env.REDSEA_VERSION }} (décodeur RDS FM de
+            [windytan/redsea](https://github.com/windytan/redsea), GPL-3.0)
+            compilé par le workflow `.github/workflows/redsea.yml` :
+            liquid-dsp, libfec et fftw3f liés statiquement — le binaire
+            ne dépend dynamiquement que de `libsndfile.so.1` et du
+            runtime C++ standard.
+
+            Installation depuis l'interface PiOndes : vue FM, bouton
+            « Installer redsea » (sans droit root, vers `~/.local/bin`).
+          files: artifacts/*

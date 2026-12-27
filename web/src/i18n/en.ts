@@ -281,6 +281,7 @@ export default {
     noPresetsHint: 'Tune a frequency then save it: it survives restarts.',
     rdsUnavailable:
       'RDS unavailable: redsea is not installed — the radio works, without station name or dynamic text.',
+    installRedsea: 'Install redsea (RDS)',
     stereo: 'Stereo',
     mono: 'Mono',
     scan: 'Scan the FM band',
