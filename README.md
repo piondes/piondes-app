@@ -21,6 +21,7 @@ PiOndes does not pursue the same goal as "audiophile" players: it targets **live
 | Spotify Connect | yes (Soloist) | yes (Soloist) | yes (plugin) | yes (librespot) |
 | Bluetooth speaker (A2DP sink) | **yes** | yes (Bluetooth rendering) | — | yes |
 | AirPlay / UPnP | **yes** (shairport-sync) / — | yes / yes | yes / yes | yes / yes |
+| **Chromecast Audio receiver** (YouTube, Cast apps) | **experimental** (vibecast + user-provided device certificate) | — | — | — |
 | Multiroom | Snapcast | built-in synchronisation | Premium (6 rooms) | Snapcast |
 | Mobile app | installable PWA + **UNDOK** | REST API (third-party clients) | dedicated Volumio app | — |
 | **AI agent control (MCP)** | **yes** | — (REST + home-automation MQTT) | — (REST) | — |
@@ -38,6 +39,7 @@ In short: for an audiophile local library (FLAC/DSD, browsing, UPnP, AirPlay), m
 - **Spotify Connect** — via **Soloist**, Spotify's official headless client. Not bundled in the image (Spotify's terms forbid redistributing it, and builds expire after 90 days): the Spotify page of the interface downloads it in one click, without root, and re-downloads it automatically on expiry. All parameters (binary path, device name, API key, cache...) are configured in the interface and persisted.
 - **Bluetooth speaker** — the Pi behaves as an A2DP speaker: phones connect without confirmation (auto-pairing). Visible name, discoverability and pairing are managed from the interface; high-quality codecs (SBC, AAC, aptX, LDAC depending on hardware) negotiated by PipeWire/WirePlumber.
 - **AirPlay** — the Pi shows up as an AirPlay speaker for iPhone/iPad/Mac through shairport-sync, compiled with its native PipeWire backend and piloted by the server: enabled from the interface, announced name configurable, source exclusivity both ways (an incoming AirPlay stream cuts the radios; starting a radio drops the AirPlay session). Also selectable as a source in the UNDOK app.
+- **Cast (experimental)** — the Pi shows up as a Chromecast Audio receiver (YouTube, apps with a Cast button) through vibecast, installed from the Cast view (no root), with piondes acting as its audio-only player: full session (title, artwork, seek, volume), source exclusivity both ways. Google Cast device authentication requires a user-provided certificate bundle — never shipped with the image; see `plans/CAST_CERTS.md` for how to obtain one (shared, revocable identity: experimental by nature).
 - **Internet radio** — import VLC playlists (XSPF) or M3U from a URL or by file upload. Stations and favourites persisted, streams played by mpv.
 - **Podcasts** — subscribe to any RSS/Atom feed (Radio France, iTunes extensions supported): episodes imported without duplicates, a persistent playback queue with drag-and-drop reordering, resume-where-you-left-off across reboots, playback speed and skips, optional downloads for offline listening (interrupted downloads are never treated as available), automatic episode discovery and optional auto-queue/auto-download per subscription. Episodes play through mpv as a first-class audio source, with the same source exclusivity as the radios.
 - **Source exclusivity** — only one source plays at a time, enforced by the backend in both directions: starting Spotify stops the radios, starting a radio pauses Spotify and disconnects Bluetooth, an incoming Bluetooth stream (triggered from the Spotify app or the phone) cuts the other sources.
@@ -110,6 +112,7 @@ locally, never returned by the API).
 | Spotify Connect | Spotify Premium account + Soloist API key (free, from Spotify for Developers) |
 | Bluetooth speaker | the Pi's on-board Bluetooth, or a USB dongle |
 | AirPlay | nothing extra |
+| Cast (receiver) | a `certs.json` device-certificate bundle, provided by the user (see `plans/CAST_CERTS.md`) — vibecast itself installs from the Cast view |
 | Internet radio | nothing extra |
 | Podcasts | nothing extra |
 | Audio output | the Pi's own output, or an I2S DAC HAT (HiFiBerry, IQaudio, Allo, JustBoom, PiFi, Audiophonics…) — picked from the Settings page |

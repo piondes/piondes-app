@@ -1,0 +1,168 @@
+//! Routes REST de la source Cast (vibecast, récepteur Google Cast).
+
+use axum::{
+    extract::State,
+    routing::{get, post},
+    Json, Router,
+};
+use serde::Deserialize;
+use utoipa::ToSchema;
+
+use super::{ApiError, AppState};
+use crate::sources::cast::{
+    install::{self, VibecastInstallError, VibecastInstallReport},
+    CastCertsState, CastStatus, CertsError,
+};
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/cast", get(cast_status).put(cast_settings))
+        .route("/api/cast/certs", post(cast_certs_import))
+        .route("/api/cast/install", post(cast_install))
+        .route("/api/cast/stop", post(cast_stop))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/cast",
+    tag = "cast",
+    responses((status = 200, description = "État de la source Cast", body = CastStatus))
+)]
+pub(crate) async fn cast_status(State(state): State<AppState>) -> Json<CastStatus> {
+    Json(state.cast.status().await)
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct CastSettingsRequest {
+    /// Active/désactive la source (relance le daemon vibecast).
+    pub enabled: Option<bool>,
+    /// Nom annoncé sur le réseau Cast (vide = hostname). Le renommage
+    /// relance le daemon (le nom est lu à l'enregistrement du joueur).
+    pub device_name: Option<String>,
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/cast",
+    tag = "cast",
+    request_body = CastSettingsRequest,
+    responses(
+        (status = 200, description = "Réglages appliqués", body = CastStatus),
+        (status = 500, description = "Persistance de la configuration impossible")
+    )
+)]
+pub(crate) async fn cast_settings(
+    State(state): State<AppState>,
+    Json(request): Json<CastSettingsRequest>,
+) -> Result<Json<CastStatus>, ApiError> {
+    {
+        let mut config = state.config.write().await;
+        if let Some(enabled) = request.enabled {
+            config.cast_enabled = enabled;
+        }
+        if let Some(name) = request.device_name.as_deref() {
+            config.cast_device_name = name.trim().to_string();
+        }
+        config
+            .save(&state.config_path)
+            .map_err(|err| ApiError::Persist(err.to_string()))?;
+    }
+    // Le nom et l'activation ne sont lisibles qu'au lancement :
+    // relance systématique (le watcher ne relancerait pas un daemon
+    // vivant en cas de renommage).
+    state.cast.apply().await;
+    let _ = state.events.send(crate::api::ws::Event::SourceChanged);
+    Ok(Json(state.cast.status().await))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct CastCertsRequest {
+    /// Contenu complet du bundle `certs.json` (JSON tel quel).
+    pub content: String,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/cast/certs",
+    tag = "cast",
+    request_body = CastCertsRequest,
+    description = "Importe le bundle de certificats de device (certs.json, cf. plans/CAST_CERTS.md : \\\nformat vibecast, fourni par l'utilisateur — jamais embarqué). Écrit en 0600 \\\net relance le daemon pour le charger.",
+    responses(
+        (status = 200, description = "Certificats importés", body = CastCertsState),
+        (status = 400, description = "Bundle invalide (structure inattendue)"),
+        (status = 500, description = "Écriture impossible")
+    )
+)]
+pub(crate) async fn cast_certs_import(
+    State(state): State<AppState>,
+    Json(request): Json<CastCertsRequest>,
+) -> Result<Json<CastCertsState>, ApiError> {
+    let certs = state
+        .cast
+        .import_certs(&request.content)
+        .await
+        .map_err(ApiError::from)?;
+    let _ = state.events.send(crate::api::ws::Event::SourceChanged);
+    Ok(Json(certs))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/cast/install",
+    tag = "cast",
+    description = "Télécharge le binaire vibecast depuis la release vibecast-v* du dépôt piondes \\\n(aarch64, armv7, x86_64 — Rust pur) et l'installe vers ~/.local/bin, sans root. \\\nMet à jour vibecast_path et persiste.",
+    responses(
+        (status = 200, description = "vibecast installé", body = VibecastInstallReport),
+        (status = 400, description = "Architecture non supportée"),
+        (status = 503, description = "Téléchargement ou installation impossible")
+    )
+)]
+pub(crate) async fn cast_install(
+    State(state): State<AppState>,
+) -> Result<Json<VibecastInstallReport>, ApiError> {
+    let http = crate::sources::podcast::feed::http_client();
+    let path = install::install(&http).await?;
+    {
+        let mut config = state.config.write().await;
+        config.vibecast_path = path.display().to_string();
+        config
+            .save(&state.config_path)
+            .map_err(|err| ApiError::Persist(err.to_string()))?;
+    }
+    let _ = state.events.send(crate::api::ws::Event::ConfigChanged);
+    Ok(Json(VibecastInstallReport {
+        path: path.display().to_string(),
+        version: install::VIBECAST_VERSION.to_string(),
+    }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/cast/stop",
+    tag = "cast",
+    description = "Coupe la session Cast en cours (exclusivité des sources) — l'appareil \
+reste castable, seul le média est arrêté.",
+    responses((status = 200, description = "Lecture coupée", body = CastStatus))
+)]
+pub(crate) async fn cast_stop(State(state): State<AppState>) -> Json<CastStatus> {
+    state.cast.stop_playback().await;
+    Json(state.cast.status().await)
+}
+
+impl From<VibecastInstallError> for ApiError {
+    fn from(err: VibecastInstallError) -> Self {
+        match err {
+            VibecastInstallError::UnsupportedArch(_) => ApiError::Invalid(err.to_string()),
+            _ => ApiError::Unavailable(err.to_string()),
+        }
+    }
+}
+
+impl From<CertsError> for ApiError {
+    fn from(err: CertsError) -> Self {
+        match err {
+            CertsError::Invalid(_) => ApiError::Invalid(err.to_string()),
+            CertsError::Write(_) => ApiError::Persist(err.to_string()),
+        }
+    }
+}

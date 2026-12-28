@@ -61,6 +61,7 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
                 &state.radio,
                 &state.airplay,
                 &state.podcasts,
+                &state.cast,
             )
             .await,
         })

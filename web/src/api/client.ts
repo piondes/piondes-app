@@ -3,7 +3,7 @@
  * Les types reflètent la sérialisation serde du serveur (champs snake_case).
  */
 
-export type SourceKind = 'dab' | 'fm' | 'spotify' | 'radio' | 'podcast' | 'bluetooth' | 'multiroom' | 'airplay'
+export type SourceKind = 'dab' | 'fm' | 'spotify' | 'radio' | 'podcast' | 'bluetooth' | 'multiroom' | 'airplay' | 'cast'
 
 export interface SourceStatus {
   kind: SourceKind
@@ -125,7 +125,7 @@ export function updateBootConfig(patch: {
   })
 }
 
-export const SOURCE_ORDER: SourceKind[] = ['dab', 'fm', 'spotify', 'radio', 'podcast', 'bluetooth', 'multiroom', 'airplay']
+export const SOURCE_ORDER: SourceKind[] = ['dab', 'fm', 'spotify', 'radio', 'podcast', 'bluetooth', 'multiroom', 'airplay', 'cast']
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init)
@@ -172,6 +172,75 @@ export function updateAirplay(patch: { enabled?: boolean; device_name?: string }
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(patch),
   })
+}
+
+// --- Source Cast (vibecast, récepteur Google Cast) ---
+
+/** État du bundle de certificats de device. */
+export interface CastCertsState {
+  present: boolean
+  /** Nombre de fenêtres de certificats du bundle. */
+  windows: number
+  /** Fin de couverture (« AAAA-MM-JJ »), si lisible. */
+  covered_until: string | null
+  /** Aucune fenêtre valide aujourd'hui : les senders rejettent. */
+  expired: boolean
+}
+
+/** Session Cast en cours (média reçu d'un sender). */
+export interface CastSession {
+  title: string | null
+  subtitle: string | null
+  image_url: string | null
+  duration: number | null
+  position: number | null
+  state: 'playing' | 'paused' | string
+}
+
+/** État de la source Cast. */
+export interface CastStatus {
+  available: boolean
+  enabled: boolean
+  running: boolean
+  connected: boolean
+  certs: CastCertsState
+  session: CastSession | null
+  device_name: string
+  detail: string | null
+}
+
+export function fetchCast(): Promise<CastStatus> {
+  return requestJson<CastStatus>('/api/cast')
+}
+
+export function updateCast(patch: { enabled?: boolean; device_name?: string }): Promise<CastStatus> {
+  return requestJson<CastStatus>('/api/cast', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  })
+}
+
+/** Importe le bundle certs.json (contenu complet), relance le daemon. */
+export function importCastCerts(content: string): Promise<CastCertsState> {
+  return postJson<CastCertsState>('/api/cast/certs', { content })
+}
+
+/** Télécharge vibecast depuis la release piondes, sans root. */
+export function installVibecast(): Promise<VibecastInstallReport> {
+  return postJson<VibecastInstallReport>('/api/cast/install', {})
+}
+
+export interface VibecastInstallReport {
+  /** Chemin du binaire installé (~/.local/bin/vibecast). */
+  path: string
+  /** Version installée. */
+  version: string
+}
+
+/** Coupe la session Cast en cours (l'appareil reste castable). */
+export function stopCast(): Promise<CastStatus> {
+  return postJson<CastStatus>('/api/cast/stop', {})
 }
 
 /** Autre piondes découvert sur le réseau local (ce Pi exclu). */

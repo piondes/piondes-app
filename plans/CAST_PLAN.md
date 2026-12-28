@@ -1,11 +1,19 @@
 # Plan — Vue « Cast » : PiOndes comme récepteur Chromecast Audio
 
-Statut : **spike réussi de bout en bout le 28/12/2026** — casting
-depuis Chrome (app YouTube) accepté, session Lounge établie, média
-résolu, `load` reçu par le joueur, audio joué par mpv sur PipeWire.
-L'authentification passe par un **bundle multi-fenêtres** (identité
-AirReceiver, cf. §2 bis et `CAST_CERTS.md`) : plus besoin d'un
-Chromecast Gen 1 rooté. Le plan redevient jouable — phases §6.
+Statut : **implémenté le 28/12/2026** (phases 1 à 4) — le spike
+(28/12/2026) avait validé le casting de bout en bout depuis Chrome
+(app YouTube) : authentification acceptée via le **bundle
+multi-fenêtres** (identité AirReceiver, cf. §2 bis et
+`CAST_CERTS.md` — plus besoin d'un Chromecast Gen 1 rooté), média
+résolu, `load` reçu, audio joué par mpv sur PipeWire. Le module
+`server/src/sources/cast/` (manager daemon + pont joueur WebSocket +
+lecteur mpv IPC + module d'installation), `SourceKind::Cast` dans le
+coordinateur, les routes `POST /api/cast/*` (réglages, certificats,
+installation, arrêt), la vue `CastView.vue` (état, session, import du
+`certs.json`, bouton d'installation, i18n FR+EN) et le workflow
+`.github/workflows/vibecast.yml` (aarch64/armv7/x86_64, release
+`vibecast-v*`) sont en place. Restent en « optionnel » : FSAPI/UNDOK
+au-delà du mode MP, skill MCP dédié, SponsorBlock.
 
 ## 1. Objectif et principe
 

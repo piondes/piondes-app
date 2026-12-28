@@ -128,6 +128,16 @@ pub struct Config {
     pub airplay_device_name: String,
     /// Chemin du binaire shairport-sync (nu = cherché dans le PATH).
     pub airplay_binary: String,
+    /// Source Cast (vibecast : récepteur Google Cast audio). Désactivée
+    /// par défaut ; nécessite un certificat de device fourni par
+    /// l'utilisateur (certs.json, cf. plans/CAST_CERTS.md).
+    pub cast_enabled: bool,
+    /// Nom annoncé sur le réseau Cast (vide = hostname du Pi).
+    pub cast_device_name: String,
+    /// Chemin du binaire vibecast (nu = cherché dans le PATH).
+    pub vibecast_path: String,
+    /// Port du pont joueur de vibecast (WebSocket localhost).
+    pub cast_player_port: u16,
     /// Égaliseur DSP (module-filter-chain PipeWire, biquads natifs).
     /// Désactivé par défaut : l'activation redémarre la session PipeWire
     /// (~3 s de coupure audio) et route les sources par un sink virtuel.
@@ -278,6 +288,10 @@ impl Default for Config {
             airplay_enabled: false,
             airplay_device_name: String::new(),
             airplay_binary: String::from("shairport-sync"),
+            cast_enabled: false,
+            cast_device_name: String::new(),
+            vibecast_path: String::from("vibecast"),
+            cast_player_port: 8010,
             dsp_enabled: false,
             dsp_preamp: 0.0,
             dsp_bands: Vec::new(),

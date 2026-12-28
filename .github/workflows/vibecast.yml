@@ -1,0 +1,139 @@
+# PiOndes — vibecast (récepteur Google Cast) cross-compilé + GitHub Release.
+#
+# vibecast (emilsvennesson/vibecast, MIT, Rust pur) est le récepteur
+# Google Cast derrière la vue Cast : il est installé depuis l'IHM
+# (bouton « Installer vibecast », module server/src/sources/cast/
+# install.rs) et N'EST PAS embarqué dans l'image ni les playbooks —
+# il n'est rien sans son certificat de device, entrée utilisateur
+# (cf. plans/CAST_CERTS.md).
+#
+# Les releases officielles de vibecast couvrent x86_64 et aarch64 mais
+# PAS armv7 (Pi 2, seule cible 32 bits de PiOndes) : ce workflow le
+# cross-compile pour les trois architectures et publie les tarballs
+# (membre unique « vibecast ») dans la release « vibecast-v<version> »
+# du dépôt piondes. Le workflow ne se déclenche qu'à la main
+# (workflow_dispatch) : la version vibecast est une constante côté
+# module d'installation, pas la version du serveur.
+#
+# glibc : le runner Ubuntu 24.04 fournit glibc 2.39, Trixie en a 2.41
+# — le binaire s'exécute donc sur Raspberry Pi OS Trixie.
+
+name: vibecast
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version de vibecast à compiler (ex. 0.2.2)"
+        required: true
+        default: "0.2.2"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: vibecast ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            target: aarch64-unknown-linux-gnu
+            gcc: aarch64-linux-gnu
+          - arch: armv7
+            target: armv7-unknown-linux-gnueabihf
+            gcc: arm-linux-gnueabihf
+          - arch: x86_64
+            target: x86_64-unknown-linux-gnu
+            gcc: ""
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      # Le C de ring (rustls) exige les headers libc de la CIBLE :
+      # gcc-*-linux-gnu ne « Recommande » que libc6-dev-*-cross, que
+      # --no-install-recommends saute — installés explicitement
+      # (leçon du workflow release.yml).
+      - name: Linkers GNU de cross-compilation
+        if: matrix.gcc != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-${{ matrix.gcc }} \
+            libc6-dev-${{ matrix.arch == 'aarch64' && 'arm64' || 'armhf' }}-cross
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: /tmp/vibecast
+          key: vibecast-${{ matrix.target }}
+
+      - name: Sources vibecast v${{ inputs.version || '0.2.2' }}
+        run: |
+          git clone --branch v${{ inputs.version || '0.2.2' }} --depth 1 \
+            https://github.com/emilsvennesson/vibecast.git /tmp/vibecast
+
+      # Cargo.toml de vibecast : cible binaire vibecast-cli → binaire
+      # « vibecast ». Rust pur (tokio, rustls) : seul le linker change
+      # entre architectures.
+      - name: cargo build --release
+        working-directory: /tmp/vibecast
+        run: cargo build --release -p vibecast-cli --target ${{ matrix.target }}
+
+      - name: Tarball (membre unique « vibecast »)
+        run: |
+          mkdir -p /out
+          strip="/usr/bin/strip"
+          if [ -n "${{ matrix.gcc }}" ]; then
+            strip="${{ matrix.gcc }}-strip"
+          fi
+          "$strip" "/tmp/vibecast/target/${{ matrix.target }}/release/vibecast"
+          tar -czf "/out/vibecast-${{ inputs.version || '0.2.2' }}-${{ matrix.arch }}.tar.gz" \
+            -C "/tmp/vibecast/target/${{ matrix.target }}/release" vibecast
+          sha256sum "/out/vibecast-${{ inputs.version || '0.2.2' }}-${{ matrix.arch }}.tar.gz" \
+            > "/out/vibecast-${{ inputs.version || '0.2.2' }}-${{ matrix.arch }}.tar.gz.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vibecast-${{ matrix.arch }}
+          path: /out/
+          if-no-files-found: error
+
+  release:
+    name: GitHub Release vibecast-v${{ inputs.version || '0.2.2' }}
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: SHA256SUMS
+        working-directory: artifacts
+        run: sha256sum *.tar.gz > SHA256SUMS
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: vibecast-v${{ inputs.version || '0.2.2' }}
+          name: vibecast ${{ inputs.version || '0.2.2' }} (récepteur Google Cast)
+          body: |
+            vibecast (emilsvennesson/vibecast, MIT) cross-compilé pour
+            PiOndes : aarch64, armv7 et x86_64. Installation depuis la vue
+            Cast de l'interface (bouton « Installer vibecast », sans root).
+
+            vibecast est inutile sans certificat de device : cf.
+            `plans/CAST_CERTS.md` du dépôt pour obtenir un bundle
+            multi-fenêtres (identité de device — jamais redistribuée).
+          files: |
+            artifacts/*
+          fail_on_unmatched_files: true

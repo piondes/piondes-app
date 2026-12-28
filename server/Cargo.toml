@@ -34,6 +34,9 @@ utoipa-swagger-ui = { version = "10.0.2", features = ["axum"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tar = "0.4"
 rustfft = "6.4.1"
+# Parsing X.509 des certificats de device Cast (dates de couverture du bundle)
+x509-parser = "0.16"
+base64 = "0.22"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

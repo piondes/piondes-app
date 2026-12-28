@@ -1,0 +1,903 @@
+//! Source Cast : vibecast en sous-processus + joueur audio du pont.
+//!
+//! vibecast (MIT, Rust pur) est un récepteur Google Cast : il tient
+//! CastV2 (TLS, authentification de device), les « apps » (YouTube…)
+//! et l'annonce mDNS. Il ne joue pas : les joueurs s'enregistrent sur
+//! son pont WebSocket et reçoivent les flux. piondes est ce joueur,
+//! **audio-only** (aucun codec vidéo, aucune DRM) : chaque `load` est
+//! décodé par mpv vers le sink PipeWire par défaut — le DSP et le
+//! partage multiroom s'appliquent comme à toute source locale.
+//!
+//! L'authentification Cast exige un certificat de device Google que
+//! vibecast ne contient pas : l'utilisateur fournit un `certs.json`
+//! (bundle multi-fenêtres, cf. `plans/CAST_CERTS.md`) déposé dans le
+//! répertoire de données de vibecast. Sans lui, le daemon démarre
+//! mais refuse d'ouvrir le récepteur — le statut l'expose honnêtement.
+//!
+//! Architecture des tâches (une seule boucle `watch`, cf. main.rs) :
+//! maintien du daemon (relance sur crash, arrêt si désactivé), puis
+//! connexion du pont : enregistrement, réception des commandes,
+//! rapport d'état chaque seconde (position réelle lue par l'IPC mpv).
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use futures_util::{SinkExt, StreamExt};
+use serde::Serialize;
+use tokio::sync::{broadcast, Mutex, RwLock};
+use tokio_tungstenite::tungstenite::Message;
+use utoipa::ToSchema;
+
+use super::{binary_available, SourceKind, SourceStatus};
+use crate::config::Config;
+
+pub mod install;
+mod player;
+
+use player::{CastPlayer, PlayerError};
+
+/// Nom du joueur enregistré auprès du pont vibecast (l'appareil
+/// annoncé mDNS porte le nom configuré + un suffixe vibecast).
+const PLAYER_ID: &str = "piondes";
+
+/// État du bundle de certificats, exposé par l'API.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct CastCertsState {
+    /// Le fichier certs.json existe dans le répertoire de vibecast.
+    pub present: bool,
+    /// Nombre de fenêtres de certificats contenues dans le bundle.
+    pub windows: usize,
+    /// Date de fin de couverture du bundle (dernière fenêtre),
+    /// « AAAA-MM-JJ » — rien si illisible.
+    pub covered_until: Option<String>,
+    /// Aucune fenêtre n'est valide à la date du jour : les senders
+    /// vont rejeter l'appareil.
+    pub expired: bool,
+}
+
+impl CastCertsState {
+    fn absent() -> Self {
+        Self {
+            present: false,
+            windows: 0,
+            covered_until: None,
+            expired: false,
+        }
+    }
+}
+
+/// Session Cast en cours, exposée par l'API pour la vue.
+#[derive(Debug, Clone, Default, Serialize, ToSchema)]
+pub struct CastSession {
+    /// Titre du média en cours (titre de la vidéo YouTube…).
+    pub title: Option<String>,
+    /// Sous-titre (artiste, chaîne…).
+    pub subtitle: Option<String>,
+    /// URL de la jaquette.
+    pub image_url: Option<String>,
+    /// Durée en secondes, si connue.
+    pub duration: Option<f64>,
+    /// Position courante en secondes (dernière rapportée).
+    pub position: Option<f64>,
+    /// « playing » ou « paused ».
+    pub state: String,
+}
+
+/// État de la source Cast, exposé par l'API.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct CastStatus {
+    /// vibecast est installé et exécutable.
+    pub available: bool,
+    /// Activée dans la configuration.
+    pub enabled: bool,
+    /// Le daemon vibecast tourne.
+    pub running: bool,
+    /// Le pont joueur est connecté (l'appareil est castable).
+    pub connected: bool,
+    /// État du bundle de certificats de device.
+    pub certs: CastCertsState,
+    /// Session en cours (média en lecture ou en pause).
+    pub session: Option<CastSession>,
+    /// Nom annoncé sur le réseau (configuration ou hostname).
+    pub device_name: String,
+    /// Détail d'état (français, comme les autres sources).
+    pub detail: Option<String>,
+}
+
+pub struct CastManager {
+    config: Arc<RwLock<Config>>,
+    config_path: PathBuf,
+    events: broadcast::Sender<crate::api::ws::Event>,
+    daemon: crate::process::ProcessSupervisor,
+    player: CastPlayer,
+    /// État partagé de la session (affichage) + l'identifiant de
+    /// session vibecast sous-jacent.
+    session: Mutex<CastInternal>,
+    /// Pont WebSocket connecté (l'appareil est castable).
+    connected: AtomicBool,
+    /// Identifiant de session pour lequel un rapport IDLE est dû
+    /// (arrêt demandé hors du pont : exclusivité, veille UNDOK).
+    pending_idle: Mutex<Option<String>>,
+    /// Déclenché quand un `load` arrive : coupe les autres sources.
+    /// Câblé par main.rs.
+    streaming_started_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    last_error: RwLock<Option<String>>,
+}
+
+/// État interne de la session : ce que le pont connaît (sessionId
+/// vibecast) plus ce que l'API expose.
+#[derive(Default)]
+struct CastInternal {
+    /// Identifiant de session vibecast (pour les rapports d'état).
+    session_id: Option<String>,
+    /// Session exposée (None = rien en lecture).
+    public: Option<CastSession>,
+}
+
+impl CastManager {
+    pub fn new(
+        config: Arc<RwLock<Config>>,
+        config_path: PathBuf,
+        events: broadcast::Sender<crate::api::ws::Event>,
+    ) -> Self {
+        Self {
+            config,
+            config_path,
+            events,
+            daemon: crate::process::ProcessSupervisor::new("vibecast")
+                .with_restart_policy(crate::process::RestartPolicy::OnCrash {
+                    initial_backoff: Duration::from_secs(1),
+                    max_backoff: Duration::from_secs(8),
+                    max_restarts: 5,
+                })
+                .with_stderr_trace(),
+            player: CastPlayer::new(),
+            session: Mutex::new(CastInternal::default()),
+            connected: AtomicBool::new(false),
+            pending_idle: Mutex::new(None),
+            streaming_started_hook: Mutex::new(None),
+            last_error: RwLock::new(None),
+        }
+    }
+
+    pub async fn set_streaming_started_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+        *self.streaming_started_hook.lock().await = Some(hook);
+    }
+
+    /// Répertoire de données de vibecast : à côté de la config, dans
+    /// `cast/` (le daemon y lit son `certs.json` et son état).
+    pub fn cast_dir(&self) -> PathBuf {
+        self.config_path
+            .parent()
+            .map(|dir| dir.join("cast"))
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+
+    fn certs_path(&self) -> PathBuf {
+        self.cast_dir().join("certs.json")
+    }
+
+    /// Nom annoncé : le nom configuré, sinon le hostname du Pi.
+    async fn announced_name(&self) -> String {
+        let config = self.config.read().await;
+        let name = config.cast_device_name.trim();
+        if name.is_empty() {
+            crate::fsapi::hostname()
+        } else {
+            name.to_string()
+        }
+    }
+
+    /// Lance le daemon vibecast (binaire et répertoire configurés).
+    /// Le répertoire de données existe au préalable (y compris vide :
+    /// vibecast refusera juste d'ouvrir le récepteur sans certificat).
+    async fn spawn_daemon(&self) {
+        let binary = self.config.read().await.vibecast_path.clone();
+        if !binary_available(&binary) {
+            tracing::warn!(
+                binary = %binary,
+                "Cast : vibecast introuvable — source non démarrée (bouton d'installation de la vue Cast)"
+            );
+            *self.last_error.write().await = Some(format!("binaire introuvable : {binary}"));
+            return;
+        }
+        let data_dir = self.cast_dir();
+        let port = self.config.read().await.cast_player_port;
+        if let Err(err) = std::fs::create_dir_all(&data_dir) {
+            tracing::warn!(error = %err, "Cast : création du répertoire de données impossible");
+            *self.last_error.write().await = Some(err.to_string());
+            return;
+        }
+        if let Err(err) = self
+            .daemon
+            .spawn(move || {
+                let mut command = tokio::process::Command::new(&binary);
+                command
+                    .arg("--data-dir")
+                    .arg(&data_dir)
+                    .arg("--player-port")
+                    .arg(port.to_string())
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null());
+                command
+            })
+            .await
+        {
+            tracing::warn!(error = %err, "Cast : lancement de vibecast impossible");
+            *self.last_error.write().await = Some(err.to_string());
+            return;
+        }
+        tracing::info!("Cast : vibecast lancé");
+        *self.last_error.write().await = None;
+        let _ = self.events.send(crate::api::ws::Event::SourceChanged);
+    }
+
+    /// Applique la configuration : redémarre le daemon (activation,
+    /// désactivation, changement de certificat ou de port).
+    pub async fn apply(self: &Arc<Self>) {
+        self.daemon.stop().await;
+        self.connected.store(false, Ordering::Relaxed);
+        self.clear_session().await;
+        self.spawn_daemon().await;
+    }
+
+    /// Coupe la lecture Cast en cours (exclusivité des sources, veille) :
+    /// mpv est arrêté, la session est libérée — le rapport IDLE part au
+    /// tick suivant et le sender voit la lecture s'arrêter proprement.
+    /// Le daemon reste actif : l'appareil reste castable.
+    pub async fn stop_playback(&self) {
+        let session_id = {
+            let mut session = self.session.lock().await;
+            session.public = None;
+            session.session_id.take()
+        };
+        self.player.stop().await;
+        if session_id.is_some() {
+            *self.pending_idle.lock().await = session_id;
+        }
+        let _ = self.events.send(crate::api::ws::Event::SourceChanged);
+    }
+
+    async fn clear_session(&self) {
+        let mut session = self.session.lock().await;
+        session.public = None;
+        session.session_id = None;
+        self.player.stop().await;
+    }
+
+    /// État du bundle de certificats : présence, nombre de fenêtres,
+    /// fin de couverture (notAfter du dernier certificat pair),
+    /// expiration à la date du jour.
+    pub fn certs_state(&self) -> CastCertsState {
+        let Ok(raw) = std::fs::read_to_string(self.certs_path()) else {
+            return CastCertsState::absent();
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            let mut state = CastCertsState::absent();
+            state.present = true;
+            return state;
+        };
+        let windows = value
+            .get("certs")
+            .and_then(|certs| certs.as_array())
+            .map(|entries| entries.len())
+            .unwrap_or(0);
+        // Dates de validité de chaque fenêtre (certificat pair `pu`) :
+        // la dernière borne est la fin de couverture du bundle.
+        let mut not_after: Vec<i64> = Vec::new();
+        if let Some(entries) = value.get("certs").and_then(|certs| certs.as_array()) {
+            for entry in entries {
+                if let Some(pem) = entry.get("pu").and_then(|pu| pu.as_str()) {
+                    if let Some(not_after_ts) = peer_cert_not_after(pem) {
+                        not_after.push(not_after_ts);
+                    }
+                }
+            }
+        }
+        let now = chrono::Utc::now().timestamp();
+        let expired = !not_after.is_empty() && not_after.iter().all(|ts| *ts < now);
+        let covered_until = not_after
+            .iter()
+            .max()
+            .and_then(|ts| chrono::DateTime::from_timestamp(*ts, 0))
+            .map(|date| date.format("%Y-%m-%d").to_string());
+        CastCertsState {
+            present: true,
+            windows,
+            covered_until,
+            expired,
+        }
+    }
+
+    /// Valide et écrit le `certs.json` fourni (contenu complet du
+    /// bundle), mode 0600, puis relance le daemon pour le charger.
+    /// Retour : état des certificats après écriture.
+    pub async fn import_certs(
+        self: &Arc<Self>,
+        content: &str,
+    ) -> Result<CastCertsState, CertsError> {
+        let value: serde_json::Value = serde_json::from_str(content)
+            .map_err(|err| CertsError::Invalid(format!("JSON invalide : {err}")))?;
+        let has_keys = value.get("cpu").is_some()
+            && value.get("ica").is_some()
+            && value
+                .get("certs")
+                .and_then(|certs| certs.as_array())
+                .is_some_and(|entries| !entries.is_empty());
+        if !has_keys {
+            return Err(CertsError::Invalid(
+                "structure inattendue : les clés cpu, ica et certs[] (non vide) sont attendues"
+                    .to_string(),
+            ));
+        }
+        let dir = self.cast_dir();
+        std::fs::create_dir_all(&dir).map_err(CertsError::Write)?;
+        let path = self.certs_path();
+        write_private(&path, content.as_bytes()).map_err(CertsError::Write)?;
+        tracing::info!(path = %path.display(), "Cast : certificats de device importés");
+        self.apply().await;
+        Ok(self.certs_state())
+    }
+
+    /// Boucle de surveillance : maintient le daemon vivant tant que la
+    /// source est activée, et connecte le pont joueur dès que le daemon
+    /// écoute (reconnexion automatique, y compris après un crash du
+    /// daemon relayé par le superviseur).
+    pub async fn watch(self: Arc<Self>) {
+        let mut last_spawn_attempt = Instant::now() - Duration::from_secs(10);
+        let mut interval = tokio::time::interval(Duration::from_secs(2));
+        loop {
+            interval.tick().await;
+            let enabled = self.config.read().await.cast_enabled;
+            let daemon_alive = self.daemon.running().await;
+
+            if !enabled {
+                if daemon_alive || self.connected.load(Ordering::Relaxed) {
+                    self.daemon.stop().await;
+                    self.connected.store(false, Ordering::Relaxed);
+                    self.clear_session().await;
+                    let _ = self.events.send(crate::api::ws::Event::SourceChanged);
+                }
+                continue;
+            }
+            if !daemon_alive && last_spawn_attempt.elapsed() > Duration::from_secs(5) {
+                last_spawn_attempt = Instant::now();
+                self.spawn_daemon().await;
+                continue;
+            }
+            if daemon_alive && !self.connected.load(Ordering::Relaxed) {
+                self.bridge_session().await;
+            }
+        }
+    }
+
+    /// Une session de pont : connexion WebSocket au daemon, enregistre
+    /// le joueur audio-only, traite les commandes et rapporte l'état
+    /// chaque seconde. Retourne quand la connexion tombe (reconnexion
+    /// par la boucle `watch`).
+    async fn bridge_session(self: &Arc<Self>) {
+        let port = self.config.read().await.cast_player_port;
+        let name = self.announced_name().await;
+        let url = format!("ws://127.0.0.1:{port}/player");
+        let ws = match tokio_tungstenite::connect_async(&url).await {
+            Ok((ws, _)) => ws,
+            Err(err) => {
+                tracing::debug!(error = %err, "Cast : pont joueur injoignable");
+                return;
+            }
+        };
+        let (mut sink, mut stream) = ws.split();
+        let register = serde_json::json!({
+            "type": "register",
+            "player": {
+                "playerId": PLAYER_ID,
+                "name": name,
+                "capabilities": {
+                    "platform": "piondes",
+                    "drm": [],
+                    "videoCodecs": [],
+                    "audioCodecs": ["aac", "mp3", "opus", "vorbis", "flac", "ac3"],
+                    "maxResolution": null,
+                    "hdrFormats": [],
+                    "frameRates": [],
+                    "subtitleFormats": [],
+                    "hdcpLevel": null,
+                },
+            },
+        });
+        if sink
+            .send(Message::Text(register.to_string().into()))
+            .await
+            .is_err()
+        {
+            return;
+        }
+        tracing::info!("Cast : joueur enregistré auprès de vibecast");
+        self.connected.store(true, Ordering::Relaxed);
+        let _ = self.events.send(crate::api::ws::Event::SourceChanged);
+
+        let mut report_tick = tokio::time::interval(Duration::from_secs(1));
+        report_tick.tick().await; // le premier tick est immédiat
+        loop {
+            tokio::select! {
+                message = stream.next() => {
+                    match message {
+                        Some(Ok(Message::Text(text))) => {
+                            self.handle_bridge_message(&mut sink, &text).await;
+                        }
+                        Some(Ok(_)) => {}
+                        Some(Err(err)) => {
+                            tracing::debug!(error = %err, "Cast : erreur du pont joueur");
+                            break;
+                        }
+                        None => break,
+                    }
+                }
+                _ = report_tick.tick() => {
+                    self.report_tick(&mut sink).await;
+                }
+            }
+        }
+        // Le pont est tombé : le daemon est mort ou a redémarré, la
+        // session vibecast n'existe plus — on arrête la lecture.
+        self.connected.store(false, Ordering::Relaxed);
+        self.clear_session().await;
+        let _ = self.events.send(crate::api::ws::Event::SourceChanged);
+    }
+
+    /// Traite un message du pont (commande du sender via vibecast).
+    async fn handle_bridge_message(
+        self: &Arc<Self>,
+        sink: &mut (impl SinkExt<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin),
+        text: &str,
+    ) {
+        let Ok(message) = serde_json::from_str::<serde_json::Value>(text) else {
+            return;
+        };
+        let kind = message.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        let session_id = message
+            .get("sessionId")
+            .and_then(|id| id.as_str())
+            .unwrap_or_default()
+            .to_string();
+        match kind {
+            "load" => {
+                let media = message.get("media").cloned().unwrap_or_default();
+                let Some(stream) = media
+                    .get("streams")
+                    .and_then(|streams| streams.as_array())
+                    .and_then(|streams| streams.first())
+                else {
+                    let _ = send_error(sink, &session_id, "LOAD_FAILED", "aucun flux").await;
+                    return;
+                };
+                let Some(url) = stream.get("url").and_then(|url| url.as_str()) else {
+                    let _ = send_error(sink, &session_id, "LOAD_FAILED", "flux sans URL").await;
+                    return;
+                };
+                let start_time = media
+                    .get("startTime")
+                    .and_then(|t| t.as_f64())
+                    .unwrap_or(0.0);
+                let duration = media.get("duration").and_then(|d| d.as_f64());
+                let title = media
+                    .get("title")
+                    .and_then(|t| t.as_str())
+                    .map(str::to_string);
+                let subtitle = media
+                    .get("subtitle")
+                    .and_then(|s| s.as_str())
+                    .map(str::to_string);
+                let image_url = media
+                    .get("images")
+                    .and_then(|images| images.as_array())
+                    .and_then(|images| images.first())
+                    .and_then(|image| image.get("url"))
+                    .and_then(|url| url.as_str())
+                    .map(str::to_string);
+                let mpv_path = self.config.read().await.media_player_path.clone();
+                tracing::info!(title = ?title, "Cast : session de lecture démarrée");
+                {
+                    let mut session = self.session.lock().await;
+                    session.session_id = Some(session_id.clone());
+                    session.public = Some(CastSession {
+                        title: title.clone(),
+                        subtitle,
+                        image_url,
+                        duration,
+                        position: Some(start_time),
+                        state: String::from("playing"),
+                    });
+                }
+                if let Err(err) = self
+                    .player
+                    .play(&mpv_path, url, start_time, title.as_deref())
+                    .await
+                {
+                    tracing::warn!(error = %err, "Cast : lancement de mpv impossible");
+                    self.clear_session().await;
+                    let _ = send_error(sink, &session_id, "LOAD_FAILED", &err.to_string()).await;
+                    return;
+                }
+                if let Some(hook) = self.streaming_started_hook.lock().await.clone() {
+                    hook();
+                }
+                let _ = send_state(sink, &session_id, "PLAYING", Some(start_time), duration).await;
+                let _ = self.events.send(crate::api::ws::Event::SourceChanged);
+            }
+            "play" => {
+                let _ = self.player.set_paused(false).await;
+                self.set_session_state("playing").await;
+                let _ = send_state(sink, &session_id, "PLAYING", None, None).await;
+                let _ = self.events.send(crate::api::ws::Event::SourceChanged);
+            }
+            "pause" => {
+                let _ = self.player.set_paused(true).await;
+                self.set_session_state("paused").await;
+                let _ = send_state(sink, &session_id, "PAUSED", None, None).await;
+                let _ = self.events.send(crate::api::ws::Event::SourceChanged);
+            }
+            "seek" => {
+                let position = message
+                    .get("position")
+                    .and_then(|p| p.as_f64())
+                    .unwrap_or_default();
+                let _ = self.player.seek(position).await;
+                let _ = send_state(sink, &session_id, "PLAYING", Some(position), None).await;
+            }
+            "stop" => {
+                self.clear_session().await;
+                let _ = send_state(sink, &session_id, "IDLE", None, None).await;
+                let _ = self.events.send(crate::api::ws::Event::SourceChanged);
+            }
+            "volume" => {
+                let level = message.get("level").and_then(|l| l.as_f64()).unwrap_or(1.0);
+                if let Err(err) = self.player.set_volume(level * 100.0).await {
+                    tracing::warn!(error = %err, "Cast : volume non appliqué");
+                }
+                let _ = send_state(sink, &session_id, "PLAYING", None, None).await;
+            }
+            _ => {}
+        }
+    }
+
+    async fn set_session_state(&self, state: &str) {
+        let mut session = self.session.lock().await;
+        if let Some(public) = session.public.as_mut() {
+            public.state = state.to_string();
+        }
+    }
+
+    /// Tick d'état : rapport de position pendant la lecture, IDLE à
+    /// l'arrêt externe (exclusivité), IDLE à la fin naturelle.
+    async fn report_tick(
+        self: &Arc<Self>,
+        sink: &mut (impl SinkExt<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin),
+    ) {
+        // Arrêt demandé hors du pont (exclusivité, veille) : le
+        // rapport IDLE est dû pour la session enregistrée.
+        if let Some(session_id) = self.pending_idle.lock().await.take() {
+            let _ = send_state(sink, &session_id, "IDLE", None, None).await;
+            let _ = self.events.send(crate::api::ws::Event::SourceChanged);
+            return;
+        }
+        let session_id = self.session.lock().await.session_id.clone();
+        let Some(session_id) = session_id else {
+            return;
+        };
+        if !self.player.running().await {
+            // mpv est mort (fin naturelle ou crash) : la session est
+            // finie, le sender doit le savoir.
+            self.clear_session().await;
+            let _ = send_state(sink, &session_id, "IDLE", None, None).await;
+            let _ = self.events.send(crate::api::ws::Event::SourceChanged);
+            return;
+        }
+        if self.player.eof_reached().await {
+            self.clear_session().await;
+            let _ = send_state(sink, &session_id, "IDLE", None, None).await;
+            let _ = self.events.send(crate::api::ws::Event::SourceChanged);
+            return;
+        }
+        let (position, duration) = self.player.position().await;
+        let state = {
+            let mut session = self.session.lock().await;
+            match session.public.as_mut() {
+                Some(public) => {
+                    if let Some(position) = position {
+                        public.position = Some(position);
+                    }
+                    if let Some(duration) = duration {
+                        public.duration = Some(duration);
+                    }
+                    public.state.clone()
+                }
+                None => return,
+            }
+        };
+        let vibecast_state = if state == "paused" {
+            "PAUSED"
+        } else {
+            "PLAYING"
+        };
+        let _ = send_state(sink, &session_id, vibecast_state, position, duration).await;
+    }
+
+    pub async fn status(&self) -> CastStatus {
+        let config = self.config.read().await;
+        let enabled = config.cast_enabled;
+        let binary = config.vibecast_path.clone();
+        drop(config);
+        let available = binary_available(&binary);
+        let running = self.daemon.running().await;
+        let connected = self.connected.load(Ordering::Relaxed);
+        let certs = self.certs_state();
+        let session = self.session.lock().await.public.clone();
+        let device_name = self.announced_name().await;
+        let detail = if !enabled {
+            Some(String::from("source désactivée"))
+        } else if !available {
+            Some(format!("vibecast introuvable : {binary}"))
+        } else if !certs.present {
+            Some(String::from(
+                "certificat de device absent — importez un certs.json",
+            ))
+        } else if certs.expired {
+            Some(String::from(
+                "certificat de device expiré — renouvelez le bundle",
+            ))
+        } else if session.is_some() {
+            Some(String::from("un appareil caste"))
+        } else if connected {
+            Some(String::from("en attente d'un cast"))
+        } else if running {
+            Some(String::from("connexion du pont joueur…"))
+        } else {
+            Some(
+                self.daemon
+                    .last_exit()
+                    .await
+                    .map(|exit| exit.detail)
+                    .unwrap_or_else(|| String::from("démarrage…")),
+            )
+        };
+        CastStatus {
+            available,
+            enabled,
+            running,
+            connected,
+            certs,
+            session,
+            device_name,
+            detail,
+        }
+    }
+
+    pub async fn source_status(&self) -> SourceStatus {
+        let status = self.status().await;
+        let code = if !status.enabled {
+            "cast_disabled"
+        } else if !status.available {
+            "cast_missing"
+        } else if !status.certs.present {
+            "cast_no_certs"
+        } else if status.certs.expired {
+            "cast_certs_expired"
+        } else if status.session.is_some() {
+            "cast_playing"
+        } else if status.connected {
+            "cast_waiting"
+        } else {
+            "cast_starting"
+        };
+        SourceStatus {
+            kind: SourceKind::Cast,
+            available: status.enabled && status.available && status.certs.present,
+            detail: status.detail.clone(),
+            code: Some(code),
+            params: Some(
+                [("name".to_string(), status.device_name)]
+                    .into_iter()
+                    .collect(),
+            ),
+            phase: None,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CertsError {
+    #[error("certificats invalides : {0}")]
+    Invalid(String),
+    #[error("écriture impossible : {0}")]
+    Write(std::io::Error),
+}
+
+/// Écrit un fichier en mode 0600 (identité de device : secret).
+fn write_private(path: &PathBuf, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut file = std::fs::File::create(path)?;
+        file.write_all(bytes)?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, bytes)
+    }
+}
+
+/// Date de fin de validité (timestamp Unix) du certificat pair PEM,
+/// par décodage base64 + parsing X.509 — best-effort (None si le
+/// PEM est malformé : le bundle reste utilisable, seule la date
+/// d'affichage manque).
+fn peer_cert_not_after(pem: &str) -> Option<i64> {
+    let body = pem
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .collect::<String>();
+    use base64::Engine;
+    let der = base64::engine::general_purpose::STANDARD
+        .decode(body.trim())
+        .ok()?;
+    let (_, cert) = x509_parser::parse_x509_certificate(&der).ok()?;
+    Some(cert.validity().not_after.timestamp())
+}
+
+/// Rapport d'état au pont vibecast (joueur → bridge).
+async fn send_state<E>(
+    sink: &mut (impl SinkExt<Message, Error = E> + Unpin),
+    session_id: &str,
+    player_state: &str,
+    current_time: Option<f64>,
+    duration: Option<f64>,
+) -> Result<(), E> {
+    let mut report = serde_json::json!({
+        "type": "state",
+        "sessionId": session_id,
+        "playerState": player_state,
+    });
+    if let Some(current_time) = current_time {
+        report["currentTime"] = current_time.into();
+    }
+    if let Some(duration) = duration {
+        report["duration"] = duration.into();
+    }
+    sink.send(Message::Text(report.to_string().into())).await
+}
+
+/// Rapport d'erreur au pont vibecast (échec de chargement).
+async fn send_error<E>(
+    sink: &mut (impl SinkExt<Message, Error = E> + Unpin),
+    session_id: &str,
+    code: &str,
+    message: &str,
+) -> Result<(), E> {
+    let report = serde_json::json!({
+        "type": "error",
+        "sessionId": session_id,
+        "code": code,
+        "message": message,
+    });
+    sink.send(Message::Text(report.to_string().into())).await
+}
+
+impl From<PlayerError> for String {
+    fn from(err: PlayerError) -> Self {
+        err.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn status_disabled_par_defaut() {
+        let (events, _rx) = broadcast::channel(16);
+        let manager = CastManager::new(
+            Arc::new(RwLock::new(crate::api::tests::test_config())),
+            std::env::temp_dir().join("piondes-cast-test.toml"),
+            events,
+        );
+        let status = manager.status().await;
+        assert!(!status.enabled);
+        assert!(!status.available);
+        assert!(!status.session.is_some());
+        assert!(!status.certs.present);
+    }
+
+    #[tokio::test]
+    async fn certs_state_absent_sans_fichier() {
+        let (events, _rx) = broadcast::channel(16);
+        let manager = CastManager::new(
+            Arc::new(RwLock::new(crate::api::tests::test_config())),
+            std::env::temp_dir().join(format!("piondes-cast-certs-{}.toml", std::process::id())),
+            events,
+        );
+        let state = manager.certs_state();
+        assert!(!state.present);
+        assert_eq!(state.windows, 0);
+    }
+
+    #[tokio::test]
+    async fn import_certs_rejette_structure_vide() {
+        let (events, _rx) = broadcast::channel(16);
+        let manager = Arc::new(CastManager::new(
+            Arc::new(RwLock::new(crate::api::tests::test_config())),
+            std::env::temp_dir().join(format!("piondes-cast-import-{}.toml", std::process::id())),
+            events,
+        ));
+        assert!(manager.import_certs("{}").await.is_err());
+        assert!(manager.import_certs("pas du json").await.is_err());
+        // Clés présentes mais fenêtre vide : refusé.
+        assert!(manager
+            .import_certs(r#"{"cpu":"x","ica":"y","certs":[]}"#)
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn import_certs_accepte_et_masque() {
+        let (events, _rx) = broadcast::channel(16);
+        let path = std::env::temp_dir().join(format!(
+            "piondes-cast-write-{}-{}.toml",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let manager = Arc::new(CastManager::new(
+            Arc::new(RwLock::new(crate::api::tests::test_config())),
+            path,
+            events,
+        ));
+        let bundle = serde_json::json!({
+            "cpu": "-----BEGIN CERTIFICATE-----",
+            "ica": "-----BEGIN CERTIFICATE-----",
+            "certs": [{ "pu": "-----BEGIN CERTIFICATE-----", "pr": "k", "sig_sha1": "s", "sig_sha256": "s" }]
+        });
+        let state = manager.import_certs(&bundle.to_string()).await.unwrap();
+        assert!(state.present);
+        assert_eq!(state.windows, 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(manager.certs_path())
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        std::fs::remove_file(manager.certs_path()).ok();
+    }
+
+    #[tokio::test]
+    async fn stop_playback_demande_un_rapport_idle() {
+        let (events, _rx) = broadcast::channel(16);
+        let manager = CastManager::new(
+            Arc::new(RwLock::new(crate::api::tests::test_config())),
+            std::env::temp_dir().join("piondes-cast-stop-test.toml"),
+            events,
+        );
+        {
+            let mut session = manager.session.lock().await;
+            session.session_id = Some(String::from("s1"));
+            session.public = Some(CastSession::default());
+        }
+        manager.stop_playback().await;
+        assert_eq!(manager.pending_idle.lock().await.as_deref(), Some("s1"));
+        assert!(manager.session.lock().await.session_id.is_none());
+    }
+
+    #[test]
+    fn peer_cert_not_after_renvoie_none_sur_pem_invalide() {
+        assert!(peer_cert_not_after("n'importe quoi").is_none());
+    }
+}

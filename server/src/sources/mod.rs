@@ -5,6 +5,7 @@
 
 pub mod airplay;
 pub mod bluetooth;
+pub mod cast;
 pub mod coordinator;
 pub mod dab;
 pub mod fm;
@@ -17,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use airplay::AirplayManager;
 use bluetooth::BluetoothManager;
+use cast::CastManager;
 use dab::DabManager;
 use fm::FmManager;
 use radio::RadioManager;
@@ -66,6 +68,7 @@ pub enum SourceKind {
     Radio,
     Airplay,
     Podcast,
+    Cast,
 }
 
 impl SourceKind {}
@@ -130,6 +133,7 @@ pub async fn all_statuses(
     radio: &RadioManager,
     airplay: &AirplayManager,
     podcasts: &podcast::PodcastManager,
+    cast: &CastManager,
 ) -> Vec<SourceStatus> {
     vec![
         dab.source_status().await,
@@ -140,6 +144,7 @@ pub async fn all_statuses(
         radio.source_status().await,
         airplay.source_status().await,
         podcasts.source_status().await,
+        cast.source_status().await,
     ]
 }
 
@@ -167,6 +172,7 @@ mod tests {
             SourceKind::Radio,
             SourceKind::Airplay,
             SourceKind::Podcast,
+            SourceKind::Cast,
         ];
         for kind in kinds {
             let json = serde_json::to_string(&kind).expect("sérialisation");
@@ -186,6 +192,7 @@ mod tests {
             SourceKind::Radio,
             SourceKind::Airplay,
             SourceKind::Podcast,
+            SourceKind::Cast,
         ];
         let (events, _rx) = tokio::sync::broadcast::channel(16);
         let dab = DabManager::new(
@@ -228,8 +235,13 @@ mod tests {
             std::env::temp_dir().join("piondes-podcast-sources-test.toml"),
             events.clone(),
         );
+        let cast = CastManager::new(
+            std::sync::Arc::new(tokio::sync::RwLock::new(crate::config::Config::default())),
+            std::env::temp_dir().join("piondes-cast-sources-test.toml"),
+            events.clone(),
+        );
         let statuses = all_statuses(
-            &dab, &fm, &spotify, &bluetooth, &multiroom, &radio, &airplay, &podcasts,
+            &dab, &fm, &spotify, &bluetooth, &multiroom, &radio, &airplay, &podcasts, &cast,
         )
         .await;
         assert_eq!(statuses.len(), kinds.len());

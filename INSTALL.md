@@ -198,6 +198,10 @@ The playbook performs, in order:
    the receivable stations.
 6. Multiroom page: start the local server, enable sharing — the Pi's
    audio is pushed to the other rooms.
+7. Cast page (experimental receiver): install vibecast with the view's
+   button, import a device-certificate bundle (`certs.json` —
+   user-provided, see `plans/CAST_CERTS.md` in the repository), then
+   cast YouTube from a phone or desktop browser.
 
 ### 2.4 Control: UNDOK and AI agents (MCP)
 
