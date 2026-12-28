@@ -201,8 +201,9 @@ The playbook performs, in order:
 7. Cast page (experimental receiver): install vibecast with the view's
    button, import a device-certificate bundle (`certs.json` —
    user-provided, see `plans/CAST_CERTS.md` in the repository), then
-   cast YouTube or a podcast app (Podcast Addict, validated) from a
-   phone or desktop browser.
+   cast YouTube or a podcast/radio app (Podcast Addict and Radio
+   France, validated — with queue navigation) from a phone or desktop
+   browser.
 
 ### 2.4 Control: UNDOK and AI agents (MCP)
 

@@ -67,10 +67,10 @@ index 0000000..5d00c64
 +[dev-dependencies]
 diff --git a/crates/vibecast-apps-dmr/src/lib.rs b/crates/vibecast-apps-dmr/src/lib.rs
 new file mode 100644
-index 0000000..e38218a
+index 0000000..41ac021
 --- /dev/null
 +++ b/crates/vibecast-apps-dmr/src/lib.rs
-@@ -0,0 +1,170 @@
+@@ -0,0 +1,171 @@
 +//! Bundled Default Media Receiver app.
 +//!
 +//! The Default Media Receiver (`CC1AD845`) is the app sender frameworks fall
@@ -95,9 +95,10 @@ index 0000000..e38218a
 +
 +/// Cast application ids handled by this app: the Default Media Receiver
 +/// (`CC1AD845`, the framework fallback) plus the known custom receiver ids of
-+/// third-party podcast/audio senders that speak the standard Cast media
-+/// namespace (`com.google.cast.media`), notably Podcast Addict (`7A6D1924`).
-+const APP_IDS: &[&str] = &["CC1AD845", "7A6D1924"];
++/// third-party podcast/audio/radio senders that speak the standard Cast media
++/// namespace (`com.google.cast.media`), notably Podcast Addict (`7A6D1924`)
++/// and Radio France (`0A236DD3`).
++const APP_IDS: &[&str] = &["CC1AD845", "7A6D1924", "0A236DD3"];
 +
 +/// Default Media Receiver app provider.
 +#[derive(Debug, Default)]
@@ -262,6 +263,452 @@ index 1484157..35fde25 100644
                  "message"
              );
              events
+diff --git a/crates/vibecast-core/src/coordinator.rs b/crates/vibecast-core/src/coordinator.rs
+index 159f8f0..8eaa743 100644
+--- a/crates/vibecast-core/src/coordinator.rs
++++ b/crates/vibecast-core/src/coordinator.rs
+@@ -22,6 +22,13 @@ pub(crate) struct Coordinator {
+     pub current_media: Option<MediaInfo>,
+     pub playback_media: Option<PlaybackMedia>,
+     pub volume: Volume,
++    /// [piondes patch] Items of the last QUEUE_LOAD; empty for plain LOAD
++    /// sessions (single-item playback).
++    pub queue: Vec<vibecast_messages::QueueItem>,
++    /// Position of the playing item within `queue` (None when no queue).
++    pub queue_position: Option<usize>,
++    /// Queue item id reported in MEDIA_STATUS (1-based positions).
++    pub current_item_id: i64,
+ }
+ 
+ impl Coordinator {
+@@ -34,9 +41,30 @@ impl Coordinator {
+             current_media: None,
+             playback_media: None,
+             volume,
++            queue: Vec::new(),
++            queue_position: None,
++            current_item_id: 1,
+         }
+     }
+ 
++    /// [piondes patch] Index of the queue item `jump` positions away from the
++    /// current one, if it exists.
++    pub(crate) fn queue_jump_target(&self, jump: i64) -> Option<usize> {
++        let position = self.queue_position?;
++        let target = if jump >= 0 {
++            position.checked_add(jump as usize)
++        } else {
++            position.checked_sub(jump.unsigned_abs() as usize)
++        }?;
++        (target < self.queue.len()).then_some(target)
++    }
++
++    /// [piondes patch] Whether the queue offers a next (jump > 0) or previous
++    /// (jump < 0) item from the current position.
++    pub(crate) fn queue_can_jump(&self, jump: i64) -> bool {
++        self.queue_jump_target(jump).is_some()
++    }
++
+     /// Transition to a terminal IDLE state.
+     pub(crate) fn set_idle(&mut self, idle_reason: Option<vibecast_messages::IdleReason>) {
+         self.player_state = PlayerState::Idle;
+@@ -71,7 +99,14 @@ impl Coordinator {
+             PlayerState::Playing | PlayerState::Paused | PlayerState::Buffering
+         );
+         let commands = if is_active {
+-            media_command::ACTIVE
++            let mut commands = media_command::ACTIVE;
++            if self.queue_can_jump(1) {
++                commands |= media_command::QUEUE_NEXT;
++            }
++            if self.queue_can_jump(-1) {
++                commands |= media_command::QUEUE_PREV;
++            }
++            commands
+         } else {
+             media_command::IDLE
+         };
+@@ -94,7 +129,7 @@ impl Coordinator {
+             idle_reason: self.idle_reason,
+             custom_data: None,
+             playback_rate: Some(playback_rate),
+-            current_item_id: Some(1),
++            current_item_id: Some(self.current_item_id),
+             repeat_mode: if is_active {
+                 Some(RepeatMode::RepeatOff)
+             } else {
+@@ -120,7 +155,7 @@ impl Coordinator {
+             idle_reason: None,
+             custom_data: None,
+             playback_rate: Some(1.0),
+-            current_item_id: Some(1),
++            current_item_id: Some(self.current_item_id),
+             repeat_mode: Some(RepeatMode::RepeatOff),
+             extended_status: Some(ExtendedStatus {
+                 player_state: LOADING_PLAYER_STATE.to_string(),
+diff --git a/crates/vibecast-core/src/hub.rs b/crates/vibecast-core/src/hub.rs
+index 508c583..eb106ca 100644
+--- a/crates/vibecast-core/src/hub.rs
++++ b/crates/vibecast-core/src/hub.rs
+@@ -267,6 +267,11 @@ struct Session {
+     coordinator: Coordinator,
+     /// Ordered mailbox for this session's app callbacks (run off the hub task).
+     jobs: mpsc::Sender<AppJob>,
++    /// [piondes patch] Last media-namespace connection used by a sender
++    /// (used to address the queue auto-advance broadcasts).
++    last_conn: u64,
++    /// [piondes patch] Last media-namespace sender id.
++    last_sender: String,
+ }
+ 
+ /// Construction parameters for the hub.
+@@ -629,6 +634,8 @@ impl DeviceHub {
+             ctx,
+             coordinator: Coordinator::new(self.volume.clone()),
+             jobs: jobs_tx,
++            last_conn: conn_id,
++            last_sender: source.to_string(),
+         };
+         self.sessions.insert(session_id, session);
+ 
+@@ -765,6 +772,10 @@ impl DeviceHub {
+         source: &str,
+         payload: serde_json::Value,
+     ) {
++        if let Some(session) = self.sessions.get_mut(transport) {
++            session.last_conn = conn_id;
++            session.last_sender = source.to_string();
++        }
+         let request = match serde_json::from_value::<MediaRequest>(payload.clone()) {
+             Ok(request) => request,
+             Err(_) => {
+@@ -779,7 +790,15 @@ impl DeviceHub {
+         };
+ 
+         match request {
+-            MediaRequest::Load(load) => self.media_load(conn_id, transport, source, load).await,
++            MediaRequest::Load(load) => {
++                // [piondes patch] a plain LOAD replaces the session's queue.
++                if let Some(session) = self.sessions.get_mut(transport) {
++                    session.coordinator.queue.clear();
++                    session.coordinator.queue_position = None;
++                    session.coordinator.current_item_id = 1;
++                }
++                self.media_load(conn_id, transport, source, load).await
++            }
+             MediaRequest::Play(r) => {
+                 tracing::debug!(session_id = %transport, request_id = r.request_id, "PLAY");
+                 self.play(transport, r.request_id).await;
+@@ -830,7 +849,12 @@ impl DeviceHub {
+                 }
+             }
+             MediaRequest::QueueGetItemIds(r) => {
++                // [piondes patch] with a queue, expose every position's id
++                // (1-based); single-item playback keeps the previous behavior.
+                 let item_ids = match self.sessions.get(transport) {
++                    Some(session) if !session.coordinator.queue.is_empty() => {
++                        (1..=session.coordinator.queue.len() as i64).collect()
++                    }
+                     Some(session)
+                         if session.coordinator.current_media.is_some()
+                             && session.coordinator.player_state != PlayerState::Idle =>
+@@ -844,10 +868,124 @@ impl DeviceHub {
+                     .await;
+             }
+             MediaRequest::QueueLoad(r) => {
+-                let response =
+-                    vibecast_messages::MediaStatusResponse::new(r.request_id, Vec::new());
+-                self.send_to(conn_id, transport, source, ns::MEDIA, &response)
+-                    .await;
++                // [piondes patch] QUEUE_LOAD's start item plays like a plain
++                // LOAD (senders such as the Radio France app cast their whole
++                // listening queue this way instead of using LOAD); the rest
++                // of the queue is not kept — single-item playback.
++                let start_index = usize::try_from(r.start_index.max(0)).unwrap_or(0);
++                // [piondes patch] keep the full queue in the coordinator for
++                // navigation (QUEUE_UPDATE jump, auto-advance on FINISHED).
++                if let Some(session) = self.sessions.get_mut(transport) {
++                    let has_start = start_index < r.items.len();
++                    session.coordinator.queue_position = has_start.then_some(start_index);
++                    session.coordinator.current_item_id = start_index as i64 + 1;
++                    session.coordinator.queue = r.items.clone();
++                }
++                match r.items.into_iter().nth(start_index) {
++                    Some(item) => {
++                        let media = item.media;
++                        tracing::debug!(
++                            session_id = %transport,
++                            request_id = r.request_id,
++                            start_index,
++                            content_id = %media.content_id,
++                            "QUEUE_LOAD: playing start item"
++                        );
++                        self.media_load(
++                            conn_id,
++                            transport,
++                            source,
++                            Box::new(LoadRequest {
++                                request_id: r.request_id,
++                                media,
++                                autoplay: item.autoplay,
++                                current_time: r.current_time,
++                                custom_data: item.custom_data,
++                            }),
++                        )
++                        .await;
++                    }
++                    None => {
++                        tracing::warn!(
++                            session_id = %transport,
++                            request_id = r.request_id,
++                            start_index = %r.start_index,
++                            "QUEUE_LOAD with no item at start index"
++                        );
++                        let response = MediaInvalidRequestResponse::new(
++                            r.request_id,
++                            "Invalid queue start index",
++                        );
++                        self.send_to(conn_id, transport, source, ns::MEDIA, &response)
++                            .await;
++                    }
++                }
++            }
++            // [piondes patch] QUEUE_UPDATE with `jump` navigates the queue
++            // (senders signal next/previous this way). Other queue edits are
++            // ignored, playback continues; the sender gets a status ack.
++            MediaRequest::QueueUpdate(r) => {
++                let jump = r.jump.filter(|jump| *jump != 0);
++                match jump {
++                    Some(jump) => {
++                        let item = match self.sessions.get_mut(transport) {
++                            Some(session) => {
++                                let coordinator = &mut session.coordinator;
++                                coordinator
++                                    .queue_jump_target(jump)
++                                    .filter(|target| *target < coordinator.queue.len())
++                                    .map(|target| {
++                                        coordinator.queue_position = Some(target);
++                                        coordinator.current_item_id = target as i64 + 1;
++                                        coordinator.queue[target].clone()
++                                    })
++                            }
++                            None => return,
++                        };
++                        match item {
++                            Some(item) => {
++                                tracing::debug!(
++                                    session_id = %transport,
++                                    request_id = r.request_id,
++                                    jump,
++                                    content_id = %item.media.content_id,
++                                    "QUEUE_UPDATE jump: playing target item"
++                                );
++                                self.media_load(
++                                    conn_id,
++                                    transport,
++                                    source,
++                                    Box::new(LoadRequest {
++                                        request_id: r.request_id,
++                                        media: item.media,
++                                        autoplay: item.autoplay,
++                                        current_time: 0.0,
++                                        custom_data: item.custom_data,
++                                    }),
++                                )
++                                .await;
++                            }
++                            None => {
++                                let response = match self.sessions.get(transport) {
++                                    Some(session) => {
++                                        session.coordinator.status_response(r.request_id)
++                                    }
++                                    None => return,
++                                };
++                                self.send_to(conn_id, transport, source, ns::MEDIA, &response)
++                                    .await;
++                            }
++                        }
++                    }
++                    None => {
++                        let response = match self.sessions.get(transport) {
++                            Some(session) => session.coordinator.status_response(r.request_id),
++                            None => return,
++                        };
++                        self.send_to(conn_id, transport, source, ns::MEDIA, &response)
++                            .await;
++                    }
++                }
+             }
+         }
+     }
+@@ -1193,6 +1331,11 @@ impl DeviceHub {
+                     idle_reason,
+                 )
+                 .await;
++                // [piondes patch] auto-advance to the next queue item when
++                // the current one finished.
++                if player_state == PlayerState::Idle && idle_reason == Some(IdleReason::Finished) {
++                    self.queue_auto_advance(&session_id).await;
++                }
+             }
+             PlayerReport::Error { code, message, .. } => {
+                 tracing::warn!(session = %session_id, %code, %message, "player error");
+@@ -1219,6 +1362,47 @@ impl DeviceHub {
+         }
+     }
+ 
++    /// [piondes patch] Advance the queue to the next item (called when the
++    /// player reports FINISHED). Resolves and plays through the normal media
++    /// load path, so the sender sees LOADING → PLAYING for the next item.
++    async fn queue_auto_advance(&mut self, session_id: &str) {
++        let (conn_id, sender, item) = match self.sessions.get_mut(session_id) {
++            Some(session) => {
++                let coordinator = &mut session.coordinator;
++                let target = match coordinator.queue_position.map(|p| p + 1) {
++                    Some(target) if target < coordinator.queue.len() => target,
++                    _ => return,
++                };
++                coordinator.queue_position = Some(target);
++                coordinator.current_item_id = target as i64 + 1;
++                (
++                    session.last_conn,
++                    session.last_sender.clone(),
++                    coordinator.queue[target].clone(),
++                )
++            }
++            None => return,
++        };
++        tracing::debug!(
++            session = %session_id,
++            content_id = %item.media.content_id,
++            "queue auto-advance to next item"
++        );
++        self.media_load(
++            conn_id,
++            session_id,
++            &sender,
++            Box::new(LoadRequest {
++                request_id: 0,
++                media: item.media,
++                autoplay: item.autoplay,
++                current_time: 0.0,
++                custom_data: item.custom_data,
++            }),
++        )
++        .await;
++    }
++
+     async fn apply_state(
+         &mut self,
+         session_id: &str,
+diff --git a/crates/vibecast-messages/src/lib.rs b/crates/vibecast-messages/src/lib.rs
+index 164f86a..5706762 100644
+--- a/crates/vibecast-messages/src/lib.rs
++++ b/crates/vibecast-messages/src/lib.rs
+@@ -32,7 +32,7 @@ pub use media::{
+     media_command, ExtendedStatus, LoadFailedResponse, LoadRequest, MediaGetStatusRequest,
+     MediaInvalidRequestResponse, MediaRequest, MediaSetVolumeRequest, MediaStatus,
+     MediaStatusResponse, MediaStopRequest, PauseRequest, PlayRequest, QueueGetItemIdsRequest,
+-    QueueItemIdsResponse, QueueLoadRequest, RepeatMode, SeekRequest,
++    QueueItem, QueueItemIdsResponse, QueueLoadRequest, QueueUpdateRequest, RepeatMode, SeekRequest,
+ };
+ pub use multizone::{MultizoneGetStatusRequest, MultizoneStatus, MultizoneStatusResponse};
+ pub use patch::Patch;
+diff --git a/crates/vibecast-messages/src/media.rs b/crates/vibecast-messages/src/media.rs
+index 7a8e4e6..71c1df8 100644
+--- a/crates/vibecast-messages/src/media.rs
++++ b/crates/vibecast-messages/src/media.rs
+@@ -24,6 +24,10 @@ pub mod media_command {
+     pub const IDLE: i64 = SEEK | STREAM_VOLUME;
+     /// Commands offered during active playback.
+     pub const ACTIVE: i64 = PAUSE | SEEK | STREAM_VOLUME | STREAM_MUTE;
++    /// [piondes patch] Queue next (jump +1) is supported (Cast bit 6).
++    pub const QUEUE_NEXT: i64 = 64;
++    /// [piondes patch] Queue previous (jump -1) is supported (Cast bit 7).
++    pub const QUEUE_PREV: i64 = 128;
+ }
+ 
+ /// Queue repeat mode in MEDIA_STATUS.
+@@ -136,12 +140,61 @@ pub struct MediaSetVolumeRequest {
+     pub volume: VolumeUpdate,
+ }
+ 
+-/// QUEUE_LOAD request (accepted but not queued — single-item playback only).
++/// QUEUE_LOAD request. The start item plays like a plain LOAD; the rest of
++/// the queue is not kept (single-item playback only), so senders experience
++/// a one-item queue.
+ #[derive(Debug, Clone, Deserialize)]
+ #[serde(rename_all = "camelCase")]
+ pub struct QueueLoadRequest {
+     /// Request id.
+     pub request_id: i64,
++    /// Queue items.
++    #[serde(default)]
++    pub items: Vec<QueueItem>,
++    /// Index of the item to start with.
++    #[serde(default)]
++    pub start_index: i64,
++    /// Resume position in seconds for the start item.
++    #[serde(default)]
++    pub current_time: f64,
++    /// Repeat mode (parsed for logging; playback is single-item).
++    #[serde(default)]
++    pub repeat_mode: String,
++}
++
++/// One item of a QUEUE_LOAD request.
++#[derive(Debug, Clone, Deserialize)]
++#[serde(rename_all = "camelCase")]
++pub struct QueueItem {
++    /// Media descriptor.
++    pub media: MediaInfo,
++    /// Whether this item autoplays when reached.
++    #[serde(default = "default_true")]
++    pub autoplay: bool,
++    /// Preload lead time in seconds (unused — single-item playback).
++    #[serde(default)]
++    pub preload_time: f64,
++    /// Item id assigned by the sender.
++    #[serde(default)]
++    pub item_id: Option<i64>,
++    /// App-specific data.
++    #[serde(default)]
++    pub custom_data: Option<serde_json::Value>,
++}
++
++/// QUEUE_UPDATE request. Only `jump` is acted on (queue edits are ignored,
++/// playback continues): senders signal next/previous this way.
++#[derive(Debug, Clone, Deserialize)]
++#[serde(rename_all = "camelCase")]
++pub struct QueueUpdateRequest {
++    /// Request id.
++    pub request_id: i64,
++    /// Optional media session filter.
++    #[serde(default)]
++    pub media_session_id: Option<i64>,
++    /// Positions to jump (negative for previous).
++    #[serde(default)]
++    pub jump: Option<i64>,
+ }
+ 
+ /// QUEUE_GET_ITEM_IDS request.
+@@ -175,6 +228,8 @@ pub enum MediaRequest {
+     SetVolume(MediaSetVolumeRequest),
+     /// QUEUE_LOAD.
+     QueueLoad(QueueLoadRequest),
++    /// QUEUE_UPDATE.
++    QueueUpdate(QueueUpdateRequest),
+     /// QUEUE_GET_ITEM_IDS.
+     QueueGetItemIds(QueueGetItemIdsRequest),
+ }
+@@ -192,6 +247,7 @@ impl MediaRequest {
+             MediaRequest::Stop(r) => r.request_id,
+             MediaRequest::SetVolume(r) => r.request_id,
+             MediaRequest::QueueLoad(r) => r.request_id,
++            MediaRequest::QueueUpdate(r) => r.request_id,
+             MediaRequest::QueueGetItemIds(r) => r.request_id,
+         }
+     }
 diff --git a/crates/vibecast-platform/Cargo.toml b/crates/vibecast-platform/Cargo.toml
 index 8f80d23..fae86e4 100644
 --- a/crates/vibecast-platform/Cargo.toml
