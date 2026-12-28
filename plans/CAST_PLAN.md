@@ -553,35 +553,61 @@ une autre cible → arrêt du premier PiOndes, reconnexion après coupure
 → reprise du contrôle. Reste : merge → workflow vibecast.yml
 (version 0.2.2-dmr8) → release 3 architectures.
 
-## 17. Téléphones officiels invisibles — le mur de l'auth device
+## 17. Téléphones officiels invisibles — alignement découverte (dmr9)
 
-Constat de test : deux téléphones Android « stock » (GMS authentique)
-sur le même Wi-Fi ne voient pas le récepteur dans leur menu cast, alors
-que le Fairphone patché (ReVanced) et Chrome desktop fonctionnent.
+Constat de test initial : deux téléphones Android « stock » (GMS
+authentique) sur le même Wi-Fi ne voient pas le récepteur dans leur
+menu cast, alors que le Fairphone patché (ReVanced) et Chrome desktop
+fonctionnent.
 
 Preuve dans la trace du daemon : le téléphone officiel découvre le
 récepteur (mDNS OK), ouvre la connexion TLS (OK), envoie le challenge
 d'authentification device (`gms_cast_prober`)… puis **ferme la
-connexion ~100 ms plus tard**, sans jamais envoyer CONNECT ni
-GET_APP_AVAILABILITY — et recommence en boucle. Le probeur GMS rejette
-donc notre réponse d'auth ; le device est exclu du menu cast.
+connexion ~100 ms plus tard**, sans jamais envoyer CONNECT — et
+recommence en boucle toutes les 5-6 minutes.
 
-Explication : le GMS authentique vérifie cryptographiquement la réponse
-— la signature du **nonce frais** du challenge exige la clé privée du
-device délivrée par Google. Le bundle `certs.json` contient du matériel
-capturé (chaîne de certificats, fenêtres de signatures pré-générées),
-**pas la clé privée** — le lab cast-audio-receiver-lab le documente
-explicitement (« No Google device private key extracted » ; sa voie de
-capture séquentielle ne passe que le sender patché). Et Google a retiré
-le « Bypass Device Auth » : aucun contournement honnête.
+Première hypothèse (invalidée) : le GMS authentique vérifie la
+signature du nonce frais, ce qui exigerait la clé privée du device,
+absente du bundle `certs.json`. C'était faux. Relecture complète du
+repo cast-audio-receiver-lab (Allcrafter1) : son fork
+`cast-audio-receiver` fait tourner TLS + device-auth + discovery
+ensemble et **est listé par des téléphones stock**. Les vérifications
+menées ont éliminé une à une les autres pistes : bundle octet-identique
+au bundle publié du lab (773 fenêtres), fenêtre TLS du jour servie
+correctement, signatures sig_sha1/sig_sha256 de la fenêtre qui
+vérifient contre la clé publique du certificat device, code d'auth
+identique au fork (structure AirReceiver).
 
-Limite structurelle assumée :
+**Cause racine** : le champ mDNS `cd` doit être le **MD5 (hex
+majuscule) du certificat TLS pair réellement servi** (fenêtre courante)
+— les senders GMS authentiques vérifient la cohérence mDNS↔TLS avant
+même de faire confiance au device. Nous annoncions le
+`cloud_device_id` du bundle au lieu du digest du certificat servi.
+Secondaires : `ca`=199428 (mDNS) et `deviceCapabilities`=199428
+(DEVICE_INFO), valeurs du lab, au lieu de 463365/4101.
 
-- **senders validés** : Chrome desktop, téléphones dé-Googlés/GMS
-  patchés (ReVanced, microG avec vérification relâchée) ;
-- **téléphones stock** : n'afficheront jamais vibecast comme cible
-  cast — pour eux, le streaming audio vers PiOndes passe par
-  **Bluetooth A2DP** (source native de PiOndes, même chemin
-  PipeWire/DSP/multiroom).
+Correctif dmr9 (vibecast-v0.2.2-dmr9) :
 
-Documenté dans INSTALL.md/INSTALL_FR.md, README/README_FR et le site.
+- `vibecast-discovery/mdns.rs` : `ca: "199428"` ;
+  `CastAdvertisement::new` prend un 5e paramètre `cert_digest: &str`
+  (normalisé en majuscules → champ `cd`) ;
+- `vibecast-receiver/lib.rs` : annonce passée avec
+  `bundle.cert_digest_md5()` — le digest suit donc automatiquement la
+  fenêtre TLS courante ;
+- `vibecast-messages/discovery.rs` : `device_capabilities: 199428` ;
+- `vibecast-primitives-ffi/lib.rs` : `CastAdvertiser::start` prend le
+  `cert_digest` en paramètre.
+
+Validation en trace sur le poste de dev (28 déc., ~20:32 UTC) : le
+téléphone stock (GMS authentique) **passe le challenge d'auth** puis
+se comporte en vrai sender — CONNECT GMS, GET_STATUS, rattachement au
+transport d'une session en cours, dialogue MEDIA, CLOSE propre ~11 s
+après (attach GMS classique à une session active). Le Fairphone
+patché (YTM) n'est pas régressé : session YouTube Music lancée et
+diffusée après déploiement du binaire dmr9. Le device apparaît
+désormais dans le menu cast des téléphones stock.
+
+Conséquence doc : la « limite structurelle » supposée des téléphones
+stock est levée ; la doc publique (INSTALL/README/site) a été mise à
+jour en ce sens (PR #136). Le streaming cast depuis un téléphone
+stock fonctionne ; Bluetooth A2DP reste disponible comme alternative.
