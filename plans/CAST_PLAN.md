@@ -553,35 +553,53 @@ une autre cible → arrêt du premier PiOndes, reconnexion après coupure
 → reprise du contrôle. Reste : merge → workflow vibecast.yml
 (version 0.2.2-dmr8) → release 3 architectures.
 
-## 17. Téléphones officiels invisibles — le mur de l'auth device
+## 17. Téléphones officiels : refus d'auth — écart à investiguer, pas un mur
 
 Constat de test : deux téléphones Android « stock » (GMS authentique)
-sur le même Wi-Fi ne voient pas le récepteur dans leur menu cast, alors
-que le Fairphone patché (ReVanced) et Chrome desktop fonctionnent.
+sur le même Wi-Fi ne listent pas le récepteur, alors que le Fairphone
+patché (ReVanced) et Chrome desktop fonctionnent.
 
 Preuve dans la trace du daemon : le téléphone officiel découvre le
 récepteur (mDNS OK), ouvre la connexion TLS (OK), envoie le challenge
 d'authentification device (`gms_cast_prober`)… puis **ferme la
 connexion ~100 ms plus tard**, sans jamais envoyer CONNECT ni
-GET_APP_AVAILABILITY — et recommence en boucle. Le probeur GMS rejette
-donc notre réponse d'auth ; le device est exclu du menu cast.
+GET_APP_AVAILABILITY — et recommence en boucle. Le probeur GMS rejette donc notre réponse d'auth.
 
-Explication : le GMS authentique vérifie cryptographiquement la réponse
-— la signature du **nonce frais** du challenge exige la clé privée du
-device délivrée par Google. Le bundle `certs.json` contient du matériel
-capturé (chaîne de certificats, fenêtres de signatures pré-générées),
-**pas la clé privée** — le lab cast-audio-receiver-lab le documente
-explicitement (« No Google device private key extracted » ; sa voie de
-capture séquentielle ne passe que le sender patché). Et Google a retiré
-le « Bypass Device Auth » : aucun contournement honnête.
+**Ce n'est pas une limite structurelle.** Le lab
+cast-audio-receiver-lab démontre le contraire : son receiver, avec une
+identité AirReceiver en règle, est listé et joué depuis un téléphone
+Android (TESTING.md : « Music connects and plays audio ») — et
+AirReceiver lui-même est une app grand public qui fonctionne avec les
+téléphones stock. Le schéma (certificat device signé par l'ICA
+Google + signature précalculée sur le certificat TLS pair, rejouée par
+fenêtre de validité — cf. CAST_CERTS.md §1) passe le GMS authentique ;
+même AirReceiver ne fournit pas de signature fraîche du nonce (lab,
+auth-comparison : « Fresh challenge-nonce signature verifies: no »).
 
-Limite structurelle assumée :
+Vérifications locales (bundle du poste de dev) :
 
-- **senders validés** : Chrome desktop, téléphones dé-Googlés/GMS
-  patchés (ReVanced, microG avec vérification relâchée) ;
-- **téléphones stock** : n'afficheront jamais vibecast comme cible
-  cast — pour eux, le streaming audio vers PiOndes passe par
-  **Bluetooth A2DP** (source native de PiOndes, même chemin
-  PipeWire/DSP/multiroom).
+- 773 fenêtres de validité, **la fenêtre du jour est couverte** (n° 53 :
+  27-29 déc. 2026) — le TLS n'est pas en cause ;
+- réponse d'auth structurellement identique à celle d'AirReceiver
+  (champs 1, 2, 3, 4, 6 ; nonce non échoé) ;
+- ICA = la vraie chaîne Google (`529d9cd6…`, identique au lab) ;
+- **mais l'identité device (`bf22c978…`) n'est ni celle de
+  l'AirReceiver vivant du lab (`942f06e6…`) ni le bundle public
+  Shanocast (`07df35a0…`)** — c'est une troisième identité.
+
+Pistes pour l'écart :
+
+- identité révoquée ou absente du registre Google (le lab documente que
+  AirReceiver distribue « one shared, pre-issued Cast identity …
+  Google can still revoke such a shared identity ») ;
+- identité de type Chromecast Gen 1 dont le dossier cloud (Eureka) ne
+  correspond pas à ce que le téléphone attend d'un récepteur audio ;
+- détail de réponse à comparer avec `tools/probe_auth.py` du lab.
+
+Plan d'action : importer un bundle **AirReceiver frais**
+(CAST_CERTS.md §7, la voie validée en spike) et retester depuis un
+téléphone stock — la trace du daemon dira immédiatement si le
+challenge passe. En attendant, les téléphones stock streament en
+Bluetooth A2DP (source native, même chemin PipeWire/DSP/multiroom).
 
 Documenté dans INSTALL.md/INSTALL_FR.md, README/README_FR et le site.
