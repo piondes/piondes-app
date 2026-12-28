@@ -611,3 +611,46 @@ Conséquence doc : la « limite structurelle » supposée des téléphones
 stock est levée ; la doc publique (INSTALL/README/site) a été mise à
 jour en ce sens (PR #136). Le streaming cast depuis un téléphone
 stock fonctionne ; Bluetooth A2DP reste disponible comme alternative.
+
+## 18. Alias « speaker » — deux profils de découverte (dmr10)
+
+Constat post-dmr9 : des applis tierces (Radio France) filtrent les
+appareils de classe « enceinte » au niveau du champ `ca` mDNS — avec le
+profil lab (ca=199428) elles ne listent plus le récepteur, alors que le
+profil pre-dmr9 (ca=463365) les satisfaisait. Inversement, le profil
+lab est celui qui fait lister le device par les téléphones stock GMS.
+
+Solution (option B, double annonce mDNS sur le même listener) : le
+receiver publie **deux annonces mDNS** pointant sur le même port
+CastV2 :
+
+- **primaire** « {nom} » — ca=199428 (lab, téléphones stock/YTM) ;
+- **alias** « {nom} speaker » — ca=463365 (full, Radio France & co),
+  UUID dérivé de façon stable du device_id
+  (`alias_device_id` : MD5 de `<device_id>-speaker`, formaté UUID).
+
+Les deux servent le même certificat TLS, donc le même `cd` (cohérence
+mDNS↔TLS préservée pour chacune). Caster sur l'un ou l'autre arrive
+sur le même hub — même lecture, même coordinateur.
+
+Modifications vibecast :
+
+- `vibecast-discovery/mdns.rs` : `ca` paramétrable
+  (`DEFAULT_CAPABILITIES`=199428, builder `with_capabilities`) ;
+  `alias_device_id()` ; `MdnsResponder::register()` pour un second
+  service sur le même daemon ;
+- `vibecast-receiver/lib.rs` : construction de l'annonce alias
+  (`SPEAKER_ALIAS_CAPABILITIES`=463365) ; un échec d'enregistrement
+  de l'alias n'emporte pas l'annonce primaire (warn seulement).
+
+Limite assumée (option B) : DEVICE_INFO est unique (199428) et
+retourne l'UUID primaire ; un sender qui recouperait strictement
+l'UUID annoncé ↔ DEVICE_INFO pourrait rejeter l'alias. Validé OK en
+pratique avec Radio France. Si une appli rechigne, passer à
+l'option A : backport des « aliases/endpoints virtuels » du fork du
+lab (listener par endpoint → DEVICE_INFO cohérent par profil, en
+bonus visibilité d'apps par profil).
+
+Validé sur poste de dev (28 déc.) : Radio France liste et caste
+« speaker » ; téléphone stock liste toujours le primaire ; YTM/
+Podcast Addict non régressés. Version : vibecast-v0.2.2-dmr10.

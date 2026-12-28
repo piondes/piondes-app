@@ -1627,11 +1627,24 @@ index 75fd24a..3bf1eb8 100644
 +        "re-attachment must cancel the reconnect grace: {status}"
 +    );
 +}
+diff --git a/crates/vibecast-discovery/src/lib.rs b/crates/vibecast-discovery/src/lib.rs
+index e465798..c2880b1 100644
+--- a/crates/vibecast-discovery/src/lib.rs
++++ b/crates/vibecast-discovery/src/lib.rs
+@@ -19,7 +19,7 @@ mod mdns;
+ 
+ pub use error::DiscoveryError;
+ pub use eureka::{cloud_device_id, DeviceCapabilities, EurekaIdentity, EurekaServer};
+-pub use mdns::{CastAdvertisement, CastServiceTxt};
++pub use mdns::{alias_device_id, CastAdvertisement, CastServiceTxt, DEFAULT_CAPABILITIES};
+ 
+ #[cfg(feature = "mdns")]
+ pub use mdns::MdnsResponder;
 diff --git a/crates/vibecast-discovery/src/mdns.rs b/crates/vibecast-discovery/src/mdns.rs
-index 978505e..ee5e1ae 100644
+index 978505e..6208e9f 100644
 --- a/crates/vibecast-discovery/src/mdns.rs
 +++ b/crates/vibecast-discovery/src/mdns.rs
-@@ -15,7 +15,6 @@ use md5::{Digest, Md5};
+@@ -15,12 +15,15 @@ use md5::{Digest, Md5};
  
  #[cfg(feature = "mdns")]
  use crate::error::DiscoveryError;
@@ -1639,7 +1652,16 @@ index 978505e..ee5e1ae 100644
  
  const SERVICE_TYPE: &str = "_googlecast._tcp.local.";
  const INSTANCE_PREFIX: &str = "vibecast-";
-@@ -32,9 +31,11 @@ pub struct CastServiceTxt {
+ const MAX_LABEL_LENGTH: usize = 63;
+ 
++/// Default capability mask (`ca`) advertised by the primary endpoint — the
++/// lab profile validated with stock GMS phones.
++pub const DEFAULT_CAPABILITIES: &str = "199428";
++
+ /// Structured Cast TXT record payload (short keys are the on-wire names).
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub struct CastServiceTxt {
+@@ -32,9 +35,11 @@ pub struct CastServiceTxt {
      pub friendly_name: String,
      /// `id` — device id (dashes stripped).
      pub id: String,
@@ -1654,16 +1676,56 @@ index 978505e..ee5e1ae 100644
      pub cd: String,
      /// `ca` — capabilities bitfield.
      pub ca: String,
-@@ -60,7 +61,7 @@ impl CastServiceTxt {
+@@ -53,14 +58,21 @@ pub struct CastServiceTxt {
+ }
+ 
+ impl CastServiceTxt {
+-    fn new(model: &str, friendly_name: &str, clean_id: &str, cd: String, bs: &str) -> Self {
++    fn new(
++        model: &str,
++        friendly_name: &str,
++        clean_id: &str,
++        cd: String,
++        bs: &str,
++        ca: &str,
++    ) -> Self {
+         Self {
+             ve: "05".into(),
+             md: model.into(),
              friendly_name: friendly_name.into(),
              id: clean_id.into(),
              cd,
 -            ca: "463365".into(),
-+            ca: "199428".into(),
++            ca: ca.into(),
              bs: bs.into(),
              st: "0".into(),
              nf: "1".into(),
-@@ -157,8 +158,17 @@ pub struct CastAdvertisement {
+@@ -117,6 +129,24 @@ fn compute_bs(device_id: &str) -> String {
+     hex::encode_upper(&digest[..6])
+ }
+ 
++/// Derive the stable device id of the speaker alias endpoint from the
++/// primary device id, so the alias advertises the same identity across
++/// restarts. The result is a canonical lowercase UUID (8-4-4-4-12) built
++/// from the MD5 of `<device_id>-speaker`.
++#[must_use]
++pub fn alias_device_id(device_id: &str) -> String {
++    let digest = Md5::digest(format!("{device_id}-speaker").as_bytes());
++    let hex = hex::encode(digest);
++    format!(
++        "{}-{}-{}-{}-{}",
++        &hex[0..8],
++        &hex[8..12],
++        &hex[12..16],
++        &hex[16..20],
++        &hex[20..32]
++    )
++}
++
+ /// Canonical `<uuid>.local.` host target, or a sanitized fallback.
+ fn server_name(device_id: &str, clean_id: &str) -> String {
+     if let Some(uuid) = format_uuid(clean_id) {
+@@ -157,8 +187,17 @@ pub struct CastAdvertisement {
  }
  
  impl CastAdvertisement {
@@ -1683,16 +1745,34 @@ index 978505e..ee5e1ae 100644
          let clean_id = clean_device_id(device_id);
          Self {
              instance: instance_name(&clean_id),
-@@ -168,7 +178,7 @@ impl CastAdvertisement {
+@@ -168,12 +207,25 @@ impl CastAdvertisement {
                  device_model,
                  friendly_name,
                  &clean_id,
 -                cloud_device_id(device_id),
 +                cert_digest.to_uppercase(),
                  &compute_bs(device_id),
++                DEFAULT_CAPABILITIES,
              ),
          }
-@@ -208,21 +218,58 @@ impl CastAdvertisement {
+     }
+ 
++    /// Override the capability mask (`ca` TXT field) of this advertisement.
++    ///
++    /// Used for alias profiles: a second advertised device pointing at the
++    /// same receiver but presenting a different capability profile (e.g. a
++    /// "full Cast device" mask that app-side device filters list while the
++    /// primary keeps the lab speaker profile).
++    #[must_use]
++    pub fn with_capabilities(mut self, capabilities: &str) -> Self {
++        self.txt.ca = capabilities.to_string();
++        self
++    }
++
+     /// The advertised TXT record.
+     #[must_use]
+     pub fn txt(&self) -> &CastServiceTxt {
+@@ -208,21 +260,58 @@ impl CastAdvertisement {
  }
  
  /// Build the mDNS `ServiceInfo` for the base `_googlecast._tcp` service.
@@ -1761,7 +1841,34 @@ index 978505e..ee5e1ae 100644
  /// A live mDNS responder announcing a [`CastAdvertisement`] over multicast DNS.
  ///
  /// Only available with the `mdns` cargo feature. Dropping it stops advertising.
-@@ -318,15 +365,16 @@ mod tests {
+@@ -253,6 +342,26 @@ impl MdnsResponder {
+         })
+     }
+ 
++    /// Register an additional advertisement on the same responder, e.g. an
++    /// alias profile of the same receiver. The primary service started via
++    /// [`MdnsResponder::start`] stays advertised; dropping the responder
++    /// withdraws every registered service.
++    pub fn register(&mut self, advertisement: &CastAdvertisement) -> Result<(), DiscoveryError> {
++        let Some(daemon) = &self.daemon else {
++            return Err(DiscoveryError::Mdns(
++                "mDNS responder already stopped".into(),
++            ));
++        };
++        daemon
++            .register(service_info(advertisement)?)
++            .map_err(|e| DiscoveryError::Mdns(e.to_string()))?;
++        tracing::info!(
++            service = %advertisement.fullname(),
++            "mDNS alias advertisement started"
++        );
++        Ok(())
++    }
++
+     /// Stop advertising and shut down the responder.
+     ///
+     /// Waits (bounded) for the daemon to send its goodbye packets and exit, so a
+@@ -318,15 +427,16 @@ mod tests {
              "Chromecast",
              "12345678-1234-1234-1234-123456789abc",
              8009,
@@ -1781,7 +1888,54 @@ index 978505e..ee5e1ae 100644
          assert_eq!(txt.st, "0");
          assert_eq!(txt.ic, "/setup/icon.png");
          assert_eq!(
-@@ -348,6 +396,7 @@ mod tests {
+@@ -340,6 +450,46 @@ mod tests {
+             .any(|(k, v)| *k == "fn" && v == "Living Room"));
+     }
+ 
++    #[test]
++    fn speaker_alias_has_distinct_identity_and_full_capabilities() {
++        let base = CastAdvertisement::new(
++            "PiOndes",
++            "Chromecast",
++            "12345678-1234-1234-1234-123456789abc",
++            8009,
++            "aabbcc",
++        );
++        let alias = CastAdvertisement::new(
++            "PiOndes speaker",
++            "Chromecast",
++            &alias_device_id("12345678-1234-1234-1234-123456789abc"),
++            8009,
++            "aabbcc",
++        )
++        .with_capabilities("463365");
++
++        // Distinct advertised device: id, instance, bs, name, capabilities.
++        assert_ne!(alias.txt().id, base.txt().id);
++        assert_ne!(alias.instance(), base.instance());
++        assert_ne!(alias.txt().bs, base.txt().bs);
++        assert_ne!(alias.fullname(), base.fullname());
++        assert_eq!(alias.txt().ca, "463365");
++        assert_eq!(base.txt().ca, "199428");
++        assert_eq!(alias.txt().friendly_name, "PiOndes speaker");
++        // Same served certificate, so the same cross-checked digest.
++        assert_eq!(alias.txt().cd, base.txt().cd);
++        assert_eq!(alias.port(), base.port());
++
++        // Derived id is stable across calls and canonical UUID-shaped.
++        let first = alias_device_id("12345678-1234-1234-1234-123456789abc");
++        assert_eq!(
++            first,
++            alias_device_id("12345678-1234-1234-1234-123456789abc")
++        );
++        assert_eq!(first.matches('-').count(), 4);
++        assert_ne!(first, alias_device_id("another-device"));
++    }
++
+     #[cfg(feature = "mdns")]
+     #[test]
+     fn base_service_info_constructs_correctly() {
+@@ -348,6 +498,7 @@ mod tests {
              "Chromecast",
              "12345678-1234-1234-1234-123456789abc",
              8009,
@@ -2037,10 +2191,22 @@ index b347590..34b1630 100644
              MdnsResponder::start(&advertisement).map_err(|error| PrimitivesError::Mdns {
                  reason: error.to_string(),
 diff --git a/crates/vibecast-receiver/src/lib.rs b/crates/vibecast-receiver/src/lib.rs
-index b181718..1bb507c 100644
+index b181718..94569cf 100644
 --- a/crates/vibecast-receiver/src/lib.rs
 +++ b/crates/vibecast-receiver/src/lib.rs
-@@ -268,6 +268,10 @@ pub async fn spawn(params: ReceiverParams) -> Result<RunningReceiver, ReceiverEr
+@@ -33,6 +33,11 @@ use vibecast_sdk::PlayerCapabilities;
+ use vibecast_security::{server_config, CertResolver, CertificateBundle, SecurityError};
+ use vibecast_settings::PlayerSettings;
+ 
++/// Capability mask (`ca`) of the speaker alias advertisement — the pre-dmr9
++/// "full Cast device" profile, listed by apps that filter speaker-class
++/// devices out of the primary lab profile.
++const SPEAKER_ALIAS_CAPABILITIES: &str = "463365";
++
+ /// Everything needed to compose one receiver instance.
+ pub struct ReceiverParams {
+     /// Cast device identity (friendly name, model, device id).
+@@ -268,6 +273,10 @@ pub async fn spawn(params: ReceiverParams) -> Result<RunningReceiver, ReceiverEr
          cast_device_capabilities,
          capabilities,
          player_settings,
@@ -2051,7 +2217,7 @@ index b181718..1bb507c 100644
      });
      let hub_handle = hub.handle();
  
-@@ -353,7 +357,13 @@ pub async fn spawn(params: ReceiverParams) -> Result<RunningReceiver, ReceiverEr
+@@ -353,11 +362,43 @@ pub async fn spawn(params: ReceiverParams) -> Result<RunningReceiver, ReceiverEr
      // Advertisement identity is always computed (its instance/TXT are reported
      // to a frontend that owns discovery). The mDNS responder is only started
      // when this build compiles the `mdns` feature and was asked to advertise.
@@ -2063,9 +2229,40 @@ index b181718..1bb507c 100644
 +        cast_port,
 +        &bundle.cert_digest_md5(),
 +    );
++
++    // Alias endpoint: a second advertised device — friendly name suffixed
++    // with "speaker", stable derived device id, and the "full Cast device"
++    // capability profile (the pre-dmr9 mask) — pointing at the same CastV2
++    // listener. Apps that filter out speaker-class devices (e.g. Radio
++    // France) list the alias; the primary keeps the lab profile validated
++    // with stock GMS phones. Both serve the same TLS certificate, so the
++    // `cd` digest stays coherent for either advertisement.
++    let alias_advertisement = CastAdvertisement::new(
++        &format!("{adv_name} speaker"),
++        &adv_model,
++        &vibecast_discovery::alias_device_id(&adv_id),
++        cast_port,
++        &bundle.cert_digest_md5(),
++    )
++    .with_capabilities(SPEAKER_ALIAS_CAPABILITIES);
  
      #[cfg(feature = "mdns")]
      let responder = if advertise_mdns {
+-        Some(vibecast_discovery::MdnsResponder::start(&advertisement)?)
++        let mut responder = vibecast_discovery::MdnsResponder::start(&advertisement)?;
++        if let Err(error) = responder.register(&alias_advertisement) {
++            // The alias is additive; a failure must not take the primary
++            // advertisement down.
++            tracing::warn!(
++                %error,
++                alias = %alias_advertisement.instance(),
++                "failed to register speaker alias advertisement"
++            );
++        }
++        Some(responder)
+     } else {
+         None
+     };
 diff --git a/crates/vibecast-security/src/tls.rs b/crates/vibecast-security/src/tls.rs
 index 1d07661..6b61e20 100644
 --- a/crates/vibecast-security/src/tls.rs
