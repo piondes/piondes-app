@@ -1,15 +1,11 @@
 # Plan — Vue « Cast » : PiOndes comme récepteur Chromecast Audio
 
-Statut : **spike réalisé le 27/12/2026** (résultats en §2) —
-**bloqué au 27/12/2026 faute de matériel d'extraction** : seul un
-Chromecast de 1re génération sur micrologiciel ancien est rootable ;
-le Chromecast Gen 2 disponible est verrouillé par bootloader (comme
-Audio, Ultra et tous les modèles récents), l'extraction y est
-impossible. Le développement reprendra si une Gen 1 jamais mise à jour
-est obtenue ; en attendant, l'usage « audio YouTube/Android vers le
-Pi » reste couvert par le Bluetooth A2DP et Spotify Connect
-(cf. `CAST_CERTS.md` pour la procédure à appliquer le jour où le
-matériel adéquat est disponible).
+Statut : **spike réussi de bout en bout le 28/12/2026** — casting
+depuis Chrome (app YouTube) accepté, session Lounge établie, média
+résolu, `load` reçu par le joueur, audio joué par mpv sur PipeWire.
+L'authentification passe par un **bundle multi-fenêtres** (identité
+AirReceiver, cf. §2 bis et `CAST_CERTS.md`) : plus besoin d'un
+Chromecast Gen 1 rooté. Le plan redevient jouable — phases §6.
 
 ## 1. Objectif et principe
 
@@ -64,35 +60,93 @@ Testé avec vibecast **v0.2.2** (x86_64, glibc 2.43 ≥ 2.38 requis).
 
 ### Inconnues restantes (exigeant de vrais certificats)
 
-- acceptation de bout en bout par un sender réel (auth device) ;
-- casting effectif depuis l'app **YouTube** (app dédiée vibecast,
-  DASH adaptatif ; piste audio seule à jouer) ;
-- comportement des apps audio Android génériques (media receiver par
-  défaut) ;
-- lecture DASH dans mpv (fallback : démultiplexage maison → pw-play,
-  comme la FM).
+- ~~acceptation de bout en bout par un sender réel~~ **validée le
+  28/12/2026** (cf. §2 bis) ;
+- ~~comportement des apps audio Android génériques~~ à confirmer côté
+  téléphone (le test décisif a été fait depuis Chrome desktop) ;
+- app **YouTube Music** Android (vibecast a l'app YouTube `233637DE`,
+  le provider gère Lounge/MDX — à valider) ;
+- lecture DASH dans mpv : **validée** (piste audio du MPD, `--ao=pipewire`,
+  position de reprise respectée).
 
-## 3. Le point dur : les certificats de device
+## 2 bis. La percée authentification (28/12/2026)
+
+Le verrou « certificats de device » est levé par le projet
+[cast-audio-receiver-lab](https://github.com/Allcrafter1/cast-audio-receiver-lab)
+(fork maintenu de vibecast, add-on Home Assistant, MPL-2.0), qui
+documente précisément son mécanisme (`docs/how-it-works.md`) :
+
+- le toggle sender « Bypass Device Auth » (panneau debug GMS) a été
+  **retiré par Google** — cette voie est morte ;
+- shanocast (rgerganov) a montré la forme de la solution : réponse
+  *legacy* sans nonce du sender, signature précalculée **sur les
+  octets exacts du certificat TLS pair** — mais son identité publique
+  a été **révoquée** (présente dans la CRL Cast) ;
+- cast-audio-receiver-lab récolte des fenêtres de credentials de
+  l'app Android **AirReceiver** (identité device partagée, non
+  révoquée à ce jour) : certificats pairs auto-signés valables ~2 jours,
+  générés par manipulation d'horloge sur un Android rooté ;
+- le bundle est publié en release publique
+  (`Allcrafter1/cast-audio-receiver-bundles`, release `2026.09.20` :
+  773 fenêtres quotidiennes, couverture 2026-09-12 → 2030-12-06,
+  ~2,7 Mo) au **format `certs.json` natif de vibecast** (`cpu`, `ica`,
+  `certs[{pu, pr, sig_sha1, sig_sha256}]`) : directement consommable
+  par le binaire upstream, sans fork.
+
+**Validation du 28/12/2026 (machine de dev, vibecast v0.2.2 x86_64
+upstream + bundle AirReceiver)** :
+
+1. le daemon démarre avec le bundle, récupère la CRL de Google ;
+2. Chrome desktop voit « PiOndes — Salon [vibecast] » et **accepte la
+   connexion Cast** : auth TLS + device auth passées ;
+3. l'app YouTube (`233637DE`) est lancée, la session Lounge établie,
+   le média résolu (1 flux, BUFFERED) ;
+4. le joueur audio-only reçoit le `load` complet : titre, sous-titre,
+   jaquette, durée, `startTime` (reprise), flux DASH proxifié par
+   vibecast (`http://127.0.0.1:8010/manifest/<session>/m0.mpd`) ;
+5. mpv (`--no-video --ao=pipewire --start=<startTime>`) décode la
+   piste audio du MPD et joue sur le sink — sink PipeWire RUNNING
+   avec l'entrée « m0 - mpv » ;
+6. les rapports d'état (`BUFFERING` → `PLAYING`, position) maintiennent
+   la session côté sender.
+
+**Risques assumés** (documentés par le projet lui-même) : identité
+partagée **révocable à tout moment** (précédent shanocast), réponse
+legacy sans nonce que les senders peuvent cesser d'accepter,
+couverture de bundle limitée dans le temps, dépendance à un tiers
+(Allcrafter1) pour le renouvellement des fenêtres. Pour PiOndes :
+le bundle est une **entrée fournie par l'utilisateur** (BYO), jamais
+embarquée ni commitée — l'IHM documentera sa provenance et sa date
+de couverture, et affichera « fenêtre expirée / non couverte » le
+cas échéant.
+
+## 3. Les certificats de device
 
 Les senders vérifient une **chaîne émise par la Cast CA de Google** :
 certificat device (`cpu`, signé par l'ICA Google) + signature du
 certificat TLS pair par la clé privée du device. vibecast ne contient
 aucun de ce matériel et **ne signe pas à l'exécution** : il rejoue des
-signatures précalculées récoltées sur un vrai Chromecast.
+signatures précalculées. Deux voies d'approvisionnement, dans l'ordre
+pratique (cf. §2 bis et `CAST_CERTS.md`) :
+
+- **bundle multi-fenêtres AirReceiver** (recommandée) : release
+  publique de `Allcrafter1/cast-audio-receiver-bundles`, au format
+  `certs.json` natif de vibecast, couverture jusqu'en 2030 ;
+- extraction sur un Chromecast Gen 1 rooté (identité propre, mais
+  matériel introuvable en pratique) — procédure complète :
+  [`CAST_CERTS.md`](CAST_CERTS.md).
 
 Conséquences pour PiOndes :
 
 - **rien dans l'image ni les releases** (comme Soloist, en plus grave :
   c'est une identité de device, non redistribuable) ;
 - l'IHM doit gérer un `certs.json` **fourni par l'utilisateur**
-  (coller le JSON, stocké hors config principale, par ex.
-  `~/.config/piondes/cast/certs.json`) et afficher un état honnête :
-  absent / valide / expiré ;
-- les certificats pairs **expirent** (quelques semaines/mois) : le
-  manifeste contient une liste, vibecast bascule automatiquement ;
-  l'IHM doit anticiper « certificat expiré, régénère un lot » ;
-- l'extraction exige un **Chromecast rootable de 1re génération** —
-  procédure complète : [`CAST_CERTS.md`](CAST_CERTS.md).
+  (import du fichier, stocké hors config principale, par ex.
+  `~/.config/piondes/cast/certs.json`, mode 0600) et afficher un état
+  honnête : absent / couvert jusqu'au <date> / fenêtre expirée ;
+- vibecast **bascule automatiquement** de fenêtre en fenêtre à
+  l'intérieur du bundle ; l'IHM doit anticiper « couverture bientôt
+  épuisée, renouvelle le bundle ».
 
 ## 4. Couverture et limites
 
@@ -148,8 +202,10 @@ Conséquences pour PiOndes :
 ## 6. Phases
 
 1. **Phase 0 — certificats** (préalable, cf. `CAST_CERTS.md`) :
-   extraire un lot de certificats sur un Chromecast rooté de 1re
-   génération ; go/no-go du développement entier.
+   importer un bundle multi-fenêtres AirReceiver (release publique
+   `Allcrafter1/cast-audio-receiver-bundles`, format `certs.json`
+   natif) — **validé en spike** ; l'alternative Gen 1 rooté reste
+   documentée pour une identité propre.
 2. **Phase 1 — backend** : `sources/cast/`, `SourceKind::Cast`,
    routes API, tests.
 3. **Phase 2 — IHM** : CastView, certificats, i18n, store.

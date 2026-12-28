@@ -1,8 +1,12 @@
-# Certificats Cast — extraction depuis un vrai Chromecast
+# Certificats Cast — bundle multi-fenêtres ou extraction Gen 1
 
 Guide de référence pour produire le `certs.json` attendu par vibecast
 (récepteur Google Cast utilisé par la future vue Cast de PiOndes, cf.
 [`CAST_PLAN.md`](CAST_PLAN.md)).
+
+**Voie recommandée (validée en spike le 28/12/2026)** : importer un
+**bundle multi-fenêtres AirReceiver** — cf. §7. La voie Gen 1 (§1-6)
+reste documentée pour qui veut une identité propre.
 
 > **Avertissements.** Ce matériel est une **identité de device Google**.
 > Ne le redistribuez jamais (dépôt, release, forum) : c'est de
@@ -128,6 +132,10 @@ malformé). La validation finale ne peut venir que d'un sender réel.
 
 ## 6. Alternatives (et pourquoi on les écarte)
 
+- **Récupérer le bundle d'un tiers (shipped dans une release)** :
+  écarté côté PiOndes (identité partagée, révocable, non
+  redistribuable) — l'import reste possible par l'utilisateur, cf. §7 ;
+
 - **Emprunter un manifeste trouvé en ligne** : usurpation de
   l'identité du device de quelqu'un d'autre, traçable, fragile
   (révocation via CRL) — écarté ;
@@ -137,3 +145,36 @@ malformé). La validation finale ne peut venir que d'un sender réel.
 - **Pas de certificat du tout** : les senders modernes rejettent
   l'appareil au handshake — constaté pendant le spike (trois senders
   réels du LAN ont tenté puis abandonné).
+
+## 7. Voie recommandée — bundle multi-fenêtres AirReceiver
+
+Le projet [cast-audio-receiver-lab](https://github.com/Allcrafter1/cast-audio-receiver-lab)
+(fork maintenu de vibecast) publie un **bundle prêt à l'emploi** dans
+un dépôt dédié,
+[Allcrafter1/cast-audio-receiver-bundles](https://github.com/Allcrafter1/cast-audio-receiver-bundles)
+(release `2026.09.20`), avec manifeste hash-pinné :
+
+- contenu : 773 fenêtres quotidiennes du 2026-09-12 au 2030-12-06
+  (exclusif), ~2,7 Mo, mode 0600 recommandé ;
+- **format natif `certs.json` de vibecast** (racine `cpu`, `ica`,
+  `certs[{pu, pr, sig_sha1, sig_sha256}]`) : consommable directement
+  par le binaire upstream, sans fork — vérifié en spike ;
+- provenance : identité device **partagée de l'app Android
+  AirReceiver** (récolte par manipulation d'horloge sur un Android
+  rooté, documentée dans `docs/how-it-works.md` du projet) ;
+- validation spike (28/12/2026) : Chrome desktop accepte
+  l'authentification, l'app YouTube se lance, le média est résolu et
+  joué par mpv — de bout en bout.
+
+**Précautions** :
+
+- identité **partagée et révocable** (précédent : shanocast, révoqué
+  via la CRL Cast) — un jour Google peut la tuer pour tous les
+  utilisateurs du bundle ;
+- réponse *legacy* sans nonce du sender : les senders peuvent
+  cesser de l'accepter ;
+- couverture limitée : après le 6/12/2030, il faut un nouveau bundle
+  (dépendance au mainteneur tiers) ;
+- **jamais d'embarquement ni de commit dans PiOndes** : c'est une
+  entrée utilisateur (BYO), l'IHM documentera la provenance et la
+  date de fin de couverture.
