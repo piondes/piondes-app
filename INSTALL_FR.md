@@ -210,7 +210,14 @@ Le playbook effectue, dans l'ordre :
    (`certs.json` — fourni par l'utilisateur, cf. `plans/CAST_CERTS.md`
    dans le dépôt), puis castez YouTube ou une app podcast/radio
    (Podcast Addict et Radio France, validées — navigation de file
-   incluse) depuis un téléphone ou un navigateur.
+   incluse) depuis un téléphone ou un navigateur. **Limite côté
+   sender** : les téléphones Android certifiés Google « stock »
+   vérifient cryptographiquement le challenge d'authentification Cast
+   et refusent les récepteurs tiers (pas de clé privée de device
+   Google — cf. `plans/CAST_PLAN.md` §17) : ils ne listeront jamais le
+   Pi — pour eux, streamez en Bluetooth A2DP. Senders validés :
+   Chrome desktop et les téléphones dé-Googlés/GMS patchés
+   (ReVanced, microG).
 
 ### 2.4 Pilotage : UNDOK et agents IA (MCP)
 

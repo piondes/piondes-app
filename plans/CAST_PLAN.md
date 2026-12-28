@@ -552,3 +552,36 @@ reconnexion YTM avec reprise à la position exacte, déconnexion vers
 une autre cible → arrêt du premier PiOndes, reconnexion après coupure
 → reprise du contrôle. Reste : merge → workflow vibecast.yml
 (version 0.2.2-dmr8) → release 3 architectures.
+
+## 17. Téléphones officiels invisibles — le mur de l'auth device
+
+Constat de test : deux téléphones Android « stock » (GMS authentique)
+sur le même Wi-Fi ne voient pas le récepteur dans leur menu cast, alors
+que le Fairphone patché (ReVanced) et Chrome desktop fonctionnent.
+
+Preuve dans la trace du daemon : le téléphone officiel découvre le
+récepteur (mDNS OK), ouvre la connexion TLS (OK), envoie le challenge
+d'authentification device (`gms_cast_prober`)… puis **ferme la
+connexion ~100 ms plus tard**, sans jamais envoyer CONNECT ni
+GET_APP_AVAILABILITY — et recommence en boucle. Le probeur GMS rejette
+donc notre réponse d'auth ; le device est exclu du menu cast.
+
+Explication : le GMS authentique vérifie cryptographiquement la réponse
+— la signature du **nonce frais** du challenge exige la clé privée du
+device délivrée par Google. Le bundle `certs.json` contient du matériel
+capturé (chaîne de certificats, fenêtres de signatures pré-générées),
+**pas la clé privée** — le lab cast-audio-receiver-lab le documente
+explicitement (« No Google device private key extracted » ; sa voie de
+capture séquentielle ne passe que le sender patché). Et Google a retiré
+le « Bypass Device Auth » : aucun contournement honnête.
+
+Limite structurelle assumée :
+
+- **senders validés** : Chrome desktop, téléphones dé-Googlés/GMS
+  patchés (ReVanced, microG avec vérification relâchée) ;
+- **téléphones stock** : n'afficheront jamais vibecast comme cible
+  cast — pour eux, le streaming audio vers PiOndes passe par
+  **Bluetooth A2DP** (source native de PiOndes, même chemin
+  PipeWire/DSP/multiroom).
+
+Documenté dans INSTALL.md/INSTALL_FR.md, README/README_FR et le site.
