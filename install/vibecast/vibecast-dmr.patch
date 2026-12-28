@@ -67,10 +67,10 @@ index 0000000..5d00c64
 +[dev-dependencies]
 diff --git a/crates/vibecast-apps-dmr/src/lib.rs b/crates/vibecast-apps-dmr/src/lib.rs
 new file mode 100644
-index 0000000..02cf115
+index 0000000..e38218a
 --- /dev/null
 +++ b/crates/vibecast-apps-dmr/src/lib.rs
-@@ -0,0 +1,157 @@
+@@ -0,0 +1,170 @@
 +//! Bundled Default Media Receiver app.
 +//!
 +//! The Default Media Receiver (`CC1AD845`) is the app sender frameworks fall
@@ -93,8 +93,11 @@ index 0000000..02cf115
 +    LaunchError, LoadRequest, MediaResolveError, PlaybackMedia, PlaybackStream, StreamSource,
 +};
 +
-+/// Cast application ids handled by this app.
-+const APP_IDS: &[&str] = &["CC1AD845"];
++/// Cast application ids handled by this app: the Default Media Receiver
++/// (`CC1AD845`, the framework fallback) plus the known custom receiver ids of
++/// third-party podcast/audio senders that speak the standard Cast media
++/// namespace (`com.google.cast.media`), notably Podcast Addict (`7A6D1924`).
++const APP_IDS: &[&str] = &["CC1AD845", "7A6D1924"];
 +
 +/// Default Media Receiver app provider.
 +#[derive(Debug, Default)]
@@ -134,22 +137,32 @@ index 0000000..02cf115
 +        request: &LoadRequest,
 +    ) -> Result<PlaybackMedia, MediaResolveError> {
 +        let media = &request.media;
-+        let content_id = media.content_id.trim();
-+        let url = Url::parse(content_id)
++        // Some senders (e.g. Podcast Addict) put an internal episode id in
++        // `contentId` and the playable stream in the standard `contentUrl`;
++        // others (frameworks using the Default Media Receiver) put the URL
++        // directly in `contentId`. Prefer `contentUrl`, fall back to
++        // `contentId`.
++        let candidate = media
++            .content_url
++            .as_deref()
++            .filter(|url| !url.trim().is_empty())
++            .unwrap_or(&media.content_id);
++        let content_url = candidate.trim();
++        let url = Url::parse(content_url)
 +            .map_err(|_| MediaResolveError::invalid_request("INVALID_CONTENT_ID"))?;
 +        if !matches!(url.scheme(), "http" | "https") {
 +            return Err(MediaResolveError::invalid_request("INVALID_CONTENT_ID"));
 +        }
 +        let sender_type = media.content_type.trim();
 +        let content_type = if sender_type.is_empty() {
-+            infer_content_type(content_id).to_string()
++            infer_content_type(content_url).to_string()
 +        } else {
 +            sender_type.to_string()
 +        };
 +
 +        tracing::info!(
 +            session_id = %ctx.session_id,
-+            url = %content_id,
++            url = %content_url,
 +            content_type = %content_type,
 +            "default media receiver: loading direct url"
 +        );
@@ -158,14 +171,14 @@ index 0000000..02cf115
 +        Ok(PlaybackMedia {
 +            session_id: ctx.session_id.clone(),
 +            streams: vec![PlaybackStream {
-+                source: StreamSource::Url(content_id.to_string()),
++                source: StreamSource::Url(content_url.to_string()),
 +                content_type,
 +                drm: None,
 +                segment_query: None,
 +                request_headers: Default::default(),
 +            }],
 +            stream_type: normalize_stream_type(media.stream_type),
-+            content_id: Some(content_id.to_string()),
++            content_id: Some(media.content_id.clone()),
 +            title: metadata.and_then(|m| m.title.clone()),
 +            subtitle: metadata.and_then(|m| m.subtitle.clone()),
 +            images: metadata.map(|m| m.images.clone()).unwrap_or_default(),
@@ -228,6 +241,27 @@ index 0000000..02cf115
 +        );
 +    }
 +}
+diff --git a/crates/vibecast-cast/src/connection.rs b/crates/vibecast-cast/src/connection.rs
+index 1484157..35fde25 100644
+--- a/crates/vibecast-cast/src/connection.rs
++++ b/crates/vibecast-cast/src/connection.rs
+@@ -221,12 +221,16 @@ async fn dispatch(
+             true
+         }
+         _ => {
++            // [piondes patch] include the payload at trace level for protocol
++            // debugging (senders of third-party apps put stream URLs in
++            // unexpected fields).
+             tracing::debug!(
+                 peer = %handle.peer,
+                 ns = %message.namespace,
+                 src = %message.source_id,
+                 dst = %message.destination_id,
+                 r#type = %message_type(&message),
++                payload = ?message.payload_utf8,
+                 "message"
+             );
+             events
 diff --git a/crates/vibecast-platform/Cargo.toml b/crates/vibecast-platform/Cargo.toml
 index 8f80d23..fae86e4 100644
 --- a/crates/vibecast-platform/Cargo.toml
@@ -325,3 +359,30 @@ index 2c67039..766f29e 100644
  fn unix_now() -> i64 {
      std::time::SystemTime::now()
          .duration_since(std::time::UNIX_EPOCH)
+diff --git a/crates/vibecast-security/src/tls.rs b/crates/vibecast-security/src/tls.rs
+index 1d07661..6b61e20 100644
+--- a/crates/vibecast-security/src/tls.rs
++++ b/crates/vibecast-security/src/tls.rs
+@@ -52,8 +52,20 @@ impl ResolvesServerCert for CertResolver {
+ ///
+ /// No client authentication is required (matching a real Cast receiver).
+ pub fn server_config(resolver: Arc<dyn ResolvesServerCert>) -> Result<ServerConfig, SecurityError> {
+-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+-    let config = ServerConfig::builder_with_provider(provider)
++    // [piondes patch] Classic key-exchange groups only. The default
++    // provider puts the hybrid post-quantum X25519MLKEM768 group first,
++    // so the server picks it whenever a sender offers it; some Android
++    // Cast clients then abort the TLS 1.3 handshake (seen in the wild:
++    // endless "tls handshake eof" retries while other senders succeed).
++    // Classic groups interop with every Cast sender, real Chromecasts
++    // included, and the Cast protocol's security does not rest on TLS
++    // key exchange anyway (device auth happens after the handshake).
++    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
++    provider.kx_groups = vec![
++        rustls::crypto::aws_lc_rs::kx_group::X25519,
++        rustls::crypto::aws_lc_rs::kx_group::SECP256R1,
++    ];
++    let config = ServerConfig::builder_with_provider(Arc::new(provider))
+         .with_safe_default_protocol_versions()
+         .map_err(|e| SecurityError::Tls(e.to_string()))?
+         .with_no_client_auth()
