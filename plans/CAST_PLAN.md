@@ -471,7 +471,27 @@ réponse (absent de la requête = réponse sans le champ, comportement
 inchangé ; le statut non sollicité au CONNECT du sender reste sans
 requestId, comme un vrai receiver). Test unitaire ajouté sur l'écho.
 
+Deuxième volet du dmr8, constaté en test : la déconnexion YTM pour
+caster ailleurs n'arrêtait PAS la session — le premier PiOndes
+continuait à jouer indéfiniment (le CLOSE du sender ne faisait que
+désabonner, et un socket perdu n'était pas traité). Le patch ajoute la
+politique du lab (youtube-load-recovery) :
+
+- **CLOSE du dernier sender** d'un transport → arrêt immédiat de la
+  session + broadcast RECEIVER_STATUS (un CLOSE avec d'autres senders
+  abonnés ne touche pas à la session) ;
+- **socket perdu** (téléphone qui quitte le Wi-Fi) → fenêtre de grâce
+  de 10 s (`HubConfig::sender_grace`, surchargeable) ; un sender qui
+  se raccroche au transport dans ce délai annule l'arrêt et reprend le
+  contrôle ; à l'expiration, arrêt + broadcast. Les observateurs
+  (abonnés à receiver-0 seulement) ne maintiennent pas la session.
+
+Tests : écho du requestId, arrêt immédiat au CLOSE, survie avec un
+second sender, arrêt après expiration, annulation au raccrochage —
+workspace complet vert (45 suites).
+
 À valider sur le poste de dev avant tout merge : déploiement du binaire
 construit localement (v0.2.2+dmr8), reconnexion YTM (idéal : après une
-coupure Wi-Fi, le scénario §15), puis merge → workflow vibecast.yml
-(version 0.2.2-dmr8) → release 3 architectures.
+coupure Wi-Fi, le scénario §15) et surtout déconnexion YTM vers une
+autre cible → le premier PiOndes doit s'arrêter ; puis merge →
+workflow vibecast.yml (version 0.2.2-dmr8) → release 3 architectures.

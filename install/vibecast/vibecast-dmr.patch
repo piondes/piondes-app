@@ -491,10 +491,19 @@ index 159f8f0..8eaa743 100644
              extended_status: Some(ExtendedStatus {
                  player_state: LOADING_PLAYER_STATE.to_string(),
 diff --git a/crates/vibecast-core/src/hub.rs b/crates/vibecast-core/src/hub.rs
-index 508c583..cc3ec47 100644
+index 508c583..2a6de58 100644
 --- a/crates/vibecast-core/src/hub.rs
 +++ b/crates/vibecast-core/src/hub.rs
-@@ -267,6 +267,11 @@ struct Session {
+@@ -134,6 +134,8 @@ enum HubEvent {
+     MediaResolved(MediaResolved),
+     /// Playback initiated by an app-specific control channel.
+     AppPlayback(AppPlaybackEvent),
++    /// The reconnect grace for a session expired (no sender came back).
++    DeadlineElapsed(String),
+     /// Stop all app sessions cleanly, then acknowledge (graceful shutdown).
+     Shutdown(tokio::sync::oneshot::Sender<()>),
+ }
+@@ -267,6 +269,11 @@ struct Session {
      coordinator: Coordinator,
      /// Ordered mailbox for this session's app callbacks (run off the hub task).
      jobs: mpsc::Sender<AppJob>,
@@ -506,7 +515,17 @@ index 508c583..cc3ec47 100644
  }
  
  /// Construction parameters for the hub.
-@@ -309,8 +314,11 @@ pub struct DeviceHub {
+@@ -293,6 +300,9 @@ pub struct HubConfig {
+     pub capabilities: PlayerCapabilities,
+     /// Live settings scoped to the player bound to this receiver.
+     pub player_settings: PlayerSettings,
++    /// Reconnect grace for a session whose last sender socket vanished
++    /// without a CLOSE; expiry stops the session. CLOSE is always immediate.
++    pub sender_grace: std::time::Duration,
+ }
+ 
+ /// The device hub actor.
+@@ -309,10 +319,19 @@ pub struct DeviceHub {
      capabilities: PlayerCapabilities,
      player_settings: PlayerSettings,
      connections: HashMap<u64, ConnectionHandle>,
@@ -519,26 +538,79 @@ index 508c583..cc3ec47 100644
 +    subscriptions: HashSet<(u64, String, String)>,
      /// session id (== transport id) -> session.
      sessions: HashMap<String, Session>,
++    /// Sessions whose last sender vanished without a CLOSE, with the
++    /// moment the reconnect grace expires. A sender re-attaching on the
++    /// transport cancels the deadline; expiry stops the session.
++    sender_deadlines: HashMap<String, tokio::time::Instant>,
++    /// Configured reconnect grace (see [`HubConfig::sender_grace`]).
++    sender_grace: std::time::Duration,
      self_tx: mpsc::Sender<HubEvent>,
-@@ -336,7 +344,7 @@ impl DeviceHub {
+     events: Option<mpsc::Receiver<HubEvent>>,
+ }
+@@ -336,8 +355,10 @@ impl DeviceHub {
              capabilities: config.capabilities,
              player_settings: config.player_settings,
              connections: HashMap::new(),
 -            subscriptions: HashMap::new(),
 +            subscriptions: HashSet::new(),
              sessions: HashMap::new(),
++            sender_deadlines: HashMap::new(),
++            sender_grace: config.sender_grace,
              self_tx: tx,
              events: Some(rx),
-@@ -372,7 +380,7 @@ impl DeviceHub {
+         }
+@@ -372,8 +393,24 @@ impl DeviceHub {
                  self.connections.insert(handle.id(), handle);
              }
              HubEvent::Server(ServerEvent::Disconnected { id, .. }) => {
 -                self.subscriptions.retain(|(conn, _), _| *conn != id);
 +                self.subscriptions.retain(|(conn, _, _)| *conn != id);
                  self.connections.remove(&id);
++                // A socket loss is indistinguishable from a user disconnect,
++                // so sessions that just lost their last sender get a bounded
++                // reconnect grace instead of an immediate stop: a phone
++                // briefly leaving Wi-Fi can re-attach and keep controlling
++                // the session. Expiry stops the playback (see
++                // `arm_sender_deadline`), a CLOSE stops it immediately.
++                for session_id in self.sessions.keys().cloned().collect::<Vec<_>>() {
++                    if !self
++                        .subscriptions
++                        .iter()
++                        .any(|(_, _, transport)| transport == &session_id)
++                        && !self.sender_deadlines.contains_key(&session_id)
++                    {
++                        self.arm_sender_deadline(session_id);
++                    }
++                }
              }
              HubEvent::Server(ServerEvent::Message { handle, message }) => {
-@@ -413,10 +421,11 @@ impl DeviceHub {
+                 self.on_message(&handle, message).await;
+@@ -381,6 +418,24 @@ impl DeviceHub {
+             HubEvent::Report(report) => self.on_report(report).await,
+             HubEvent::MediaResolved(resolved) => self.on_media_resolved(resolved).await,
+             HubEvent::AppPlayback(event) => self.on_app_playback(event).await,
++            HubEvent::DeadlineElapsed(session_id) => {
++                let expired = self
++                    .sender_deadlines
++                    .get(&session_id)
++                    .is_some_and(|expiry| tokio::time::Instant::now() >= *expiry);
++                if expired {
++                    self.sender_deadlines.remove(&session_id);
++                    if self.sessions.contains_key(&session_id) {
++                        tracing::info!(
++                            session_id = %session_id,
++                            "sender reconnect grace expired; stopping session"
++                        );
++                        self.stop_session(&session_id).await;
++                        let status = self.receiver_status(0);
++                        self.broadcast(RECEIVER_0, ns::RECEIVER, &status).await;
++                    }
++                }
++            }
+             HubEvent::Shutdown(ack) => {
+                 for session_id in self.sessions.keys().cloned().collect::<Vec<_>>() {
+                     self.stop_session(&session_id).await;
+@@ -413,10 +468,11 @@ impl DeviceHub {
              ns::CONNECTION => match serde_json::from_value::<ConnectionMessage>(payload) {
                  Ok(ConnectionMessage::Connect(_)) => {
                      self.subscriptions
@@ -552,7 +624,7 @@ index 508c583..cc3ec47 100644
                  }
              },
              ns::RECEIVER => self.handle_receiver(conn_id, &source, payload).await,
-@@ -487,9 +496,27 @@ impl DeviceHub {
+@@ -487,9 +543,27 @@ impl DeviceHub {
                  self.broadcast(RECEIVER_0, ns::RECEIVER, &response).await;
              }
              ReceiverRequest::SetVolume(r) => {
@@ -580,7 +652,7 @@ index 508c583..cc3ec47 100644
              }
          }
      }
-@@ -629,6 +656,8 @@ impl DeviceHub {
+@@ -629,6 +703,8 @@ impl DeviceHub {
              ctx,
              coordinator: Coordinator::new(self.volume.clone()),
              jobs: jobs_tx,
@@ -589,16 +661,38 @@ index 508c583..cc3ec47 100644
          };
          self.sessions.insert(session_id, session);
  
-@@ -656,7 +685,7 @@ impl DeviceHub {
+@@ -637,6 +713,7 @@ impl DeviceHub {
+     }
+ 
+     async fn stop_session(&mut self, session_id: &str) {
++        self.sender_deadlines.remove(session_id);
+         let Some(session) = self.sessions.remove(session_id) else {
+             return;
+         };
+@@ -656,7 +733,21 @@ impl DeviceHub {
          let ctx = self.callback_context(&session, None);
          let _ = session.jobs.send(AppJob::Stop { ctx }).await;
          self.subscriptions
 -            .retain(|_, transport| transport != session_id);
 +            .retain(|(_, _, transport)| transport != session_id);
++    }
++
++    /// Start (or replace) the ten-second reconnect grace for a session whose
++    /// last sender socket vanished: the timer wakes the hub once, and a
++    /// sender CONNECTing on the transport before expiry cancels it.
++    fn arm_sender_deadline(&mut self, session_id: String) {
++        tracing::info!(session_id = %session_id, "last sender socket lost; grace started");
++        let expiry = tokio::time::Instant::now() + self.sender_grace;
++        self.sender_deadlines.insert(session_id.clone(), expiry);
++        let tx = self.self_tx.clone();
++        tokio::spawn(async move {
++            tokio::time::sleep_until(expiry).await;
++            let _ = tx.send(HubEvent::DeadlineElapsed(session_id)).await;
++        });
      }
  
      fn receiver_status(&self, request_id: i64) -> ReceiverStatusResponse {
-@@ -666,8 +695,8 @@ impl DeviceHub {
+@@ -666,8 +757,8 @@ impl DeviceHub {
              .map(|(session_id, session)| {
                  let sender_connected = self
                      .subscriptions
@@ -609,25 +703,46 @@ index 508c583..cc3ec47 100644
                  ApplicationStatus {
                      app_id: session.app_id.clone(),
                      display_name: session.display_name.clone(),
-@@ -713,7 +742,7 @@ impl DeviceHub {
+@@ -713,7 +804,10 @@ impl DeviceHub {
              ns::CONNECTION => match serde_json::from_value::<ConnectionMessage>(payload) {
                  Ok(ConnectionMessage::Connect(_)) => {
                      self.subscriptions
 -                        .insert((conn_id, source.clone()), transport.clone());
 +                        .insert((conn_id, source.clone(), transport.clone()));
++                    // A sender re-attached: the reconnect grace (if any) is
++                    // cancelled and ownership transfers implicitly.
++                    self.sender_deadlines.remove(&transport);
                      let (ctx, response, jobs) = match self.sessions.get(&transport) {
                          Some(session) => (
                              self.callback_context(session, Some((conn_id, source.clone()))),
-@@ -732,7 +761,7 @@ impl DeviceHub {
+@@ -732,7 +826,25 @@ impl DeviceHub {
                          .await;
                  }
                  _ => {
 -                    self.subscriptions.remove(&(conn_id, source));
-+                    self.subscriptions.remove(&(conn_id, source, transport));
++                    self.subscriptions.remove(&(conn_id, source, transport.clone()));
++                    // An explicit CLOSE from the last sender is a deliberate
++                    // disconnect (e.g. the app switching to another cast
++                    // target): the session stops immediately. Senders that
++                    // remain keep the session alive.
++                    if self.sessions.contains_key(&transport)
++                        && !self
++                            .subscriptions
++                            .iter()
++                            .any(|(_, _, subscribed)| subscribed == &transport)
++                    {
++                        tracing::info!(
++                            session_id = %transport,
++                            "last sender closed; stopping session"
++                        );
++                        self.stop_session(&transport).await;
++                        let status = self.receiver_status(0);
++                        self.broadcast(RECEIVER_0, ns::RECEIVER, &status).await;
++                    }
                  }
              },
              ns::MEDIA => {
-@@ -765,6 +794,10 @@ impl DeviceHub {
+@@ -765,6 +877,10 @@ impl DeviceHub {
          source: &str,
          payload: serde_json::Value,
      ) {
@@ -638,7 +753,7 @@ index 508c583..cc3ec47 100644
          let request = match serde_json::from_value::<MediaRequest>(payload.clone()) {
              Ok(request) => request,
              Err(_) => {
-@@ -779,7 +812,15 @@ impl DeviceHub {
+@@ -779,7 +895,15 @@ impl DeviceHub {
          };
  
          match request {
@@ -655,7 +770,7 @@ index 508c583..cc3ec47 100644
              MediaRequest::Play(r) => {
                  tracing::debug!(session_id = %transport, request_id = r.request_id, "PLAY");
                  self.play(transport, r.request_id).await;
-@@ -830,7 +871,12 @@ impl DeviceHub {
+@@ -830,7 +954,12 @@ impl DeviceHub {
                  }
              }
              MediaRequest::QueueGetItemIds(r) => {
@@ -668,7 +783,7 @@ index 508c583..cc3ec47 100644
                      Some(session)
                          if session.coordinator.current_media.is_some()
                              && session.coordinator.player_state != PlayerState::Idle =>
-@@ -844,10 +890,124 @@ impl DeviceHub {
+@@ -844,10 +973,124 @@ impl DeviceHub {
                      .await;
              }
              MediaRequest::QueueLoad(r) => {
@@ -797,7 +912,7 @@ index 508c583..cc3ec47 100644
              }
          }
      }
-@@ -1193,6 +1353,11 @@ impl DeviceHub {
+@@ -1193,6 +1436,11 @@ impl DeviceHub {
                      idle_reason,
                  )
                  .await;
@@ -809,7 +924,7 @@ index 508c583..cc3ec47 100644
              }
              PlayerReport::Error { code, message, .. } => {
                  tracing::warn!(session = %session_id, %code, %message, "player error");
-@@ -1219,6 +1384,47 @@ impl DeviceHub {
+@@ -1219,6 +1467,47 @@ impl DeviceHub {
          }
      }
  
@@ -857,7 +972,7 @@ index 508c583..cc3ec47 100644
      async fn apply_state(
          &mut self,
          session_id: &str,
-@@ -1259,8 +1465,8 @@ impl DeviceHub {
+@@ -1259,8 +1548,8 @@ impl DeviceHub {
          let connection_ids: HashSet<u64> = self
              .subscriptions
              .iter()
@@ -868,7 +983,7 @@ index 508c583..cc3ec47 100644
              .collect();
          connection_ids
              .iter()
-@@ -1345,8 +1551,8 @@ impl DeviceHub {
+@@ -1345,8 +1634,8 @@ impl DeviceHub {
          let connection_ids: HashSet<u64> = self
              .subscriptions
              .iter()
@@ -880,10 +995,18 @@ index 508c583..cc3ec47 100644
          for conn_id in connection_ids {
              if let Some(handle) = self.connections.get(&conn_id) {
 diff --git a/crates/vibecast-core/src/tests.rs b/crates/vibecast-core/src/tests.rs
-index 75fd24a..2e233ed 100644
+index 75fd24a..4eb66f0 100644
 --- a/crates/vibecast-core/src/tests.rs
 +++ b/crates/vibecast-core/src/tests.rs
-@@ -833,3 +833,63 @@ async fn platform_set_volume_broadcasts_receiver_status() {
+@@ -284,6 +284,7 @@ async fn setup_with_player_settings(player_settings: PlayerSettings) -> Harness
+         cast_device_capabilities: String::new(),
+         capabilities: PlayerCapabilities::default(),
+         player_settings,
++        sender_grace: std::time::Duration::from_millis(300),
+     });
+     let hub_handle = hub.handle();
+     {
+@@ -833,3 +834,210 @@ async fn platform_set_volume_broadcasts_receiver_status() {
      // muted was omitted, so it stays at its prior value.
      assert_eq!(reply["status"]["volume"]["muted"], false);
  }
@@ -946,6 +1069,153 @@ index 75fd24a..2e233ed 100644
 +        command,
 +        PlayerCommand::Volume { level, .. } if *level == 0.5
 +    )));
++}
++
++// -- sender disconnect policy ------------------------------------------------
++
++/// A second Cast client fed into the same hub, mirroring `setup`'s wiring.
++async fn extra_client(hub: &DeviceHubHandle, id: u64) -> Framed<DuplexStream, CastCodec> {
++    let (server_end, client_end) = tokio::io::duplex(64 * 1024);
++    let (events_tx, mut events_rx) = mpsc::channel::<ServerEvent>(32);
++    tokio::spawn(run_connection(
++        server_end,
++        id,
++        Arc::from("peer"),
++        Arc::new(dummy_auth()),
++        events_tx,
++    ));
++    let hub = hub.clone();
++    tokio::spawn(async move {
++        while let Some(event) = events_rx.recv().await {
++            let _ = hub.send_server_event(event).await;
++        }
++    });
++    Framed::new(client_end, CastCodec)
++}
++
++/// Read messages until one satisfies `pred` (panic-guarded).
++async fn next_json_where(
++    client: &mut Framed<DuplexStream, CastCodec>,
++    mut pred: impl FnMut(&Value) -> bool,
++) -> Value {
++    for _ in 0..20 {
++        let value = next_json(client).await;
++        if pred(&value) {
++            return value;
++        }
++    }
++    panic!("expected message never arrived");
++}
++
++#[tokio::test]
++async fn last_sender_close_stops_session_immediately() {
++    let harness = setup().await;
++    let mut client = harness.client;
++    let transport = launch(&mut client).await;
++    send(&mut client, ns::CONNECTION, &transport, r#"{"type":"CONNECT"}"#).await;
++
++    // Drain the MEDIA status reply to the transport CONNECT.
++    let _ = next_json(&mut client).await;
++
++    send(&mut client, ns::CONNECTION, &transport, r#"{"type":"CLOSE"}"#).await;
++    let status = next_json_where(&mut client, |v| {
++        v["type"] == "RECEIVER_STATUS"
++    })
++    .await;
++    assert!(
++        status["status"]["applications"].as_array().unwrap().is_empty(),
++        "session must be gone after the last sender CLOSE: {status}"
++    );
++}
++
++#[tokio::test]
++async fn sender_close_with_other_sender_alive_keeps_session() {
++    let harness = setup().await;
++    let hub = harness.hub.clone();
++    let mut client = harness.client;
++    let transport = launch(&mut client).await;
++    send(&mut client, ns::CONNECTION, &transport, r#"{"type":"CONNECT"}"#).await;
++    let _ = next_json(&mut client).await; // MEDIA status reply
++
++    let mut second = extra_client(&hub, 2).await;
++    send(&mut second, ns::CONNECTION, &transport, r#"{"type":"CONNECT"}"#).await;
++    let _ = next_json(&mut second).await; // MEDIA status reply
++
++    // The first sender leaves; the session must survive for the second one.
++    send(&mut client, ns::CONNECTION, &transport, r#"{"type":"CLOSE"}"#).await;
++    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
++    send(&mut second, ns::RECEIVER, "receiver-0", r#"{"type":"GET_STATUS","requestId":9}"#)
++        .await;
++    let status = next_json_where(&mut second, |v| {
++        v["type"] == "RECEIVER_STATUS" && v["requestId"] == 9
++    })
++    .await;
++    assert_eq!(
++        status["status"]["applications"].as_array().unwrap().len(),
++        1,
++        "session must survive while another sender stays: {status}"
++    );
++}
++
++#[tokio::test]
++async fn socket_loss_stops_session_after_grace() {
++    let harness = setup().await;
++    let hub = harness.hub.clone();
++    let mut owner = harness.client;
++    let transport = launch(&mut owner).await;
++    send(&mut owner, ns::CONNECTION, &transport, r#"{"type":"CONNECT"}"#).await;
++    let _ = next_json(&mut owner).await;
++
++    // An observer stays on receiver-0: it must see the app disappear when
++    // the grace expires, and must not keep the session alive itself.
++    let mut observer = extra_client(&hub, 2).await;
++    send(&mut observer, ns::CONNECTION, "receiver-0", r#"{"type":"CONNECT"}"#).await;
++
++    drop(owner);
++    let status = next_json_where(&mut observer, |v| {
++        v["type"] == "RECEIVER_STATUS"
++            && v["status"]["applications"].as_array().is_some_and(|a| a.is_empty())
++    })
++    .await;
++    assert!(
++        !status["status"]["applications"]
++            .as_array()
++            .unwrap()
++            .iter()
++            .any(|app| app["transportId"] == transport),
++        "session must stop after the reconnect grace: {status}"
++    );
++}
++
++#[tokio::test]
++async fn socket_loss_reattach_within_grace_cancels_stop() {
++    let harness = setup().await;
++    let hub = harness.hub.clone();
++    let mut owner = harness.client;
++    let transport = launch(&mut owner).await;
++    send(&mut owner, ns::CONNECTION, &transport, r#"{"type":"CONNECT"}"#).await;
++    let _ = next_json(&mut owner).await;
++
++    drop(owner);
++
++    // A sender re-attaches before the (300 ms test) grace expires.
++    let mut returning = extra_client(&hub, 2).await;
++    send(&mut returning, ns::CONNECTION, &transport, r#"{"type":"CONNECT"}"#).await;
++    let _ = next_json(&mut returning).await; // MEDIA status reply
++
++    // Well past the grace: the re-attached session must still be alive.
++    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
++    send(&mut returning, ns::RECEIVER, "receiver-0", r#"{"type":"GET_STATUS","requestId":7}"#)
++        .await;
++    let status = next_json_where(&mut returning, |v| {
++        v["type"] == "RECEIVER_STATUS" && v["requestId"] == 7
++    })
++    .await;
++    assert_eq!(
++        status["status"]["applications"].as_array().unwrap().len(),
++        1,
++        "re-attachment must cancel the reconnect grace: {status}"
++    );
 +}
 diff --git a/crates/vibecast-discovery/src/mdns.rs b/crates/vibecast-discovery/src/mdns.rs
 index 978505e..c51c118 100644
@@ -1225,6 +1495,21 @@ index 2c67039..38ffb71 100644
  fn unix_now() -> i64 {
      std::time::SystemTime::now()
          .duration_since(std::time::UNIX_EPOCH)
+diff --git a/crates/vibecast-receiver/src/lib.rs b/crates/vibecast-receiver/src/lib.rs
+index b181718..4ed2e21 100644
+--- a/crates/vibecast-receiver/src/lib.rs
++++ b/crates/vibecast-receiver/src/lib.rs
+@@ -268,6 +268,10 @@ pub async fn spawn(params: ReceiverParams) -> Result<RunningReceiver, ReceiverEr
+         cast_device_capabilities,
+         capabilities,
+         player_settings,
++        // Like a real Chromecast: a sender that vanishes without CLOSE gets
++        // ten seconds to come back (Wi-Fi blip); an explicit CLOSE stops the
++        // app immediately.
++        sender_grace: std::time::Duration::from_secs(10),
+     });
+     let hub_handle = hub.handle();
+ 
 diff --git a/crates/vibecast-security/src/tls.rs b/crates/vibecast-security/src/tls.rs
 index 1d07661..6b61e20 100644
 --- a/crates/vibecast-security/src/tls.rs
