@@ -236,3 +236,34 @@ Conséquences pour PiOndes :
   handshake : l'IHM ne doit jamais laisser croire que ça marchera ;
 - `avahi-browse` : le `fn` avec tiret cadratin s'affiche en octets
   échappés, cosmétique uniquement.
+
+## 8. Apps tierces (Podcast Addict) — correctifs vibecast en patch
+
+Validé en direct avec Podcast Addict (Android), diagnostic par trace
+des messages Cast en payload complet. Le patch vit dans
+`install/vibecast/vibecast-dmr.patch` (appliqué par le workflow
+`vibecast.yml`, release `vibecast-v0.2.2-dmr1`) :
+
+- **ports fixes** 8009/8008/8443 : upstream bind des ports OS-assignés
+  qui changent à chaque redémarrage du daemon, et les frameworks
+  Cast du téléphone cachent l'appareil avec son port — l'entrée
+  périmée fait « vu mais connexion impossible » ;
+- **groupes TLS classiques** (X25519/SECP256R1) : le provider rustls
+  aws-lc sélectionnait X25519MLKEM768 par défaut et le téléphone
+  avortait le handshake (`tls handshake eof` en boucle) — un vrai
+  Chromecast sert de toute façon un certificat TLS auto-signé à
+  fenêtre courte, la confiance passe par l'auth device ;
+- **crate vibecast-apps-dmr** : apps `CC1AD845` (Default Media
+  Receiver) et `7A6D1924` (receiver de Podcast Addict) — le runtime
+  gère déjà le namespace media, l'app traduit l'URL en
+  `PlaybackMedia` ;
+- **`contentUrl` prioritaire** sur `contentId` : Podcast Addict met
+  un identifiant interne d'épisode dans `contentId` et l'URL du flux
+  dans `contentUrl` (champ standard Cast).
+
+Le **partage d'écran système** (bouton Cast de la barre Android, app
+`0F5096E5`) n'est pas couvert : c'est le protocole Cast Streaming
+(WebRTC, capture écran+audio), hors périmètre de vibecast et du fork
+de référence. Pour l'audio de tout le téléphone, le Bluetooth A2DP
+(source enceinte) reste le chemin supporté.
+

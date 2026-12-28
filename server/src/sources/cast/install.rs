@@ -20,8 +20,10 @@ use std::path::{Path, PathBuf};
 
 /// Version vibecast publiée par le workflow vibecast.yml — la release
 /// du même nom doit exister côté piondes (mise à jour à chaque
-/// nouvelle version publiée).
-pub const VIBECAST_VERSION: &str = "0.2.2";
+/// nouvelle version publiée). Le suffixe « -dmrN » distingue la build
+/// piondes (patch Default Media Receiver CC1AD845, cf.
+/// install/vibecast/vibecast-dmr.patch) du tag amont.
+pub const VIBECAST_VERSION: &str = "0.2.2-dmr1";
 
 /// Racine des téléchargements de releases du dépôt piondes.
 const RELEASE_BASE: &str = "https://github.com/piondes/piondes-app/releases/download";
