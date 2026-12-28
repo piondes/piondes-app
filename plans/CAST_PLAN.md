@@ -456,7 +456,7 @@ daemon en parallèle :
   avec celui d'un vrai receiver pour les champs de corrélation
   (`requestId` echo — cf. cast-audio-receiver-lab dev24/dev25).
 
-## 16. Écho du requestId MDX — vibecast-v0.2.2-dmr8 (branche de test)
+## 16. Écho du requestId MDX + politique owner + anti-gel — vibecast-v0.2.2-dmr8
 
 Piste issue du diagnostic §15 (cf. cast-audio-receiver-lab dev24/dev25) :
 les senders corèlent la réponse `mdxSessionStatus`/`loungeToken` avec
@@ -474,24 +474,81 @@ requestId, comme un vrai receiver). Test unitaire ajouté sur l'écho.
 Deuxième volet du dmr8, constaté en test : la déconnexion YTM pour
 caster ailleurs n'arrêtait PAS la session — le premier PiOndes
 continuait à jouer indéfiniment (le CLOSE du sender ne faisait que
-désabonner, et un socket perdu n'était pas traité). Le patch ajoute la
-politique du lab (youtube-load-recovery) :
+désabonner, et un socket perdu n'était pas traité). Première
+implémentation « arrêt quand plus AUCUN abonné » testée et **rejetée**
+en prod : la trace montre que Chrome desktop s'attache comme
+**observateur** à chaque session (CONNECT sur le transport, connType 2,
+jamais de CLOSE) — il reste donc toujours un abonné et l'arrêt ne se
+déclenche jamais.
 
-- **CLOSE du dernier sender** d'un transport → arrêt immédiat de la
-  session + broadcast RECEIVER_STATUS (un CLOSE avec d'autres senders
-  abonnés ne touche pas à la session) ;
-- **socket perdu** (téléphone qui quitte le Wi-Fi) → fenêtre de grâce
-  de 10 s (`HubConfig::sender_grace`, surchargeable) ; un sender qui
-  se raccroche au transport dans ce délai annule l'arrêt et reprend le
-  contrôle ; à l'expiration, arrêt + broadcast. Les observateurs
-  (abonnés à receiver-0 seulement) ne maintiennent pas la session.
+La version finale suit la politique du lab (youtube-load-recovery),
+**owner-based** :
 
-Tests : écho du requestId, arrêt immédiat au CLOSE, survie avec un
-second sender, arrêt après expiration, annulation au raccrochage —
-workspace complet vert (45 suites).
+- **ownership** : le lanceur de la session ; transféré uniquement sur
+  les CONNECT **forts** du transport (`connType` 0 ou absent — l'app
+  de contrôle). Les observateurs faibles (Chrome desktop, GMS —
+  `connType` 2) s'abonnent sans jamais prendre la main : leur CONNECT
+  ne vole pas l'ownership ni n'annule la grâce ;
+- **CLOSE du owner** → arrêt immédiat de la session + broadcast
+  RECEIVER_STATUS, même si des observateurs restent abonnés (c'est le
+  correctif du bug « déconnexion pour caster ailleurs ») ; le CLOSE
+  d'un non-owner ne touche pas à la session ;
+- **socket perdu** (téléphone qui quitte le Wi-Fi) → grâce armée
+  **seulement si la connexion du owner est morte** ; un sender fort
+  qui se raccroche au transport dans le délai annule l'arrêt, reprend
+  le contrôle et récupère l'ownership. Grâce de 10 s
+  (`HubConfig::sender_grace`, surchargeable ; 300 ms en tests).
 
-À valider sur le poste de dev avant tout merge : déploiement du binaire
-construit localement (v0.2.2+dmr8), reconnexion YTM (idéal : après une
-coupure Wi-Fi, le scénario §15) et surtout déconnexion YTM vers une
-autre cible → le premier PiOndes doit s'arrêter ; puis merge →
-workflow vibecast.yml (version 0.2.2-dmr8) → release 3 architectures.
+Tests : écho du requestId, arrêt immédiat au CLOSE du owner, transfert
+d'ownership (le CLOSE de l'ancien owner ne stoppe pas), arrêt malgré
+un observateur faible abonné, grâce sur socket perdu, annulation au
+raccord, CONNECT faible qui n'annule pas la grâce — workspace complet
+vert.
+
+Troisième volet du dmr8 — **anti-gel du hub** : en test, le hub s'est
+figé à 18:11 UTC (une rafale de 221 SET_VOLUME, puis plus aucun
+message traité ; GET_STATUS sans réponse → apps sans état volume).
+Cause racine : tous les envois du hub vers les connexions/player/jobs
+d'app se font sur des canaux bornés avec `send().await` **sans
+timeout** ; un pair muet (téléphone parti du Wi-Fi, TCP semi-ouvert)
+remplit le canal et bloque la boucle du hub pour toujours. Le
+correctif :
+
+- `ConnectionHandle::send`, `PlayerSink::send` (bridge) et les
+  `jobs` d'app passent en **non-bloquant** (`try_send`, message jeté +
+  warning si file pleine) ;
+- **timeout d'écriture 10 s** par message côté writer : un pair qui
+  n'ACK plus est fauché ;
+- **heartbeat receiver** (PING toutes les 5 s, comme un vrai
+  Chromecast) + fauchage des connexions silencieuses à 90 s — un
+  téléphone parti du Wi-Fi est détecté en ~10 s au lieu de 15 min,
+  ce qui déclenche le `Disconnected` → grâce owner → arrêt.
+
+Ce gel explique aussi un faux bug apparu en test : YTM avait marqué
+**toute la file « lue en totalité »** après reconnexion. Par
+protocole, le receiver n'annonce que les transitions et le remote
+**extrapole** la position ; face au silence du hub gelé, YTM a
+extrapolé chaque morceau jusqu'à sa fin, l'a marqué joué et enchaîné
+sur toute la file. Hub sain + heartbeat = plus de silence indû.
+
+Instrumentation ajoutée au passage (niveau debug, gardée dans le
+patch) : le client Lounge journalise chaque commande entrante
+(`setPlaylist`, `next`…) et chaque POST sortant (`nowPlaying`,
+`onStateChange` avec positions/durées) — ces échanges sont chiffrés
+vers youtube.com, invisibles sinon.
+
+Note diagnostic (rien à corriger côté receiver) : l'absence de
+slider de volume dans YTM sur le Fairphone vient du stack ReVanced —
+le provider microG (`app.revanced.android.gms`,
+`CastMediaRouteController`) logue `unimplemented Method:
+onUpdateVolume` : les mises à jour de volume du receiver ne sont
+jamais propagées aux apps. Le RECEIVER_STATUS est correct
+(`controlType: attenuation`, vérifié par sonde) ; le sens
+téléphone→receiver fonctionne (221 SET_VOLUME vus en trace). Un
+appareil à GMS authentique devrait afficher le slider.
+
+Déployé et validé sur le poste de dev (binaire v0.2.2+dmr8 complet) :
+reconnexion YTM avec reprise à la position exacte, déconnexion vers
+une autre cible → arrêt du premier PiOndes, reconnexion après coupure
+→ reprise du contrôle. Reste : merge → workflow vibecast.yml
+(version 0.2.2-dmr8) → release 3 architectures.
