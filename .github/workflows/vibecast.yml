@@ -80,11 +80,6 @@ jobs:
             gcc-${{ matrix.gcc }} \
             libc6-dev-${{ matrix.arch == 'aarch64' && 'arm64' || 'armhf' }}-cross
 
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: /tmp/vibecast
-          key: vibecast-${{ matrix.target }}
-
       # vibecast n'a pas de .cargo/config.toml de cross-compilation :
       # le linker de la cible se pose par variable d'environnement
       # (sinon cargo link avec le cc de l'hôte x86_64 et rust-lld
@@ -97,6 +92,7 @@ jobs:
 
       - name: Sources vibecast v${{ inputs.upstream_version || '0.2.2' }}
         run: |
+          rm -rf /tmp/vibecast
           git clone --branch v${{ inputs.upstream_version || '0.2.2' }} --depth 1 \
             https://github.com/emilsvennesson/vibecast.git /tmp/vibecast
 
@@ -108,6 +104,15 @@ jobs:
         run: |
           git -C /tmp/vibecast apply \
             "${GITHUB_WORKSPACE}/install/vibecast/vibecast-dmr.patch"
+
+      # Le cache de build se restaure APRÈS le clone : la clé hash le
+      # Cargo.lock du workspace (présent seulement après le patch), et
+      # la restauration d'un run précédent reposerait /tmp/vibecast
+      # avant le clonage (exit 128 « already exists »).
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: /tmp/vibecast
+          key: vibecast-${{ matrix.target }}
 
       # Cible binaire vibecast-cli → binaire « vibecast ». Dépendances
       # C (ring, aws-lc-sys de rustls) : compilées pour la cible par
