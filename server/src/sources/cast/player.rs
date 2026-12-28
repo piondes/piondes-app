@@ -70,6 +70,12 @@ impl CastPlayer {
             String::from("--no-video"),
             String::from("--really-quiet"),
             String::from("--no-terminal"),
+            // mpv reste en vie à la fin de fichier : le tick d'état lit
+            // `eof-reached` par IPC et rapporte IDLE/FINISHED au pont
+            // (l'avance de file côté vibecast en dépend), puis arrête
+            // mpv ; sans cela mpv quitte et la fin n'est pas
+            // distinguable d'un crash.
+            String::from("--keep-open=always"),
         ];
         if let Some(title) = title {
             args.push(format!("--force-media-title={title}"));

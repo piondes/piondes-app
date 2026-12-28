@@ -267,3 +267,35 @@ Le **partage d'écran système** (bouton Cast de la barre Android, app
 de référence. Pour l'audio de tout le téléphone, le Bluetooth A2DP
 (source enceinte) reste le chemin supporté.
 
+
+## 9. Radio France et navigation de file — vibecast-v0.2.2-dmr2
+
+Deuxième vague d'app tierces, validée avec l'app Radio France (app
+receiver `0A236DD3`, comme pour Podcast Addict : enregistrée dans le
+crate DMR, le namespace media étant standard) :
+
+- l'app envoie un **QUEUE_LOAD** (sa file d'écoute) et non un LOAD :
+  upstream répond un status vide, rien ne joue. Le patch étend
+  `QueueLoadRequest` (items, startIndex, currentTime) et joue l'élément
+  `startIndex` via le chemin LOAD normal ;
+- **navigation de file** : `QUEUE_UPDATE` avec `jump` (ce que les
+  senders envoient pour suivant/précédent — confirmé dans pychromecast)
+  joue l'élément cible ; les bits `QUEUE_NEXT`/`QUEUE_PREV` (64/128)
+  sont annoncés dans `supported_mediaCommands` selon la position ;
+  `QUEUE_GET_ITEM_IDS` expose les positions (ids 1..n) quand une file
+  existe ; les éditions de file (insert/remove) sont ignorées, la
+  lecture continue ;
+- **avance automatique** en fin d'élément : côté piondes, mpv tourne
+  désormais avec `--keep-open=always` (sinon il quitte à la fin de
+  fichier et la fin n'est pas distinguable d'un crash) et le tick
+  rapporte `IDLE` avec `idleReason: "FINISHED"` (`CANCELLED` pour
+  l'arrêt externe) ; vibecast enchaîne sur l'élément suivant.
+
+Validé par sonde pychromecast : QUEUE_LOAD (3 items), jump +1/-1,
+avance automatique à la fin du premier épisode, puis test réel avec
+l'app Radio France.
+
+Candidats PR upstream (découpage) : fix TLS groupes classiques, lecture
+du `startIndex` d'un QUEUE_LOAD, priorité `contentUrl`, DMR `CC1AD845`,
+ports fixes — la file complète et l'id d'app Podcast Addict restent
+locales (choix de design upstream : « single-item playback only »).

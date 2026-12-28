@@ -579,7 +579,9 @@ impl CastManager {
         // Arrêt demandé hors du pont (exclusivité, veille) : le
         // rapport IDLE est dû pour la session enregistrée.
         if let Some(session_id) = self.pending_idle.lock().await.take() {
-            let _ = send_state(sink, &session_id, "IDLE", None, None).await;
+            let _ =
+                send_state_with_reason(sink, &session_id, "IDLE", None, None, Some("CANCELLED"))
+                    .await;
             let _ = self.events.send(crate::api::ws::Event::SourceChanged);
             return;
         }
@@ -597,7 +599,8 @@ impl CastManager {
         }
         if self.player.eof_reached().await {
             self.clear_session().await;
-            let _ = send_state(sink, &session_id, "IDLE", None, None).await;
+            let _ = send_state_with_reason(sink, &session_id, "IDLE", None, None, Some("FINISHED"))
+                .await;
             let _ = self.events.send(crate::api::ws::Event::SourceChanged);
             return;
         }
@@ -757,11 +760,28 @@ async fn send_state<E>(
     current_time: Option<f64>,
     duration: Option<f64>,
 ) -> Result<(), E> {
+    send_state_with_reason(sink, session_id, player_state, current_time, duration, None).await
+}
+
+/// Rapport d'état avec motif d'arrêt (protocole Cast : `idleReason` —
+/// « FINISHED » à la fin naturelle déclenche l'avance de file côté
+/// vibecast, « CANCELLED » distingue l'arrêt demandé par le sender).
+async fn send_state_with_reason<E>(
+    sink: &mut (impl SinkExt<Message, Error = E> + Unpin),
+    session_id: &str,
+    player_state: &str,
+    current_time: Option<f64>,
+    duration: Option<f64>,
+    idle_reason: Option<&str>,
+) -> Result<(), E> {
     let mut report = serde_json::json!({
         "type": "state",
         "sessionId": session_id,
         "playerState": player_state,
     });
+    if let Some(idle_reason) = idle_reason {
+        report["idleReason"] = idle_reason.into();
+    }
     if let Some(current_time) = current_time {
         report["currentTime"] = current_time.into();
     }
