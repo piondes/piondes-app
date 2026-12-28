@@ -299,3 +299,20 @@ Candidats PR upstream (découpage) : fix TLS groupes classiques, lecture
 du `startIndex` d'un QUEUE_LOAD, priorité `contentUrl`, DMR `CC1AD845`,
 ports fixes — la file complète et l'id d'app Podcast Addict restent
 locales (choix de design upstream : « single-item playback only »).
+
+## 10. YouTube Music — vibecast-v0.2.2-dmr3
+
+L'app YouTube Music lançait l'app receiver `2DB7CC49` — attribué par
+erreur au provider **Viaplay** dans vibecast upstream (v0.2.2 comme
+master) : la session s'ouvrait sous Viaplay et le sender échouait. Le
+registre public des apps Cast de Google (`clients3.google.com`...app
+a=2DB7CC49) atteste que cet ID est « YouTube Music ». Le patch
+réattribue `2DB7CC49` au provider YouTube (233637DE + 2DB7CC49) et le
+retire à Viaplay (6313CF39 seul).
+
+Côté piondes, le lecteur mpv journalise désormais sa stderr
+(superviseur `with_stderr_trace`, `--msg-level=all=error` au lieu de
+`--really-quiet`) : la première session YTM de validation avait vu le
+flux DASH proxifié mourir à l'ouverture ~7 s après le démarrage
+(reprise à 47 s) ; sans stderr, le diagnostic était aveugle. Candidat
+issue/PR upstream supplémentaire (preuve : registre Google).

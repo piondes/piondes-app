@@ -38,7 +38,10 @@ pub struct CastPlayer {
 impl CastPlayer {
     pub fn new() -> Self {
         Self {
-            supervisor: ProcessSupervisor::new("cast-mpv"),
+            // stderr de mpv journalisé : les flux DASH du provider YouTube
+            // peuvent mourir à l'ouverture (manifeste proxifié) et c'est
+            // la seule façon de voir pourquoi mpv s'arrête.
+            supervisor: ProcessSupervisor::new("cast-mpv").with_stderr_trace(),
             socket: Mutex::new(None),
         }
     }
@@ -68,7 +71,9 @@ impl CastPlayer {
         let url = url.to_string();
         let mut args: Vec<String> = vec![
             String::from("--no-video"),
-            String::from("--really-quiet"),
+            // stderr visible au niveau warn (journalisé par le supervisor) :
+            // --really-quiet masquait aussi les erreurs d'ouverture de flux.
+            String::from("--msg-level=all=error"),
             String::from("--no-terminal"),
             // mpv reste en vie à la fin de fichier : le tick d'état lit
             // `eof-reached` par IPC et rapporte IDLE/FINISHED au pont

@@ -242,6 +242,32 @@ index 0000000..41ac021
 +        );
 +    }
 +}
+diff --git a/crates/vibecast-apps-viaplay/src/lib.rs b/crates/vibecast-apps-viaplay/src/lib.rs
+index bb46fa5..780b69e 100644
+--- a/crates/vibecast-apps-viaplay/src/lib.rs
++++ b/crates/vibecast-apps-viaplay/src/lib.rs
+@@ -33,7 +33,7 @@ use crate::models::{
+ };
+ 
+ const NS_VIAPLAY: &str = "urn:x-cast:tv.viaplay.chromecast";
+-const APP_IDS: &[&str] = &["6313CF39", "2DB7CC49"];
++const APP_IDS: &[&str] = &["6313CF39"];
+ const ICON_URL: &str = "https://lh3.googleusercontent.com/qXqoFPVkEZBwm7f1Yo8_7Xjv8wVeqbBeI-HfbD_KHjt0aOJf5dP_kbyQKMB1stIc0HIywc__C_Qq2CKjsg";
+ 
+ // ---------------------------------------------------------------------------
+diff --git a/crates/vibecast-apps-youtube/src/lib.rs b/crates/vibecast-apps-youtube/src/lib.rs
+index 62156c8..b86e773 100644
+--- a/crates/vibecast-apps-youtube/src/lib.rs
++++ b/crates/vibecast-apps-youtube/src/lib.rs
+@@ -21,7 +21,7 @@ use lounge::{LoungeCommand, LoungeConnection, LoungeIdentity};
+ use resolver::{PreferredVideoCodec, ResolveError, Resolver, PREFERRED_VIDEO_CODEC_KEY};
+ use sponsorblock::SponsorBlock;
+ 
+-const APP_IDS: &[&str] = &["233637DE"];
++const APP_IDS: &[&str] = &["233637DE", "2DB7CC49"];
+ const MDX_NAMESPACE: &str = "urn:x-cast:com.google.youtube.mdx";
+ const CUSTOM_DATA_NAMESPACE: &str = "urn:x-cast:com.google.cast.customdata";
+ const ICON_URL: &str = "https://www.gstatic.com/youtube/img/branding/favicon/favicon_144x144.png";
 diff --git a/crates/vibecast-cast/src/connection.rs b/crates/vibecast-cast/src/connection.rs
 index 1484157..35fde25 100644
 --- a/crates/vibecast-cast/src/connection.rs

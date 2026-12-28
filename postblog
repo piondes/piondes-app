@@ -1,0 +1,21 @@
+
+PiOndes — a radio-centric audio server on stock Raspberry Pi OS Lite (DAB+, Spotify, Bluetooth sink, multiroom)
+
+Hi all,
+
+A personal project I built for my own house. Fair warning up front: it runs everything through PipeWire on a stock Raspberry Pi OS Lite image — not a bit-perfect, direct-ALSA design.
+
+Origin. I wanted Spotify Connect on my Pis: Spotify's headless client (Soloist) only outputs to a PulseAudio-compatible server, so Pulse or PipeWire was mandatory anyway. And recent moOde releases no longer run on my older boards (Pi 1 and 2). So instead of maintaining custom OS images, I kept the stock OS and put everything in one self-contained server.
+
+What it does. PiOndes turns a Pi (1 to 5) into a multi-source radio:
+
+• DAB+ through a $30 RTL-SDR dongle — welle-cli decodes, mpv plays, full band III scan from the web UI. This is the feature I couldn't find anywhere in the Pi ecosystem.
+• Internet radio (VLC/M3U playlists), Spotify Connect, Bluetooth A2DP sink (auto-pairing, codecs via PipeWire), Snapcast multiroom (client, sharing, or local server).
+• One Rust binary serves the API and the embedded web UI; every audio process is an ordinary PipeWire client. The DAC overlay (54 I2S boards) is set from the UI, editing config.txt in place like moOde.
+• Bonus: the Pi shows up as a Frontier Silicon SmartRadio in the UNDOK Android app, and each device embeds an MCP server so an AI assistant can read what's playing, set the volume, switch sources or play a station ("what's playing in the kitchen?" with one server per room).
+
+The trade-off, stated plainly. PipeWire sits between every source and the DAC: volume is applied digitally at the sink, streams are resampled when rates don't match, and there is no exclusive direct-ALSA path. Nothing is bit-perfect except at 100%. I didn't land there by accident — a Bluetooth sink, concurrent sources and routing to a virtual sink for multiroom need a userspace mixer no matter what, and the sources are all lossy broadcast formats (DAB+ MP2, radio MP3/AAC, SBC). But if you play local FLAC into a bit-perfect DAC and want nothing in the way, this is not your project, and moOde or Volumio remain the right answers for that job.
+
+State. MIT-licensed, code at https://github.com/piondes/piondes-app, project website at https://piondes.github.io. No local library, no DSD, and no UPnP/AirPlay yet — possibly in the future. Install is: flash Lite (64-bit for Pi 3/4/5, 32-bit for Pi 1/2), run one Ansible playbook; the server can update itself from its settings page.
+
+If you have DAC hats on the bench and an RTL-SDR dongle in a drawer, I'd be glad for testers.
