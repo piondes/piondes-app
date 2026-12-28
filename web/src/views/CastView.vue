@@ -156,6 +156,23 @@ function formatSeconds(value: number | null): string {
       </button>
     </div>
 
+    <!-- État en direct (en tête, comme la session) -->
+    <div class="rounded-lg border border-slate-800 bg-slate-900/50 p-4">
+      <h3 class="text-sm font-medium text-slate-300">{{ t('cast.state') }}</h3>
+      <p class="mt-2 text-sm" :class="status.session ? 'text-emerald-400' : 'text-slate-400'">
+        <template v-if="status.session">{{ t('cast.playing') }}</template>
+        <template v-else-if="!status.enabled">{{ t('cast.disabled') }}</template>
+        <template v-else-if="!status.certs.present">{{ t('cast.noCerts') }}</template>
+        <template v-else-if="status.certs.expired">{{ t('cast.certsExpired') }}</template>
+        <template v-else-if="status.connected">{{ t('cast.waiting') }}</template>
+        <template v-else-if="status.running">{{ t('cast.connecting') }}</template>
+        <template v-else>{{ t('cast.starting') }}</template>
+      </p>
+      <p v-if="status.enabled" class="mt-1 text-xs text-slate-500">
+        {{ t('cast.announcedAs') }} « {{ status.device_name }} »
+      </p>
+    </div>
+
     <!-- Interrupteur principal -->
     <div class="flex items-center justify-between gap-4 rounded-lg border border-slate-800 bg-slate-900/50 p-4">
       <div>
@@ -256,22 +273,6 @@ function formatSeconds(value: number | null): string {
             {{ t('cast.certs.import') }}
           </button>
         </div>
-      </div>
-
-      <!-- État en direct -->
-      <div class="rounded-lg border border-slate-800 bg-slate-900/50 p-4">
-        <h3 class="text-sm font-medium text-slate-300">{{ t('cast.state') }}</h3>
-        <p class="mt-2 text-sm" :class="status.session ? 'text-emerald-400' : 'text-slate-400'">
-          <template v-if="status.session">{{ t('cast.playing') }}</template>
-          <template v-else-if="status.connected">{{ t('cast.waiting') }}</template>
-          <template v-else-if="!status.certs.present">{{ t('cast.noCerts') }}</template>
-          <template v-else-if="status.certs.expired">{{ t('cast.certsExpired') }}</template>
-          <template v-else-if="status.running">{{ t('cast.connecting') }}</template>
-          <template v-else>{{ t('cast.starting') }}</template>
-        </p>
-        <p class="mt-1 text-xs text-slate-500">
-          {{ t('cast.announcedAs') }} « {{ status.device_name }} »
-        </p>
       </div>
 
     </template>

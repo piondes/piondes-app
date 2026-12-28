@@ -56,6 +56,7 @@ export default {
     deviceName: 'Nom annoncé',
     namePlaceholder: '(nom de la machine par défaut)',
     state: 'État',
+    disabled: 'Source désactivée.',
     streaming: 'Un appareil streame en AirPlay.',
     waiting: 'En attente d’un appareil AirPlay (lancez la lecture depuis votre iPhone, iPad ou Mac).',
     starting: 'Démarrage de shairport-sync…',
