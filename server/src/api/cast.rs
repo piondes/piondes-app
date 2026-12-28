@@ -115,7 +115,7 @@ pub(crate) async fn cast_certs_import(
     post,
     path = "/api/cast/install",
     tag = "cast",
-    description = "Télécharge le binaire vibecast depuis la release vibecast-v* du dépôt piondes \\\n(aarch64, armv7, x86_64 — Rust pur) et l'installe vers ~/.local/bin, sans root. \\\nMet à jour vibecast_path et persiste.",
+    description = "Télécharge le binaire vibecast depuis la release vibecast-v* du dépôt piondes \\\n(aarch64, armv7, x86_64 — Rust pur) et l'installe vers ~/.local/bin, sans root. \\\nMet à jour vibecast_path, persiste et relance le daemon sur le nouveau binaire.",
     responses(
         (status = 200, description = "vibecast installé", body = VibecastInstallReport),
         (status = 400, description = "Architecture non supportée"),
@@ -134,6 +134,9 @@ pub(crate) async fn cast_install(
             .save(&state.config_path)
             .map_err(|err| ApiError::Persist(err.to_string()))?;
     }
+    // Relance le daemon : le binaire remplacé sur disque ne s'applique pas
+    // au processus déjà en cours (l'ancienne image resterait active).
+    state.cast.apply().await;
     let _ = state.events.send(crate::api::ws::Event::ConfigChanged);
     Ok(Json(VibecastInstallReport {
         path: path.display().to_string(),

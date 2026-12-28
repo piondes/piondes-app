@@ -335,3 +335,31 @@ session, puis notification de l'app. Test end-to-end ajouté dans
 
 Candidat issue/PR upstream supplémentaire (même découpage que §10) ;
 tests du worktree complets verts (workspace).
+
+## 12. Abonnements (conn, source) écrasés — vibecast-v0.2.2-dmr5
+
+Deuxième cause du « réglage du volume ne marche pas », découverte en
+probe : la table des abonnements du hub était indexée
+`(connection, sourceId)` — un sender qui réutilise le même sourceId
+pour receiver-0 **et** le transport media (pychromecast le fait
+toujours : `sender-0` ; des senders Google aussi) voyait son
+abonnement receiver **écrasé** par la connexion media. Dès qu'une
+session est active, plus aucun broadcast receiver-0 ne lui parvient :
+l'écho RECEIVER_STATUS du `SET_VOLUME` (§11) était perdu — le volume
+était bien appliqué au player, mais le sender attendait une réponse
+qui n'arrivait jamais (timeout pychromecast).
+
+La table devient un `HashSet<(connection, sourceId, transport)>` :
+un même sender peut être abonné au receiver et à une session à la
+fois, comme sur un vrai Chromecast. Test de régression ajouté :
+`receiver_set_volume_reaches_sender_subscribed_to_media_transport`
+(CONNECT receiver, LAUNCH, CONNECT transport même sourceId, puis
+SET_VOLUME receiver — l'écho doit arriver ET la commande Volume
+partir).
+
+Au passage, bug piondes corrigé : `POST /api/cast/install` remplaçait
+le binaire mais **ne relançait pas le daemon** — l'ancienne image
+resterait active jusqu'au prochain redémarrage (c'est ce qui a fait
+échouer le premier test utilisateur du §11). Le handler appelle
+désormais `apply()` (relance du daemon), comme l'import de
+certificats.
