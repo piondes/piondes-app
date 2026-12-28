@@ -1,5 +1,5 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index 16344cf..aa345de 100644
+index 16344cf..3d8106a 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -3264,6 +3264,17 @@ dependencies = [
@@ -20,7 +20,26 @@ index 16344cf..aa345de 100644
  [[package]]
  name = "vibecast-apps-primevideo"
  version = "0.2.2"
-@@ -3484,6 +3495,7 @@ dependencies = [
+@@ -3405,7 +3416,9 @@ version = "0.2.2"
+ dependencies = [
+  "async-trait",
+  "futures-util",
++ "hex",
+  "http",
++ "md-5",
+  "reqwest",
+  "serde",
+  "serde_json",
+@@ -3464,6 +3477,8 @@ dependencies = [
+ name = "vibecast-messages"
+ version = "0.2.2"
+ dependencies = [
++ "hex",
++ "md-5",
+  "serde",
+  "serde_json",
+ ]
+@@ -3484,6 +3499,7 @@ dependencies = [
   "tracing",
   "uuid",
   "vibecast-apps-dazn",
@@ -289,6 +308,19 @@ index 1484157..35fde25 100644
                  "message"
              );
              events
+diff --git a/crates/vibecast-core/Cargo.toml b/crates/vibecast-core/Cargo.toml
+index 3099b27..2c81a39 100644
+--- a/crates/vibecast-core/Cargo.toml
++++ b/crates/vibecast-core/Cargo.toml
+@@ -24,6 +24,8 @@ async-trait.workspace = true
+ reqwest.workspace = true
+ http.workspace = true
+ uuid.workspace = true
++hex.workspace = true
++md-5.workspace = true
+ 
+ [dev-dependencies]
+ vibecast-security = { path = "../vibecast-security" }
 diff --git a/crates/vibecast-core/src/coordinator.rs b/crates/vibecast-core/src/coordinator.rs
 index 159f8f0..8eaa743 100644
 --- a/crates/vibecast-core/src/coordinator.rs
@@ -373,10 +405,18 @@ index 159f8f0..8eaa743 100644
              extended_status: Some(ExtendedStatus {
                  player_state: LOADING_PLAYER_STATE.to_string(),
 diff --git a/crates/vibecast-core/src/hub.rs b/crates/vibecast-core/src/hub.rs
-index 508c583..e7032b9 100644
+index 508c583..3923c0f 100644
 --- a/crates/vibecast-core/src/hub.rs
 +++ b/crates/vibecast-core/src/hub.rs
-@@ -267,6 +267,11 @@ struct Session {
+@@ -13,6 +13,7 @@ use std::path::PathBuf;
+ use std::sync::Arc;
+ 
+ use async_trait::async_trait;
++use md5::Digest;
+ use serde::Serialize;
+ use serde_json::Value;
+ use tokio::sync::mpsc;
+@@ -267,6 +268,11 @@ struct Session {
      coordinator: Coordinator,
      /// Ordered mailbox for this session's app callbacks (run off the hub task).
      jobs: mpsc::Sender<AppJob>,
@@ -388,7 +428,7 @@ index 508c583..e7032b9 100644
  }
  
  /// Construction parameters for the hub.
-@@ -309,8 +314,11 @@ pub struct DeviceHub {
+@@ -309,8 +315,11 @@ pub struct DeviceHub {
      capabilities: PlayerCapabilities,
      player_settings: PlayerSettings,
      connections: HashMap<u64, ConnectionHandle>,
@@ -402,7 +442,7 @@ index 508c583..e7032b9 100644
      /// session id (== transport id) -> session.
      sessions: HashMap<String, Session>,
      self_tx: mpsc::Sender<HubEvent>,
-@@ -336,7 +344,7 @@ impl DeviceHub {
+@@ -336,7 +345,7 @@ impl DeviceHub {
              capabilities: config.capabilities,
              player_settings: config.player_settings,
              connections: HashMap::new(),
@@ -411,7 +451,7 @@ index 508c583..e7032b9 100644
              sessions: HashMap::new(),
              self_tx: tx,
              events: Some(rx),
-@@ -372,7 +380,7 @@ impl DeviceHub {
+@@ -372,7 +381,7 @@ impl DeviceHub {
                  self.connections.insert(handle.id(), handle);
              }
              HubEvent::Server(ServerEvent::Disconnected { id, .. }) => {
@@ -420,7 +460,7 @@ index 508c583..e7032b9 100644
                  self.connections.remove(&id);
              }
              HubEvent::Server(ServerEvent::Message { handle, message }) => {
-@@ -413,10 +421,11 @@ impl DeviceHub {
+@@ -413,10 +422,11 @@ impl DeviceHub {
              ns::CONNECTION => match serde_json::from_value::<ConnectionMessage>(payload) {
                  Ok(ConnectionMessage::Connect(_)) => {
                      self.subscriptions
@@ -434,7 +474,16 @@ index 508c583..e7032b9 100644
                  }
              },
              ns::RECEIVER => self.handle_receiver(conn_id, &source, payload).await,
-@@ -487,9 +496,28 @@ impl DeviceHub {
+@@ -445,6 +455,8 @@ impl DeviceHub {
+                         request.request_id,
+                         self.identity.friendly_name.clone(),
+                         self.identity.ssdp_udn.clone(),
++                        cloud_device_id(&self.identity.ssdp_udn),
++                        eureka_product_name(&self.identity.device_model),
+                     );
+                     self.send_to(conn_id, RECEIVER_0, &source, ns::SETUP, &response)
+                         .await;
+@@ -487,9 +499,27 @@ impl DeviceHub {
                  self.broadcast(RECEIVER_0, ns::RECEIVER, &response).await;
              }
              ReceiverRequest::SetVolume(r) => {
@@ -455,15 +504,14 @@ index 508c583..e7032b9 100644
 +                }
                  let response = self.receiver_status(r.request_id);
                  self.broadcast(RECEIVER_0, ns::RECEIVER, &response).await;
-+                let session_ids: Vec<String> =
-+                    self.sessions.keys().cloned().collect();
++                let session_ids: Vec<String> = self.sessions.keys().cloned().collect();
 +                for session_id in &session_ids {
 +                    self.notify_app(session_id).await;
 +                }
              }
          }
      }
-@@ -629,6 +657,8 @@ impl DeviceHub {
+@@ -629,6 +659,8 @@ impl DeviceHub {
              ctx,
              coordinator: Coordinator::new(self.volume.clone()),
              jobs: jobs_tx,
@@ -472,7 +520,7 @@ index 508c583..e7032b9 100644
          };
          self.sessions.insert(session_id, session);
  
-@@ -656,7 +686,7 @@ impl DeviceHub {
+@@ -656,7 +688,7 @@ impl DeviceHub {
          let ctx = self.callback_context(&session, None);
          let _ = session.jobs.send(AppJob::Stop { ctx }).await;
          self.subscriptions
@@ -481,7 +529,7 @@ index 508c583..e7032b9 100644
      }
  
      fn receiver_status(&self, request_id: i64) -> ReceiverStatusResponse {
-@@ -666,8 +696,8 @@ impl DeviceHub {
+@@ -666,8 +698,8 @@ impl DeviceHub {
              .map(|(session_id, session)| {
                  let sender_connected = self
                      .subscriptions
@@ -492,7 +540,7 @@ index 508c583..e7032b9 100644
                  ApplicationStatus {
                      app_id: session.app_id.clone(),
                      display_name: session.display_name.clone(),
-@@ -713,7 +743,7 @@ impl DeviceHub {
+@@ -713,7 +745,7 @@ impl DeviceHub {
              ns::CONNECTION => match serde_json::from_value::<ConnectionMessage>(payload) {
                  Ok(ConnectionMessage::Connect(_)) => {
                      self.subscriptions
@@ -501,17 +549,16 @@ index 508c583..e7032b9 100644
                      let (ctx, response, jobs) = match self.sessions.get(&transport) {
                          Some(session) => (
                              self.callback_context(session, Some((conn_id, source.clone()))),
-@@ -732,7 +762,8 @@ impl DeviceHub {
+@@ -732,7 +764,7 @@ impl DeviceHub {
                          .await;
                  }
                  _ => {
 -                    self.subscriptions.remove(&(conn_id, source));
-+                    self.subscriptions
-+                        .remove(&(conn_id, source, transport));
++                    self.subscriptions.remove(&(conn_id, source, transport));
                  }
              },
              ns::MEDIA => {
-@@ -765,6 +796,10 @@ impl DeviceHub {
+@@ -765,6 +797,10 @@ impl DeviceHub {
          source: &str,
          payload: serde_json::Value,
      ) {
@@ -522,7 +569,7 @@ index 508c583..e7032b9 100644
          let request = match serde_json::from_value::<MediaRequest>(payload.clone()) {
              Ok(request) => request,
              Err(_) => {
-@@ -779,7 +814,15 @@ impl DeviceHub {
+@@ -779,7 +815,15 @@ impl DeviceHub {
          };
  
          match request {
@@ -539,7 +586,7 @@ index 508c583..e7032b9 100644
              MediaRequest::Play(r) => {
                  tracing::debug!(session_id = %transport, request_id = r.request_id, "PLAY");
                  self.play(transport, r.request_id).await;
-@@ -830,7 +873,12 @@ impl DeviceHub {
+@@ -830,7 +874,12 @@ impl DeviceHub {
                  }
              }
              MediaRequest::QueueGetItemIds(r) => {
@@ -552,7 +599,7 @@ index 508c583..e7032b9 100644
                      Some(session)
                          if session.coordinator.current_media.is_some()
                              && session.coordinator.player_state != PlayerState::Idle =>
-@@ -844,10 +892,124 @@ impl DeviceHub {
+@@ -844,10 +893,124 @@ impl DeviceHub {
                      .await;
              }
              MediaRequest::QueueLoad(r) => {
@@ -681,7 +728,7 @@ index 508c583..e7032b9 100644
              }
          }
      }
-@@ -1193,6 +1355,11 @@ impl DeviceHub {
+@@ -1193,6 +1356,11 @@ impl DeviceHub {
                      idle_reason,
                  )
                  .await;
@@ -693,7 +740,7 @@ index 508c583..e7032b9 100644
              }
              PlayerReport::Error { code, message, .. } => {
                  tracing::warn!(session = %session_id, %code, %message, "player error");
-@@ -1219,6 +1386,47 @@ impl DeviceHub {
+@@ -1219,6 +1387,47 @@ impl DeviceHub {
          }
      }
  
@@ -741,7 +788,7 @@ index 508c583..e7032b9 100644
      async fn apply_state(
          &mut self,
          session_id: &str,
-@@ -1259,8 +1467,8 @@ impl DeviceHub {
+@@ -1259,8 +1468,8 @@ impl DeviceHub {
          let connection_ids: HashSet<u64> = self
              .subscriptions
              .iter()
@@ -752,7 +799,7 @@ index 508c583..e7032b9 100644
              .collect();
          connection_ids
              .iter()
-@@ -1345,8 +1553,8 @@ impl DeviceHub {
+@@ -1345,8 +1554,8 @@ impl DeviceHub {
          let connection_ids: HashSet<u64> = self
              .subscriptions
              .iter()
@@ -763,6 +810,36 @@ index 508c583..e7032b9 100644
              .collect();
          for conn_id in connection_ids {
              if let Some(handle) = self.connections.get(&conn_id) {
+@@ -1360,3 +1569,29 @@ fn parse_payload(message: &CastMessage) -> Option<serde_json::Value> {
+     let text = message.payload_utf8.as_deref()?;
+     serde_json::from_str(text).ok()
+ }
++
++/// Cast cloud device id: dashless uppercase id when the SSDP UDN is a
++/// 32-char UUID, else its MD5 (same derivation as the mDNS `cd` TXT
++/// record, mirrored here so the eureka reply is consistent with it).
++fn cloud_device_id(ssdp_udn: &str) -> String {
++    let cleaned: String = ssdp_udn.replace('-', "").to_uppercase();
++    if cleaned.len() == 32 && cleaned.chars().all(|c| c.is_ascii_alphanumeric()) {
++        cleaned
++    } else {
++        hex::encode_upper(md5::Md5::digest(ssdp_udn.as_bytes()))
++    }
++}
++
++/// Eureka product codename: lowercase alphanumerics of the model name.
++fn eureka_product_name(model_name: &str) -> String {
++    let normalized: String = model_name
++        .chars()
++        .filter(|c| c.is_ascii_alphanumeric())
++        .map(|c| c.to_ascii_lowercase())
++        .collect();
++    if normalized.is_empty() {
++        "chromecast".into()
++    } else {
++        normalized
++    }
++}
 diff --git a/crates/vibecast-core/src/tests.rs b/crates/vibecast-core/src/tests.rs
 index 75fd24a..2e233ed 100644
 --- a/crates/vibecast-core/src/tests.rs
@@ -831,6 +908,139 @@ index 75fd24a..2e233ed 100644
 +        PlayerCommand::Volume { level, .. } if *level == 0.5
 +    )));
 +}
+diff --git a/crates/vibecast-discovery/src/mdns.rs b/crates/vibecast-discovery/src/mdns.rs
+index 978505e..9d83e6a 100644
+--- a/crates/vibecast-discovery/src/mdns.rs
++++ b/crates/vibecast-discovery/src/mdns.rs
+@@ -48,25 +48,36 @@ pub struct CastServiceTxt {
+     pub ic: String,
+     /// `rs` — receiver status text.
+     pub rs: String,
+-    /// `rm` — reserved.
++    /// `rm` — receiver metrics id (same value as DEVICE_INFO
++    /// `receiverMetricsId`, derived from the device id).
+     pub rm: String,
+ }
+ 
+ impl CastServiceTxt {
+-    fn new(model: &str, friendly_name: &str, clean_id: &str, cd: String, bs: &str) -> Self {
++    fn new(
++        model: &str,
++        friendly_name: &str,
++        clean_id: &str,
++        cd: String,
++        bs: &str,
++        rm: String,
++    ) -> Self {
+         Self {
+             ve: "05".into(),
+             md: model.into(),
+             friendly_name: friendly_name.into(),
+             id: clean_id.into(),
+             cd,
+-            ca: "463365".into(),
++            // Capability bits of a real audio Cast device (captured from a
++            // Google Home on the LAN) — the Android framework gates features
++            // on these.
++            ca: "199172".into(),
+             bs: bs.into(),
+             st: "0".into(),
+             nf: "1".into(),
+             ic: "/setup/icon.png".into(),
+             rs: String::new(),
+-            rm: String::new(),
++            rm,
+         }
+     }
+ 
+@@ -117,6 +128,14 @@ fn compute_bs(device_id: &str) -> String {
+     hex::encode_upper(&digest[..6])
+ }
+ 
++/// Receiver metrics id (16 uppercase hex chars), mirroring a real Cast
++/// device's `rm` TXT / `receiverMetricsId` — same derivation as the
++/// DEVICE_INFO response builds from the device id (first 8 MD5 bytes).
++fn compute_rm(device_id: &str) -> String {
++    let digest = Md5::digest(device_id.as_bytes());
++    hex::encode_upper(&digest[..8])
++}
++
+ /// Canonical `<uuid>.local.` host target, or a sanitized fallback.
+ fn server_name(device_id: &str, clean_id: &str) -> String {
+     if let Some(uuid) = format_uuid(clean_id) {
+@@ -170,6 +189,7 @@ impl CastAdvertisement {
+                 &clean_id,
+                 cloud_device_id(device_id),
+                 &compute_bs(device_id),
++                compute_rm(device_id),
+             ),
+         }
+     }
+@@ -326,7 +346,7 @@ mod tests {
+         assert_eq!(txt.id, "12345678123412341234123456789abc");
+         // cd is the per-receiver cloud id, matching eureka_info's cloud_device_id.
+         assert_eq!(txt.cd, "12345678123412341234123456789ABC");
+-        assert_eq!(txt.ca, "463365");
++        assert_eq!(txt.ca, "199172");
+         assert_eq!(txt.st, "0");
+         assert_eq!(txt.ic, "/setup/icon.png");
+         assert_eq!(
+diff --git a/crates/vibecast-messages/Cargo.toml b/crates/vibecast-messages/Cargo.toml
+index c59a4d3..2bba326 100644
+--- a/crates/vibecast-messages/Cargo.toml
++++ b/crates/vibecast-messages/Cargo.toml
+@@ -11,3 +11,5 @@ publish.workspace = true
+ [dependencies]
+ serde.workspace = true
+ serde_json.workspace = true
++hex.workspace = true
++md-5.workspace = true
+diff --git a/crates/vibecast-messages/src/discovery.rs b/crates/vibecast-messages/src/discovery.rs
+index 8f8982e..0ca581b 100644
+--- a/crates/vibecast-messages/src/discovery.rs
++++ b/crates/vibecast-messages/src/discovery.rs
+@@ -37,7 +37,14 @@ pub struct DeviceInfoResponse {
+ }
+ 
+ impl DeviceInfoResponse {
+-    /// Build a DEVICE_INFO response with Cast-default fields.
++    /// Build a DEVICE_INFO response mirroring a real Cast receiver.
++    ///
++    /// `device_capabilities` matches a real audio device (captured from a
++    /// Google Home on the LAN), and the metrics / proximity ids are derived
++    /// deterministically from the device id — the proximity id is the same
++    /// value as the mDNS `bs` TXT record (first 6 MD5 bytes, uppercase
++    /// hex), the metrics id the first 8 bytes. Real-looking, stable across
++    /// restarts.
+     #[must_use]
+     pub fn new(
+         request_id: i64,
+@@ -45,17 +52,21 @@ impl DeviceInfoResponse {
+         device_model: String,
+         friendly_name: String,
+     ) -> Self {
++        use md5::Digest;
++        let digest = md5::Md5::digest(device_id.as_bytes());
++        let proximity_id = hex::encode_upper(&digest[..6]);
++        let metrics_id = hex::encode_upper(&digest[..8]);
+         Self {
+             kind: "DEVICE_INFO",
+             request_id,
+             device_id,
+             device_model,
+             friendly_name,
+-            device_capabilities: 4101,
+-            device_icon_url: String::new(),
++            device_capabilities: 198_660,
++            device_icon_url: "/setup/icon.png".into(),
+             control_notifications: 1,
+-            receiver_metrics_id: String::new(),
+-            wifi_proximity_id: String::new(),
++            receiver_metrics_id: metrics_id,
++            wifi_proximity_id: proximity_id,
+         }
+     }
+ }
 diff --git a/crates/vibecast-messages/src/lib.rs b/crates/vibecast-messages/src/lib.rs
 index 164f86a..5706762 100644
 --- a/crates/vibecast-messages/src/lib.rs
@@ -939,6 +1149,200 @@ index 7a8e4e6..71c1df8 100644
              MediaRequest::QueueGetItemIds(r) => r.request_id,
          }
      }
+diff --git a/crates/vibecast-messages/src/receiver.rs b/crates/vibecast-messages/src/receiver.rs
+index 3673ca9..958fb98 100644
+--- a/crates/vibecast-messages/src/receiver.rs
++++ b/crates/vibecast-messages/src/receiver.rs
+@@ -173,6 +173,10 @@ impl ReceiverStatusResponse {
+ pub struct AppAvailabilityResponse {
+     #[serde(rename = "type")]
+     kind: &'static str,
++    /// Echo of the request type — real Cast receivers include it alongside
++    /// `type` on this response.
++    #[serde(rename = "responseType")]
++    response_type: &'static str,
+     /// Request id.
+     pub request_id: i64,
+     /// Map of app id -> availability string.
+@@ -189,6 +193,7 @@ impl AppAvailabilityResponse {
+             .collect();
+         Self {
+             kind: "GET_APP_AVAILABILITY",
++            response_type: "GET_APP_AVAILABILITY",
+             request_id,
+             availability,
+         }
+diff --git a/crates/vibecast-messages/src/setup.rs b/crates/vibecast-messages/src/setup.rs
+index 99516c4..7b8cdcd 100644
+--- a/crates/vibecast-messages/src/setup.rs
++++ b/crates/vibecast-messages/src/setup.rs
+@@ -11,11 +11,57 @@ pub struct SetupRequest {
+     pub request_id: i64,
+ }
+ 
++/// Setup device-info capabilities block.
++#[derive(Debug, Clone, Serialize)]
++pub struct SetupCapabilities {
++    /// Real Cast receivers report multiplexed connections support here
++    /// (asked for by the Android framework's device probe).
++    pub multiplexed_connections_supported: bool,
++}
++
+ /// Setup device-info block.
+ #[derive(Debug, Clone, Serialize)]
+ pub struct SetupDeviceInfo {
+     /// SSDP UDN.
+     pub ssdp_udn: String,
++    /// Manufacturer, like a real Cast device reports.
++    pub manufacturer: String,
++    /// Product codename (real devices report e.g. `pineapple`).
++    pub product_name: String,
++    /// Capabilities block.
++    pub capabilities: SetupCapabilities,
++    /// Cloud device id (same value as the mDNS `cd` TXT record).
++    pub cloud_device_id: String,
++}
++
++/// Setup build-info block, mirroring a real Cast receiver.
++#[derive(Debug, Clone, Serialize)]
++pub struct SetupBuildInfo {
++    /// Numeric build type (`2` on current real receivers).
++    pub build_type: i64,
++    /// Cast build revision string.
++    pub cast_build_revision: String,
++    /// System build number string.
++    pub system_build_number: String,
++}
++
++/// Setup multizone block, mirroring a real Cast receiver's defaults.
++#[derive(Debug, Clone, Serialize)]
++pub struct SetupMultizone {
++    /// Audio output delay (seconds).
++    pub audio_output_delay: f64,
++    /// Audio output delay over HDMI (seconds).
++    pub audio_output_delay_hdmi: f64,
++    /// Audio output delay for OEM outputs (seconds).
++    pub audio_output_delay_oem: f64,
++    /// Dynamic groups (empty on a fresh receiver).
++    pub dynamic_groups: Vec<String>,
++    /// Static groups (empty on a fresh receiver).
++    pub groups: Vec<String>,
++    /// Maximum number of static groups.
++    pub max_static_groups: i64,
++    /// Multichannel status.
++    pub multichannel_status: i64,
+ }
+ 
+ /// Setup response data.
+@@ -23,9 +69,13 @@ pub struct SetupDeviceInfo {
+ pub struct SetupData {
+     /// Device info.
+     pub device_info: SetupDeviceInfo,
++    /// Build info.
++    pub build_info: SetupBuildInfo,
++    /// Multizone info.
++    pub multizone: SetupMultizone,
+     /// Friendly name.
+     pub name: String,
+-    /// Setup protocol version.
++    /// Setup protocol version (`13` on current real receivers).
+     pub version: i64,
+ }
+ 
+@@ -45,18 +95,52 @@ pub struct SetupResponse {
+ }
+ 
+ impl SetupResponse {
+-    /// Build an OK setup response.
++    /// Build an OK setup response with every field the Android
++    /// framework's device probe asks for (captured from a real Cast
++    /// receiver: `version`, `name`, `multizone`, `device_info.*`,
++    /// `build_info.*`, `cloud_device_id`).
+     #[must_use]
+-    pub fn ok(request_id: i64, name: String, ssdp_udn: String) -> Self {
++    #[allow(clippy::too_many_arguments)]
++    pub fn ok(
++        request_id: i64,
++        name: String,
++        ssdp_udn: String,
++        cloud_device_id: String,
++        product_name: String,
++    ) -> Self {
++        let build_revision: &str = "3.78.540761";
++        let system_build_number: &str = "540761";
+         Self {
+             kind: "eureka_info",
+             request_id,
+             response_code: 200,
+             response_string: "OK".into(),
+             data: SetupData {
+-                device_info: SetupDeviceInfo { ssdp_udn },
++                device_info: SetupDeviceInfo {
++                    ssdp_udn,
++                    manufacturer: "Google Inc.".into(),
++                    product_name,
++                    capabilities: SetupCapabilities {
++                        multiplexed_connections_supported: true,
++                    },
++                    cloud_device_id,
++                },
++                build_info: SetupBuildInfo {
++                    build_type: 2,
++                    cast_build_revision: build_revision.into(),
++                    system_build_number: system_build_number.into(),
++                },
++                multizone: SetupMultizone {
++                    audio_output_delay: 0.0,
++                    audio_output_delay_hdmi: 0.0,
++                    audio_output_delay_oem: 0.0,
++                    dynamic_groups: Vec::new(),
++                    groups: Vec::new(),
++                    max_static_groups: 100,
++                    multichannel_status: 0,
++                },
+                 name,
+-                version: 8,
++                version: 13,
+             },
+         }
+     }
+diff --git a/crates/vibecast-messages/src/tests.rs b/crates/vibecast-messages/src/tests.rs
+index b18c0cb..02814cc 100644
+--- a/crates/vibecast-messages/src/tests.rs
++++ b/crates/vibecast-messages/src/tests.rs
+@@ -153,7 +153,7 @@ fn device_info_response_has_defaults_and_camel_case() {
+     .unwrap();
+     assert_eq!(value["type"], "DEVICE_INFO");
+     assert_eq!(value["deviceId"], "dev-id");
+-    assert_eq!(value["deviceCapabilities"], 4101);
++    assert_eq!(value["deviceCapabilities"], 198660);
+     assert_eq!(value["controlNotifications"], 1);
+ }
+ 
+@@ -164,13 +164,20 @@ fn setup_uses_snake_case_and_accepts_both_request_id_forms() {
+     assert_eq!(a.request_id, 5);
+     assert_eq!(b.request_id, 5);
+ 
+-    let value =
+-        serde_json::to_value(SetupResponse::ok(5, "Living Room".into(), "udn".into())).unwrap();
++    let value = serde_json::to_value(SetupResponse::ok(
++        5,
++        "Living Room".into(),
++        "udn".into(),
++        "CLOUDID".into(),
++        "chromecast".into(),
++    ))
++    .unwrap();
+     assert_eq!(value["type"], "eureka_info");
+     assert_eq!(value["response_code"], 200);
+     assert_eq!(value["response_string"], "OK");
+     assert_eq!(value["data"]["device_info"]["ssdp_udn"], "udn");
+-    assert_eq!(value["data"]["version"], 8);
++    assert_eq!(value["data"]["device_info"]["cloud_device_id"], "CLOUDID");
++    assert_eq!(value["data"]["version"], 13);
+ }
+ 
+ #[test]
 diff --git a/crates/vibecast-platform/Cargo.toml b/crates/vibecast-platform/Cargo.toml
 index 8f80d23..fae86e4 100644
 --- a/crates/vibecast-platform/Cargo.toml
@@ -972,7 +1376,7 @@ index c243d93..9d53b28 100644
  }
  
 diff --git a/crates/vibecast-platform/src/manager.rs b/crates/vibecast-platform/src/manager.rs
-index 2c67039..766f29e 100644
+index 2c67039..38ffb71 100644
 --- a/crates/vibecast-platform/src/manager.rs
 +++ b/crates/vibecast-platform/src/manager.rs
 @@ -173,6 +173,23 @@ impl PlayerManager {
@@ -985,16 +1389,16 @@ index 2c67039..766f29e 100644
 +        // OS-assigned port that changes on every daemon restart breaks
 +        // reconnects from cached devices. Fall back to OS-assigned ports
 +        // when another player already holds them.
-+        let (cast_port, eureka_http_port, eureka_https_port) =
-+            if well_known_ports_free(&bind_host) {
-+                (8009, 8008, 8443)
-+            } else {
-+                tracing::warn!(
-+                    player_id = %player_id,
-+                    "well-known cast ports (8009/8008/8443) unavailable, using OS-assigned ports"
-+                );
-+                (0, 0, 0)
-+            };
++        let (cast_port, eureka_http_port, eureka_https_port) = if well_known_ports_free(&bind_host)
++        {
++            (8009, 8008, 8443)
++        } else {
++            tracing::warn!(
++                player_id = %player_id,
++                "well-known cast ports (8009/8008/8443) unavailable, using OS-assigned ports"
++            );
++            (0, 0, 0)
++        };
 +
          let params = ReceiverParams {
              identity: DeviceIdentity::new(
