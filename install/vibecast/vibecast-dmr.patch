@@ -373,7 +373,7 @@ index 159f8f0..8eaa743 100644
              extended_status: Some(ExtendedStatus {
                  player_state: LOADING_PLAYER_STATE.to_string(),
 diff --git a/crates/vibecast-core/src/hub.rs b/crates/vibecast-core/src/hub.rs
-index 508c583..eb106ca 100644
+index 508c583..0d45124 100644
 --- a/crates/vibecast-core/src/hub.rs
 +++ b/crates/vibecast-core/src/hub.rs
 @@ -267,6 +267,11 @@ struct Session {
@@ -388,7 +388,36 @@ index 508c583..eb106ca 100644
  }
  
  /// Construction parameters for the hub.
-@@ -629,6 +634,8 @@ impl DeviceHub {
+@@ -487,9 +492,28 @@ impl DeviceHub {
+                 self.broadcast(RECEIVER_0, ns::RECEIVER, &response).await;
+             }
+             ReceiverRequest::SetVolume(r) => {
++                // Device-wide volume, like a real Chromecast: keep the hub
++                // level, mirror it into every live session and forward it to
++                // the player so senders that drive the receiver namespace
++                // (YouTube, YouTube Music) actually change the audio level.
+                 self.volume.apply_update(&r.volume);
++                for (session_id, session) in self.sessions.iter_mut() {
++                    session.coordinator.volume.apply_update(&r.volume);
++                    self.player
++                        .send(PlayerCommand::Volume {
++                            session_id: session_id.to_string(),
++                            level: session.coordinator.volume.level,
++                            muted: session.coordinator.volume.muted,
++                        })
++                        .await;
++                }
+                 let response = self.receiver_status(r.request_id);
+                 self.broadcast(RECEIVER_0, ns::RECEIVER, &response).await;
++                let session_ids: Vec<String> =
++                    self.sessions.keys().cloned().collect();
++                for session_id in &session_ids {
++                    self.notify_app(session_id).await;
++                }
+             }
+         }
+     }
+@@ -629,6 +653,8 @@ impl DeviceHub {
              ctx,
              coordinator: Coordinator::new(self.volume.clone()),
              jobs: jobs_tx,
@@ -397,7 +426,7 @@ index 508c583..eb106ca 100644
          };
          self.sessions.insert(session_id, session);
  
-@@ -765,6 +772,10 @@ impl DeviceHub {
+@@ -765,6 +791,10 @@ impl DeviceHub {
          source: &str,
          payload: serde_json::Value,
      ) {
@@ -408,7 +437,7 @@ index 508c583..eb106ca 100644
          let request = match serde_json::from_value::<MediaRequest>(payload.clone()) {
              Ok(request) => request,
              Err(_) => {
-@@ -779,7 +790,15 @@ impl DeviceHub {
+@@ -779,7 +809,15 @@ impl DeviceHub {
          };
  
          match request {
@@ -425,7 +454,7 @@ index 508c583..eb106ca 100644
              MediaRequest::Play(r) => {
                  tracing::debug!(session_id = %transport, request_id = r.request_id, "PLAY");
                  self.play(transport, r.request_id).await;
-@@ -830,7 +849,12 @@ impl DeviceHub {
+@@ -830,7 +868,12 @@ impl DeviceHub {
                  }
              }
              MediaRequest::QueueGetItemIds(r) => {
@@ -438,7 +467,7 @@ index 508c583..eb106ca 100644
                      Some(session)
                          if session.coordinator.current_media.is_some()
                              && session.coordinator.player_state != PlayerState::Idle =>
-@@ -844,10 +868,124 @@ impl DeviceHub {
+@@ -844,10 +887,124 @@ impl DeviceHub {
                      .await;
              }
              MediaRequest::QueueLoad(r) => {
@@ -567,7 +596,7 @@ index 508c583..eb106ca 100644
              }
          }
      }
-@@ -1193,6 +1331,11 @@ impl DeviceHub {
+@@ -1193,6 +1350,11 @@ impl DeviceHub {
                      idle_reason,
                  )
                  .await;
@@ -579,7 +608,7 @@ index 508c583..eb106ca 100644
              }
              PlayerReport::Error { code, message, .. } => {
                  tracing::warn!(session = %session_id, %code, %message, "player error");
-@@ -1219,6 +1362,47 @@ impl DeviceHub {
+@@ -1219,6 +1381,47 @@ impl DeviceHub {
          }
      }
  
@@ -627,6 +656,41 @@ index 508c583..eb106ca 100644
      async fn apply_state(
          &mut self,
          session_id: &str,
+diff --git a/crates/vibecast-core/src/tests.rs b/crates/vibecast-core/src/tests.rs
+index 75fd24a..4194d4f 100644
+--- a/crates/vibecast-core/src/tests.rs
++++ b/crates/vibecast-core/src/tests.rs
+@@ -833,3 +833,30 @@ async fn platform_set_volume_broadcasts_receiver_status() {
+     // muted was omitted, so it stays at its prior value.
+     assert_eq!(reply["status"]["volume"]["muted"], false);
+ }
++
++#[tokio::test]
++async fn receiver_set_volume_with_live_session_forwards_to_player() {
++    let mut harness = setup().await;
++    let client = &mut harness.client;
++    let _transport = launch(client).await;
++    send(
++        client,
++        ns::RECEIVER,
++        "receiver-0",
++        r#"{"type":"SET_VOLUME","requestId":7,"volume":{"level":0.5}}"#,
++    )
++    .await;
++    let reply = next_json(client).await;
++    assert_eq!(reply["type"], "RECEIVER_STATUS");
++    assert_eq!(reply["status"]["volume"]["level"], 0.5);
++    // The device-wide volume change reached the player, so senders that
++    // drive the receiver namespace (YouTube, YouTube Music) change the
++    // actual audio level.
++    let commands = harness.player.commands();
++    assert!(commands.iter().any(|command| matches!(
++        command,
++        PlayerCommand::Volume {
++            level, muted, ..
++        } if *level == 0.5 && !*muted
++    )));
++}
 diff --git a/crates/vibecast-messages/src/lib.rs b/crates/vibecast-messages/src/lib.rs
 index 164f86a..5706762 100644
 --- a/crates/vibecast-messages/src/lib.rs

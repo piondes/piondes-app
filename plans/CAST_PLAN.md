@@ -316,3 +316,22 @@ Côté piondes, le lecteur mpv journalise désormais sa stderr
 flux DASH proxifié mourir à l'ouverture ~7 s après le démarrage
 (reprise à 47 s) ; sans stderr, le diagnostic était aveugle. Candidat
 issue/PR upstream supplémentaire (preuve : registre Google).
+
+## 11. Volume receiver — vibecast-v0.2.2-dmr4
+
+Le curseur de volume de YouTube Music (comme YouTube) envoie son
+`SET_VOLUME` sur le namespace **receiver** (`com.google.cast.receiver`,
+volume « appareil »), pas media. Le hub vibecast appliquait la mise à
+jour à son état interne et rediffusait le statut, mais **ne transmettait
+rien au player** : l'app affichait le nouveau niveau, le son ne changeait
+pas. Le chemin media (`SET_VOLUME` sur `com.google.cast.media`, lui,
+fonctionnait — c'est lui que les senders DMR utilisent).
+
+Le patch fait du volume receiver un volume appareil, comme un vrai
+Chromecast : mise à jour du niveau du hub **et** de chaque session
+vivante, transfert `PlayerCommand::Volume` au player pour chaque
+session, puis notification de l'app. Test end-to-end ajouté dans
+`vibecast-core` (`receiver_set_volume_with_live_session_forwards_to_player`).
+
+Candidat issue/PR upstream supplémentaire (même découpage que §10) ;
+tests du worktree complets verts (workspace).
