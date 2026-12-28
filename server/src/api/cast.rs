@@ -1,7 +1,7 @@
 //! Routes REST de la source Cast (vibecast, récepteur Google Cast).
 
 use axum::{
-    extract::State,
+    extract::{DefaultBodyLimit, State},
     routing::{get, post},
     Json, Router,
 };
@@ -15,11 +15,16 @@ use crate::sources::cast::{
 };
 
 pub fn routes() -> Router<AppState> {
+    // Le bundle de certificats de device fait ~2,7 Mo (773 fenêtres) :
+    // la limite de corps par défaut d'axum (2 Mo) est relevée à 8 Mo
+    // pour la route d'import uniquement.
+    const MAX_CERTS_BYTES: usize = 8 * 1024 * 1024;
     Router::new()
         .route("/api/cast", get(cast_status).put(cast_settings))
-        .route("/api/cast/certs", post(cast_certs_import))
         .route("/api/cast/install", post(cast_install))
         .route("/api/cast/stop", post(cast_stop))
+        .route("/api/cast/certs", post(cast_certs_import))
+        .layer(DefaultBodyLimit::max(MAX_CERTS_BYTES))
 }
 
 #[utoipa::path(
