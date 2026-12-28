@@ -125,6 +125,37 @@ function formatSeconds(value: number | null): string {
   </div>
 
   <section v-if="status" :aria-label="t('cast.title')" class="space-y-4">
+    <!-- Lecture en cours (visible dès qu'une session existe, en tête) -->
+    <div
+      v-if="status.session"
+      class="flex items-center gap-4 rounded-lg border border-emerald-700/50 bg-slate-900/50 p-4"
+    >
+      <img
+        v-if="status.session.image_url"
+        :src="status.session.image_url"
+        alt=""
+        class="h-16 w-16 rounded object-cover"
+        referrerpolicy="no-referrer"
+      >
+      <div class="min-w-0 flex-1">
+        <p class="truncate text-sm font-medium text-slate-100">{{ status.session.title }}</p>
+        <p v-if="status.session.subtitle" class="truncate text-xs text-slate-400">
+          {{ status.session.subtitle }}
+        </p>
+        <p class="mt-1 text-xs text-slate-500">
+          {{ formatSeconds(status.session.position) }} / {{ formatSeconds(status.session.duration) }}
+        </p>
+      </div>
+      <button
+        type="button"
+        class="shrink-0 rounded border border-slate-700 px-3 py-1.5 text-sm text-slate-200 transition hover:border-red-500 hover:text-red-300 disabled:opacity-50"
+        :disabled="pending"
+        @click="stopSession"
+      >
+        {{ t('cast.stop') }}
+      </button>
+    </div>
+
     <!-- Interrupteur principal -->
     <div class="flex items-center justify-between gap-4 rounded-lg border border-slate-800 bg-slate-900/50 p-4">
       <div>
@@ -243,36 +274,6 @@ function formatSeconds(value: number | null): string {
         </p>
       </div>
 
-      <!-- Session en cours -->
-      <div
-        v-if="status.session"
-        class="flex items-center gap-4 rounded-lg border border-emerald-700/50 bg-slate-900/50 p-4"
-      >
-        <img
-          v-if="status.session.image_url"
-          :src="status.session.image_url"
-          alt=""
-          class="h-16 w-16 rounded object-cover"
-          referrerpolicy="no-referrer"
-        >
-        <div class="min-w-0 flex-1">
-          <p class="truncate text-sm font-medium text-slate-100">{{ status.session.title }}</p>
-          <p v-if="status.session.subtitle" class="truncate text-xs text-slate-400">
-            {{ status.session.subtitle }}
-          </p>
-          <p class="mt-1 text-xs text-slate-500">
-            {{ formatSeconds(status.session.position) }} / {{ formatSeconds(status.session.duration) }}
-          </p>
-        </div>
-        <button
-          type="button"
-          class="shrink-0 rounded border border-slate-700 px-3 py-1.5 text-sm text-slate-200 transition hover:border-red-500 hover:text-red-300 disabled:opacity-50"
-          :disabled="pending"
-          @click="stopSession"
-        >
-          {{ t('cast.stop') }}
-        </button>
-      </div>
     </template>
   </section>
 </template>
