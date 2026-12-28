@@ -75,35 +75,49 @@ jobs:
           workspaces: /tmp/vibecast
           key: vibecast-${{ matrix.target }}
 
+      # vibecast n'a pas de .cargo/config.toml de cross-compilation :
+      # le linker de la cible se pose par variable d'environnement
+      # (sinon cargo link avec le cc de l'hôte x86_64 et rust-lld
+      # échoue sur des objets ARM « incompatible with elf64-x86-64 »).
+      - name: Linker de la cible (cargo)
+        if: matrix.gcc != ''
+        run: |
+          triple_up="$(echo '${{ matrix.target }}' | tr 'a-z-' 'A-Z_')"
+          echo "CARGO_TARGET_${triple_up}_LINKER=${{ matrix.gcc }}-gcc" >> "$GITHUB_ENV"
+
       - name: Sources vibecast v${{ inputs.version || '0.2.2' }}
         run: |
           git clone --branch v${{ inputs.version || '0.2.2' }} --depth 1 \
             https://github.com/emilsvennesson/vibecast.git /tmp/vibecast
 
-      # Cargo.toml de vibecast : cible binaire vibecast-cli → binaire
-      # « vibecast ». Rust pur (tokio, rustls) : seul le linker change
-      # entre architectures.
+      # Cible binaire vibecast-cli → binaire « vibecast ». Dépendances
+      # C (ring, aws-lc-sys de rustls) : compilées pour la cible par
+      # les build scripts (headers libc installés plus haut).
       - name: cargo build --release
         working-directory: /tmp/vibecast
         run: cargo build --release -p vibecast-cli --target ${{ matrix.target }}
 
       - name: Tarball (membre unique « vibecast »)
         run: |
-          mkdir -p /out
+          # « / » n'est pas inscriptible par le runner : sortie sous
+          # RUNNER_TEMP (le patron redsea.yml tournait en container
+          # root, pas ce workflow).
+          out="$RUNNER_TEMP/out"
+          mkdir -p "$out"
           strip="/usr/bin/strip"
           if [ -n "${{ matrix.gcc }}" ]; then
             strip="${{ matrix.gcc }}-strip"
           fi
           "$strip" "/tmp/vibecast/target/${{ matrix.target }}/release/vibecast"
-          tar -czf "/out/vibecast-${{ inputs.version || '0.2.2' }}-${{ matrix.arch }}.tar.gz" \
+          tar -czf "$out/vibecast-${{ inputs.version || '0.2.2' }}-${{ matrix.arch }}.tar.gz" \
             -C "/tmp/vibecast/target/${{ matrix.target }}/release" vibecast
-          sha256sum "/out/vibecast-${{ inputs.version || '0.2.2' }}-${{ matrix.arch }}.tar.gz" \
-            > "/out/vibecast-${{ inputs.version || '0.2.2' }}-${{ matrix.arch }}.tar.gz.sha256"
+          sha256sum "$out/vibecast-${{ inputs.version || '0.2.2' }}-${{ matrix.arch }}.tar.gz" \
+            > "$out/vibecast-${{ inputs.version || '0.2.2' }}-${{ matrix.arch }}.tar.gz.sha256"
 
       - uses: actions/upload-artifact@v4
         with:
           name: vibecast-${{ matrix.arch }}
-          path: /out/
+          path: ${{ runner.temp }}/out/
           if-no-files-found: error
 
   release:
