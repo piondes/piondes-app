@@ -208,8 +208,8 @@ Le playbook effectue, dans l'ordre :
 7. Page Cast (récepteur expérimental) : installez vibecast avec le
    bouton de la vue, importez un bundle de certificats de device
    (`certs.json` — fourni par l'utilisateur, cf. `plans/CAST_CERTS.md`
-   dans le dépôt), puis castez YouTube depuis un téléphone ou un
-   navigateur.
+   dans le dépôt), puis castez YouTube ou une app podcast
+   (Podcast Addict, validé) depuis un téléphone ou un navigateur.
 
 ### 2.4 Pilotage : UNDOK et agents IA (MCP)
 
