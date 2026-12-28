@@ -97,6 +97,12 @@ pub struct ProcessSupervisor {
     policy: RestartPolicy,
     stderr_trace: bool,
     inner: Arc<Mutex<Inner>>,
+    /// Sérialise les `spawn` complets (arrêt de l'ancien + lancement +
+    /// état) : deux lancements simultanés — par exemple un `apply()` et
+    /// la boucle de surveillance d'une source — ne doivent jamais
+    /// produire deux processus dont le premier devient orphelin (il
+    /// garderait ses ports et le second crasherait en boucle).
+    spawn_lock: Arc<Mutex<()>>,
 }
 
 impl ProcessSupervisor {
@@ -107,6 +113,7 @@ impl ProcessSupervisor {
             policy: RestartPolicy::Never,
             stderr_trace: false,
             inner: Arc::new(Mutex::new(Inner::default())),
+            spawn_lock: Arc::new(Mutex::new(())),
         }
     }
 
@@ -131,6 +138,11 @@ impl ProcessSupervisor {
     where
         F: Fn() -> Command + Send + Sync + 'static,
     {
+        // Le verrou couvre l'arrêt de l'éventuel processus en cours,
+        // le lancement et la mise à jour de l'état : un spawn concurrent
+        // attend, puis remplace proprement le nouveau-né au lieu de
+        // courir en parallèle (deux processus, le premier orphelin).
+        let _serial = self.spawn_lock.lock().await;
         self.stop().await;
         let mut command = build();
         // Groupe de processus dédié : l'arrêt du groupe n'emporte que
@@ -515,5 +527,45 @@ mod tests {
         assert_ne!(first, second, "un nouveau processus remplace l'ancien");
         assert!(supervisor.running().await);
         supervisor.stop().await;
+    }
+
+    #[tokio::test]
+    async fn concurrent_spawns_leave_a_single_process() {
+        // Régression d'une course observée en production : un apply() et
+        // la boucle de surveillance lançaient le daemon en même temps —
+        // deux enfants, le premier orphelin (ports occupés) et le second
+        // en crash-loop jusqu'à épuisement de la politique de relance.
+        // Les spawn sérialisés ne doivent jamais laisser d'orphelin :
+        // le second remplace proprement le premier.
+        let supervisor = Arc::new(ProcessSupervisor::new("test-race"));
+        let (first, second) = {
+            let a = Arc::clone(&supervisor);
+            let b = Arc::clone(&supervisor);
+            let (a, b) = tokio::join!(
+                a.spawn(move || sleep_command(300)),
+                b.spawn(move || sleep_command(300))
+            );
+            (a.expect("premier lancement"), b.expect("second lancement"))
+        };
+        assert!(supervisor.running().await, "un processus doit être vivant");
+        // Un seul des deux groupes survit : l'autre a été arrêté
+        // proprement par le spawn suivant.
+        let group_alive = |pid: u32| unsafe { libc::kill(-(pid as i32), 0) == 0 };
+        let alive = [group_alive(first), group_alive(second)];
+        assert_eq!(
+            alive.iter().filter(|a| **a).count(),
+            1,
+            "exactement un des deux processus doit survivre (vivants : {alive:?}, pids {first}/{second})"
+        );
+        supervisor.stop().await;
+        assert!(!supervisor.running().await);
+        assert!(
+            !group_alive(first),
+            "le survivant doit être arrêté par stop"
+        );
+        assert!(
+            !group_alive(second),
+            "le survivant doit être arrêté par stop"
+        );
     }
 }

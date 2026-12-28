@@ -117,6 +117,10 @@ pub struct CastManager {
     session: Mutex<CastInternal>,
     /// Pont WebSocket connecté (l'appareil est castable).
     connected: AtomicBool,
+    /// Instant du dernier lancement du daemon (par `apply()` comme par
+    /// la boucle de surveillance) — sert de délai de grâce pour que la
+    /// boucle ne relance pas un daemon tout juste démarré ailleurs.
+    last_daemon_spawn: std::sync::Mutex<Instant>,
     /// Identifiant de session pour lequel un rapport IDLE est dû
     /// (arrêt demandé hors du pont : exclusivité, veille UNDOK).
     pending_idle: Mutex<Option<String>>,
@@ -156,6 +160,7 @@ impl CastManager {
             player: CastPlayer::new(),
             session: Mutex::new(CastInternal::default()),
             connected: AtomicBool::new(false),
+            last_daemon_spawn: std::sync::Mutex::new(Instant::now() - Duration::from_secs(10)),
             pending_idle: Mutex::new(None),
             streaming_started_hook: Mutex::new(None),
             last_error: RwLock::new(None),
@@ -194,6 +199,13 @@ impl CastManager {
     /// Le répertoire de données existe au préalable (y compris vide :
     /// vibecast refusera juste d'ouvrir le récepteur sans certificat).
     async fn spawn_daemon(&self) {
+        // Horodate la tentative (partagée avec la boucle de
+        // surveillance) : un `apply()` récent suffit à différer la
+        // relance automatique.
+        {
+            let mut last = self.last_daemon_spawn.lock().unwrap();
+            *last = Instant::now();
+        }
         let binary = self.config.read().await.vibecast_path.clone();
         if !binary_available(&binary) {
             tracing::warn!(
@@ -346,7 +358,6 @@ impl CastManager {
     /// écoute (reconnexion automatique, y compris après un crash du
     /// daemon relayé par le superviseur).
     pub async fn watch(self: Arc<Self>) {
-        let mut last_spawn_attempt = Instant::now() - Duration::from_secs(10);
         let mut interval = tokio::time::interval(Duration::from_secs(2));
         loop {
             interval.tick().await;
@@ -362,9 +373,17 @@ impl CastManager {
                 }
                 continue;
             }
-            if !daemon_alive && last_spawn_attempt.elapsed() > Duration::from_secs(5) {
-                last_spawn_attempt = Instant::now();
-                self.spawn_daemon().await;
+            // Délai de grâce partagé : un lancement récent — le nôtre ou
+            // celui d'un `apply()` — ne doit pas être suivi d'une relance
+            // immédiate (la course historique laissait deux daemons, dont
+            // un orphelin avec les ports, et le perdant en crash-loop).
+            let last_spawn = { *self.last_daemon_spawn.lock().unwrap() };
+            if !daemon_alive && last_spawn.elapsed() > Duration::from_secs(5) {
+                // Re-vérifie : un `apply()` concurrent a pu lancer le
+                // daemon depuis la lecture de `daemon_alive` ci-dessus.
+                if !self.daemon.running().await {
+                    self.spawn_daemon().await;
+                }
                 continue;
             }
             if daemon_alive && !self.connected.load(Ordering::Relaxed) {
