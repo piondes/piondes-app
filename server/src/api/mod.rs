@@ -2,6 +2,7 @@ pub mod airplay;
 pub mod alarms;
 pub mod bluetooth;
 pub mod boot;
+pub mod cast;
 pub mod dab;
 pub mod docs;
 pub mod dsp;
@@ -54,6 +55,8 @@ pub struct AppState {
     pub discovery: Arc<crate::discovery::DiscoveryCache>,
     /// Source AirPlay (shairport-sync en sous-processus).
     pub airplay: Arc<sources::airplay::AirplayManager>,
+    /// Source Cast (vibecast : récepteur Google Cast audio).
+    pub cast: Arc<sources::cast::CastManager>,
     /// Réveils programmés et minuterie d'endormissement.
     pub alarm: Arc<crate::alarm::AlarmManager>,
     /// Orchestration sérialisée des changements de source.
@@ -75,6 +78,7 @@ pub fn router(state: AppState) -> Router {
         .merge(alarms::routes())
         .merge(podcasts::routes())
         .merge(airplay::routes())
+        .merge(cast::routes())
         .merge(bluetooth::routes())
         .merge(boot::routes())
         .merge(system::routes())
@@ -178,6 +182,11 @@ pub(crate) async fn get_tools(State(state): State<AppState>) -> Json<Vec<ToolSta
             "shairport_sync",
             "shairport-sync (AirPlay)",
             config.airplay_binary.clone(),
+        ),
+        (
+            "vibecast",
+            "vibecast (récepteur Google Cast)",
+            config.vibecast_path.clone(),
         ),
     ];
     Json(
@@ -351,6 +360,7 @@ pub(crate) async fn list_sources(
         &state.radio,
         &state.airplay,
         &state.podcasts,
+        &state.cast,
     )
     .await;
     // Phase orchestrée par le coordinateur : ce que le système fait
@@ -524,6 +534,11 @@ pub mod tests {
             config_path.clone(),
             events.clone(),
         ));
+        let cast = Arc::new(sources::cast::CastManager::new(
+            config.clone(),
+            config_path.clone(),
+            events.clone(),
+        ));
         let podcasts = Arc::new(sources::podcast::PodcastManager::new(
             config.clone(),
             config_path.clone(),
@@ -538,6 +553,7 @@ pub mod tests {
             airplay.clone(),
             multiroom.clone(),
             podcasts.clone(),
+            cast.clone(),
             events.clone(),
         );
         let alarm = Arc::new(crate::alarm::AlarmManager::new(
@@ -564,6 +580,7 @@ pub mod tests {
             dsp,
             discovery: Arc::new(crate::discovery::DiscoveryCache::new()),
             airplay,
+            cast,
             alarm,
             coordinator,
             podcasts,
@@ -642,7 +659,7 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn tools_report_all_eight_with_availability() {
+    async fn tools_report_all_nine_with_availability() {
         let app = router(test_state());
         let response = app.oneshot_get("/api/tools").await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -651,7 +668,13 @@ pub mod tests {
             .expect("corps de réponse");
         let tools: serde_json::Value = serde_json::from_slice(&body).expect("JSON valide");
         let tools = tools.as_array().expect("liste d'outils");
-        assert_eq!(tools.len(), 8);
+        assert_eq!(tools.len(), 9);
+        // vibecast est signalé introuvable dans l'environnement de test.
+        let vibecast = tools
+            .iter()
+            .find(|tool| tool["id"] == "vibecast")
+            .expect("vibecast dans la liste");
+        assert_eq!(vibecast["available"], false);
         // Le welle-cli de la configuration de test n'existe pas :
         // l'outil est correctement signalé introuvable.
         let welle = tools
@@ -729,7 +752,7 @@ pub mod tests {
             .await
             .expect("corps de réponse");
         let statuses: serde_json::Value = serde_json::from_slice(&body).expect("JSON valide");
-        assert_eq!(statuses.as_array().map(Vec::len), Some(8));
+        assert_eq!(statuses.as_array().map(Vec::len), Some(9));
         // Chaque source expose un code d'état stable pour l'i18n du front
         // (la page d'accueil traduit le détail via ce code).
         for status in statuses.as_array().expect("liste de statuts") {

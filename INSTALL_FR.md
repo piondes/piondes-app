@@ -205,6 +205,11 @@ Le playbook effectue, dans l'ordre :
    Un scan de bande (`rtl_power`) trouve les stations reçues.
 6. Page Multiroom : démarrez le serveur local, activez le partage —
    l'audio du Pi est poussé vers les autres pièces.
+7. Page Cast (récepteur expérimental) : installez vibecast avec le
+   bouton de la vue, importez un bundle de certificats de device
+   (`certs.json` — fourni par l'utilisateur, cf. `plans/CAST_CERTS.md`
+   dans le dépôt), puis castez YouTube depuis un téléphone ou un
+   navigateur.
 
 ### 2.4 Pilotage : UNDOK et agents IA (MCP)
 

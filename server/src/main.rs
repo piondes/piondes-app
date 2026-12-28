@@ -98,6 +98,11 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         config_path.clone(),
         event_tx.clone(),
     ));
+    let cast = Arc::new(sources::cast::CastManager::new(
+        config.clone(),
+        config_path.clone(),
+        event_tx.clone(),
+    ));
     let camilla = Arc::new(dsp::camilla::CamillaManager::new(
         config.clone(),
         config_path
@@ -161,6 +166,7 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         airplay.clone(),
         multiroom.clone(),
         podcasts.clone(),
+        cast.clone(),
         event_tx.clone(),
     );
     let alarm = Arc::new(alarm::AlarmManager::new(
@@ -211,6 +217,7 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         dsp,
         discovery: std::sync::Arc::new(discovery::DiscoveryCache::new()),
         airplay,
+        cast,
         alarm,
         coordinator,
         podcasts,
@@ -237,6 +244,16 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         let airplay = state.airplay.clone();
         tokio::spawn(async move {
             airplay.watch().await;
+        });
+    }
+
+    // Cast : le watcher maintient vibecast vivant tant que la source
+    // est activée (relance sur crash) et connecte le pont joueur
+    // (enregistrement audio-only, commandes, rapports d'état).
+    {
+        let cast = state.cast.clone();
+        tokio::spawn(async move {
+            cast.watch().await;
         });
     }
 
@@ -277,6 +294,19 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             .airplay
             .set_streaming_started_hook(Arc::new(move || {
                 coordinator.notify_active(SourceKind::Airplay);
+            }))
+            .await;
+    }
+
+    // Exclusivité des sources, côté Cast : quand un sender charge un
+    // média (load sur le pont vibecast), les autres sources sont
+    // coupées — via le coordinateur.
+    {
+        let coordinator = state.coordinator.clone();
+        state
+            .cast
+            .set_streaming_started_hook(Arc::new(move || {
+                coordinator.notify_active(SourceKind::Cast);
             }))
             .await;
     }

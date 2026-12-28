@@ -58,6 +58,12 @@ const router = createRouter({
       component: () => import('../views/MultiroomView.vue'),
     },
     {
+      path: '/cast',
+      name: 'cast',
+      // chargé paresseux comme les autres vues source
+      component: () => import('@/views/CastView.vue'),
+    },
+    {
       path: '/alarms',
       name: 'alarms',
       component: () => import('../views/AlarmView.vue'),

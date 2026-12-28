@@ -701,7 +701,10 @@ fn mode_key(kind: SourceKind) -> u32 {
         // justes ; la navigation dédiée (presets FM) viendra plus tard.
         SourceKind::Dab | SourceKind::Fm => 2,
         SourceKind::Bluetooth | SourceKind::Multiroom => 3,
-        SourceKind::Airplay | SourceKind::Podcast => 4,
+        // Cast est porté par le mode MP, comme AirPlay : UNDOK n'a pas
+        // de mode Cast dédié, mais le statut de lecture et le titre
+        // restent justes via `MP`.
+        SourceKind::Airplay | SourceKind::Podcast | SourceKind::Cast => 4,
     }
 }
 
@@ -742,6 +745,18 @@ async fn play_status(state: &FsapiState) -> u8 {
         }
         SourceKind::Multiroom => u8::from(state.app.multiroom.status().await.receiving) * 2,
         SourceKind::Airplay => u8::from(state.app.airplay.status().await.streaming) * 2,
+        SourceKind::Cast => {
+            let status = state.app.cast.status().await;
+            match status
+                .session
+                .as_ref()
+                .map(|session| session.state.as_str())
+            {
+                Some("playing") => 2,
+                Some("paused") => 3,
+                _ => 0,
+            }
+        }
         SourceKind::Podcast => {
             u8::from(state.app.podcasts.playback_status().await.episode.is_some()) * 2
         }
@@ -911,6 +926,13 @@ async fn node_value(state: &FsapiState, node: &str) -> Option<NodeValue> {
                     .await
                     .episode
                     .map(|episode| episode.episode.title),
+                SourceKind::Cast => state
+                    .app
+                    .cast
+                    .status()
+                    .await
+                    .session
+                    .and_then(|session| session.title),
             };
             Some(NodeValue::C8(value.unwrap_or_default()))
         }
