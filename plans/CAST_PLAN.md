@@ -364,48 +364,39 @@ resterait active jusqu'au prochain redémarrage (c'est ce qui a fait
 désormais `apply()` (relance du daemon), comme l'import de
 certificats.
 
-## 13. Discovery alignée sur un vrai receiver — vibecast-v0.2.2-dmr6
+## 13 bis. Retour arrière dmr6 — vibecast-v0.2.2-dmr5
 
-La « première connexion » depuis YouTube Music échouait ou bloquait
-systématiquement sur un état frais du téléphone (redémarrage) : le
-sender enchaînait CONNECT → eureka_info → GET_APP_AVAILABILITY →
-GET_STATUS → GET_DEVICE_INFO puis close, en boucle, sans jamais
-envoyer de LAUNCH. Cast depuis Chrome, lui, marchait.
+Le patch dmr6 (discovery alignée sur un Google Home : ca=199172 dans
+le mDNS, deviceCapabilities=198660 dans DEVICE_INFO, eureka_info
+version 13 avec multizone/build_info, responseType sur
+GET_APP_AVAILABILITY, rm dérivé du device id) est **révoqué** : après
+déploiement, YouTube Music ne se connectait plus du tout (spinner
+infini ; le téléphone enchaîne les sondes gms_cast_prober sans jamais
+envoyer de LAUNCH), alors que l'état dmr5 fonctionnait — première
+connexion difficile mais qui finissait par aboutir.
 
-Comparaison live avec le Google Home du réseau (192.168.1.54) — la
-réponse eureka_info du vrai device fournit des champs que nous
-n'envoyions pas : `version: 13` (nous 8), `multizone` complet,
-`device_info` avec `ssdp_udn`, `manufacturer: "Google Inc."`,
-`product_name`, `capabilities.multiplexed_connections_supported`,
-`cloud_device_id`, et `build_info` (`build_type`, `cast_build_revision`,
-`system_build_number`). Côté DEVICE_INFO, le vrai device annonce
-`deviceCapabilities: 198660` (nous 4101), un `deviceIconUrl` non vide
-et des `receiverMetricsId`/`wifiProximityId` remplis. Le mDNS TXT du
-Google Home porte `ca=199172` (nous 463365) et un `rm` rempli.
+`VIBECAST_VERSION` revient à `0.2.2-dmr5` et `vibecast-dmr.patch` à sa
+version dmr5. La release GitHub `vibecast-v0.2.2-dmr5` (3
+architectures) existe déjà : aucun rebuild du workflow n'est
+nécessaire.
 
-Le patch (vibecast-v0.2.2-dmr6) aligne nos payloads sur ces
-captures :
+Pistes restantes si la connexion YTM échoue encore en dmr5 (non
+exhaustif, à reprendre avec les traces) :
 
-- **eureka_info** (`vibecast-messages/src/setup.rs`) : réponse étendue
-  au format réel — version 13, multizone (délais 0.0, groupes vides,
-  `max_static_groups: 100`), `device_info` (manufacturer "Google Inc.",
-  `multiplexed_connections_supported: true`, cloud_device_id) et
-  `build_info` (révision "3.78.540761", build "540761") ;
-- **GET_APP_AVAILABILITY** (`receiver.rs`) : champ `responseType`
-  ajouté, comme le vrai device ;
-- **DEVICE_INFO** (`discovery.rs`) : `deviceCapabilities: 198660`,
-  icône `/setup/icon.png`, `receiverMetricsId` = 8 premiers octets du
-  MD5 du device id (hex majuscules), `wifiProximityId` = 6 premiers
-  octets (même dérivation que le `bs` mDNS) ;
-- **mDNS TXT** (`vibecast-discovery/src/mdns.rs`) : `ca=199172`, `rm`
-  dérivé du device id (16 hex majuscules) — cohérent avec le
-  `receiverMetricsId` de DEVICE_INFO ;
-- **hub** (`vibecast-core/src/hub.rs`) : `cloud_device_id` (UUID
-  sans tirets en majuscules, sinon MD5 hex — même dérivation que le
-  `cd` mDNS) et `eureka_product_name` (nom de modèle en minuscules
-  alphanumériques, défaut "chromecast") injectés dans eureka_info.
+- profil « haut-parleur » du projet cast-audio-receiver-lab (receiver
+  dérivé de vibecast où YTM Music se connecte et joue) : `ca=199428`
+  **aligné** entre mDNS et DEVICE_INFO, model « Audio Speaker »,
+  `display_supported=false` — testé apparié sur 25 profils ;
+- RECEIVER_STATUS d'un vrai speaker : `controlType: master`, `userEq`,
+  `version: 2`, sans `applications: []`/`isActiveInput` (le nôtre
+  envoie `attenuation` + champs TV) ;
+- mDNS multi-adresses (bridges docker en tête) vs une vraie device
+  qui n'annonce qu'une adresse LAN ;
+- eureka HTTP 8008 toujours en version 12 / build 3.72.446070 (le
+  téléphone ne le consulte pas pendant les tentatives observées).
 
-Tests : ceux de discovery (ca 199172, rm, clés TXT) et de messages
-(version 13, capabilities 198660, signature `SetupResponse::ok` à 5
-arguments) mis à jour ; workspace complet vert (45 suites),
-vérifié sur clone vierge `v0.2.2` + patch.
+L'auth device a été vérifiée saine au passage : fenêtres TLS
+contiguës (773, jusqu'en déc 2030), le daemon sert la fenêtre du
+jour et sa signature précalculée vérifie (SHA-256 du DER servi) ;
+l'identité device (donneur Chromecast Audio, 2014-2034) n'est pas
+dans la CRL Google actuelle.
