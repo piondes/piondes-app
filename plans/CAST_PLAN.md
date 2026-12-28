@@ -426,3 +426,32 @@ s'applique proprement sur v0.2.2 vierge.
 Contexte noté au passage : le téléphone de test tourne un GMS patché
 ReVanced (`app.revanced.android.gms`) — pile Cast non standard, qui
 peut contribuer aux « premières connexions difficiles ».
+
+## 15. Diagnostics YTM de campagne — reprise de session et canal cloud
+
+Série de tests avec le téléphone en ADB (logcat) et la trace debug du
+daemon en parallèle :
+
+- **Receiver sain** : l'app YouTube se lance, le pairing Lounge
+  s'établit en ~1 s (écran couplé en cache, loungeToken, polling), et
+  le receiver répond à `getMdxSessionStatus` avec un `mdxSessionStatus`
+  complet (screenId/deviceId/loungeToken) — vérifié par sonde directe.
+- **Le GMS ReVanced du téléphone ne fait pas de cast** : l'app YTM
+  modifiée (`anddea.*`) sélectionne la route via
+  `app.revanced.android.gms` mais le provider n'établit jamais la
+  session (aucune connexion, aucun log) — limite de microG, rien côté
+  receiver.
+- **Après une coupure Wi-Fi**, l'app officielle se reconnecte puis
+  relâche la session ~500 ms plus tard (`MDX.MediaRouteManager:
+  Unselecting route because session ended`) : sa couche MDX tente de
+  réconcilier la session **cloud** mémorisée côté compte YouTube
+  (écran apparié) et son canal cloud (`MDX.CloudChannel`) échoue
+  (« Error on hanging get », rafales d'erreurs). Ce n'est pas une
+  régression receiver : la même session locale est parfaite, et le
+  force-stop de l'app ou un **redémarrage du téléphone** rétablit la
+  connexion immédiate (vérifié : connexion au premier coup après
+  reboot).
+- Pistes si le sujet revient : délai/fenêtre de grâce côté receiver
+  pour les reprises MDX, et comparaison de notre `mdxSessionStatus`
+  avec celui d'un vrai receiver pour les champs de corrélation
+  (`requestId` echo — cf. cast-audio-receiver-lab dev24/dev25).
