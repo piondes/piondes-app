@@ -260,3 +260,68 @@ index c243d93..9d53b28 100644
      ]
  }
  
+diff --git a/crates/vibecast-platform/src/manager.rs b/crates/vibecast-platform/src/manager.rs
+index 2c67039..766f29e 100644
+--- a/crates/vibecast-platform/src/manager.rs
++++ b/crates/vibecast-platform/src/manager.rs
+@@ -173,6 +173,23 @@ impl PlayerManager {
+         let friendly_name = format!("{} [vibecast]", registration.name);
+         let eureka_identity = self.eureka_identity(&friendly_name, &device_id);
+ 
++        let bind_host = self.config.bind_host.clone();
++        // Fixed well-known ports (cast 8009, eureka 8008/8443), like a
++        // real Chromecast: sender apps cache the advertised port, so an
++        // OS-assigned port that changes on every daemon restart breaks
++        // reconnects from cached devices. Fall back to OS-assigned ports
++        // when another player already holds them.
++        let (cast_port, eureka_http_port, eureka_https_port) =
++            if well_known_ports_free(&bind_host) {
++                (8009, 8008, 8443)
++            } else {
++                tracing::warn!(
++                    player_id = %player_id,
++                    "well-known cast ports (8009/8008/8443) unavailable, using OS-assigned ports"
++                );
++                (0, 0, 0)
++            };
++
+         let params = ReceiverParams {
+             identity: DeviceIdentity::new(
+                 friendly_name.clone(),
+@@ -194,11 +211,10 @@ impl PlayerManager {
+             resolver: self.config.resolver.clone(),
+             bundle: self.bundle.clone(),
+             crl: self.config.crl.clone(),
+-            bind_host: self.config.bind_host.clone(),
+-            // Dynamic ports: each per-player receiver binds OS-assigned ports.
+-            cast_port: 0,
+-            eureka_http_port: 0,
+-            eureka_https_port: 0,
++            bind_host,
++            cast_port,
++            eureka_http_port,
++            eureka_https_port,
+             advertise_mdns: self.config.advertise_mdns,
+         };
+ 
+@@ -355,6 +371,20 @@ fn player_device_id(installation_id: &uuid::Uuid, player_id: &str) -> String {
+     uuid::Uuid::new_v5(installation_id, player_id.as_bytes()).to_string()
+ }
+ 
++/// Whether the well-known Cast/Eureka ports can be bound right now. The
++/// listeners are bound and immediately dropped, so the real receiver binds
++/// them again microseconds later.
++fn well_known_ports_free(bind_host: &str) -> bool {
++    [8009u16, 8008, 8443].iter().all(|port| {
++        std::net::TcpListener::bind((bind_host, *port))
++            .map(|listener| {
++                drop(listener);
++                true
++            })
++            .unwrap_or(false)
++    })
++}
++
+ fn unix_now() -> i64 {
+     std::time::SystemTime::now()
+         .duration_since(std::time::UNIX_EPOCH)
