@@ -455,3 +455,23 @@ daemon en parallèle :
   pour les reprises MDX, et comparaison de notre `mdxSessionStatus`
   avec celui d'un vrai receiver pour les champs de corrélation
   (`requestId` echo — cf. cast-audio-receiver-lab dev24/dev25).
+
+## 16. Écho du requestId MDX — vibecast-v0.2.2-dmr8 (branche de test)
+
+Piste issue du diagnostic §15 (cf. cast-audio-receiver-lab dev24/dev25) :
+les senders corèlent la réponse `mdxSessionStatus`/`loungeToken` avec
+leur requête via le `requestId` optionnel, et ignorent une réponse
+« non sollicitée » qui ne le porte pas. Le mobile actuel n'envoie pas
+de `requestId`, mais YTM desktop (Chrome) oui, et les versions
+futures du sender mobile pourraient l'exiger.
+
+Le patch dmr8 fait précisément ça : `getMdxSessionStatus` et
+`getLoungeToken` voient leur `requestId` échoé au niveau racine de la
+réponse (absent de la requête = réponse sans le champ, comportement
+inchangé ; le statut non sollicité au CONNECT du sender reste sans
+requestId, comme un vrai receiver). Test unitaire ajouté sur l'écho.
+
+À valider sur le poste de dev avant tout merge : déploiement du binaire
+construit localement (v0.2.2+dmr8), reconnexion YTM (idéal : après une
+coupure Wi-Fi, le scénario §15), puis merge → workflow vibecast.yml
+(version 0.2.2-dmr8) → release 3 architectures.
