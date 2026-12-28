@@ -400,3 +400,29 @@ contiguës (773, jusqu'en déc 2030), le daemon sert la fenêtre du
 jour et sa signature précalculée vérifie (SHA-256 du DER servi) ;
 l'identité device (donneur Chromecast Audio, 2014-2034) n'est pas
 dans la CRL Google actuelle.
+
+## 14. mDNS mono-adresse — vibecast-v0.2.2-dmr7
+
+Diagnostic du poste de dev (logcat du téléphone pendant une connexion
+YTM, en parallèle de la trace du daemon) : le `MdnsDiscoveryManager`
+d'Android loggait ~96 `Error while decoding multicast packet` en trois
+minutes, au moment même où le daemon répondait aux requêtes mDNS.
+Cause identifiée : l'annonce vibecast publiait **toutes** les adresses
+de l'hôte (`enable_addr_auto`) — bridges docker (`172.17.0.1` en tête
+des enregistrements A !), loopback, link-locals — soit des réponses à
+19 enregistrements additionnels (836 octets), là où un vrai Chromecast
+annonce une seule adresse et ~370 octets.
+
+Le patch dmr7 limite l'annonce à **l'adresse LAN primaire** : choix par
+la table de routage (socket UDP `connect(2)` vers TEST-NET-1, aucun
+paquet émis), sans `enable_addr_auto`. Sans IPv4 routable (sandbox
+sans réseau), retour à l'ancien comportement. Aucun autre changement
+du profil dmr5 (ca=463365, eureka v8) : le dmr6 ayant cassé YTM, ce
+correctif est volontairement minimal.
+
+Tests : workspace complet vert (45 suites) dans le worktree ; le patch
+s'applique proprement sur v0.2.2 vierge.
+
+Contexte noté au passage : le téléphone de test tourne un GMS patché
+ReVanced (`app.revanced.android.gms`) — pile Cast non standard, qui
+peut contribuer aux « premières connexions difficiles ».

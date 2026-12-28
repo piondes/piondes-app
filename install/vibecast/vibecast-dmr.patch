@@ -373,7 +373,7 @@ index 159f8f0..8eaa743 100644
              extended_status: Some(ExtendedStatus {
                  player_state: LOADING_PLAYER_STATE.to_string(),
 diff --git a/crates/vibecast-core/src/hub.rs b/crates/vibecast-core/src/hub.rs
-index 508c583..e7032b9 100644
+index 508c583..cc3ec47 100644
 --- a/crates/vibecast-core/src/hub.rs
 +++ b/crates/vibecast-core/src/hub.rs
 @@ -267,6 +267,11 @@ struct Session {
@@ -434,7 +434,7 @@ index 508c583..e7032b9 100644
                  }
              },
              ns::RECEIVER => self.handle_receiver(conn_id, &source, payload).await,
-@@ -487,9 +496,28 @@ impl DeviceHub {
+@@ -487,9 +496,27 @@ impl DeviceHub {
                  self.broadcast(RECEIVER_0, ns::RECEIVER, &response).await;
              }
              ReceiverRequest::SetVolume(r) => {
@@ -455,15 +455,14 @@ index 508c583..e7032b9 100644
 +                }
                  let response = self.receiver_status(r.request_id);
                  self.broadcast(RECEIVER_0, ns::RECEIVER, &response).await;
-+                let session_ids: Vec<String> =
-+                    self.sessions.keys().cloned().collect();
++                let session_ids: Vec<String> = self.sessions.keys().cloned().collect();
 +                for session_id in &session_ids {
 +                    self.notify_app(session_id).await;
 +                }
              }
          }
      }
-@@ -629,6 +657,8 @@ impl DeviceHub {
+@@ -629,6 +656,8 @@ impl DeviceHub {
              ctx,
              coordinator: Coordinator::new(self.volume.clone()),
              jobs: jobs_tx,
@@ -472,7 +471,7 @@ index 508c583..e7032b9 100644
          };
          self.sessions.insert(session_id, session);
  
-@@ -656,7 +686,7 @@ impl DeviceHub {
+@@ -656,7 +685,7 @@ impl DeviceHub {
          let ctx = self.callback_context(&session, None);
          let _ = session.jobs.send(AppJob::Stop { ctx }).await;
          self.subscriptions
@@ -481,7 +480,7 @@ index 508c583..e7032b9 100644
      }
  
      fn receiver_status(&self, request_id: i64) -> ReceiverStatusResponse {
-@@ -666,8 +696,8 @@ impl DeviceHub {
+@@ -666,8 +695,8 @@ impl DeviceHub {
              .map(|(session_id, session)| {
                  let sender_connected = self
                      .subscriptions
@@ -492,7 +491,7 @@ index 508c583..e7032b9 100644
                  ApplicationStatus {
                      app_id: session.app_id.clone(),
                      display_name: session.display_name.clone(),
-@@ -713,7 +743,7 @@ impl DeviceHub {
+@@ -713,7 +742,7 @@ impl DeviceHub {
              ns::CONNECTION => match serde_json::from_value::<ConnectionMessage>(payload) {
                  Ok(ConnectionMessage::Connect(_)) => {
                      self.subscriptions
@@ -501,17 +500,16 @@ index 508c583..e7032b9 100644
                      let (ctx, response, jobs) = match self.sessions.get(&transport) {
                          Some(session) => (
                              self.callback_context(session, Some((conn_id, source.clone()))),
-@@ -732,7 +762,8 @@ impl DeviceHub {
+@@ -732,7 +761,7 @@ impl DeviceHub {
                          .await;
                  }
                  _ => {
 -                    self.subscriptions.remove(&(conn_id, source));
-+                    self.subscriptions
-+                        .remove(&(conn_id, source, transport));
++                    self.subscriptions.remove(&(conn_id, source, transport));
                  }
              },
              ns::MEDIA => {
-@@ -765,6 +796,10 @@ impl DeviceHub {
+@@ -765,6 +794,10 @@ impl DeviceHub {
          source: &str,
          payload: serde_json::Value,
      ) {
@@ -522,7 +520,7 @@ index 508c583..e7032b9 100644
          let request = match serde_json::from_value::<MediaRequest>(payload.clone()) {
              Ok(request) => request,
              Err(_) => {
-@@ -779,7 +814,15 @@ impl DeviceHub {
+@@ -779,7 +812,15 @@ impl DeviceHub {
          };
  
          match request {
@@ -539,7 +537,7 @@ index 508c583..e7032b9 100644
              MediaRequest::Play(r) => {
                  tracing::debug!(session_id = %transport, request_id = r.request_id, "PLAY");
                  self.play(transport, r.request_id).await;
-@@ -830,7 +873,12 @@ impl DeviceHub {
+@@ -830,7 +871,12 @@ impl DeviceHub {
                  }
              }
              MediaRequest::QueueGetItemIds(r) => {
@@ -552,7 +550,7 @@ index 508c583..e7032b9 100644
                      Some(session)
                          if session.coordinator.current_media.is_some()
                              && session.coordinator.player_state != PlayerState::Idle =>
-@@ -844,10 +892,124 @@ impl DeviceHub {
+@@ -844,10 +890,124 @@ impl DeviceHub {
                      .await;
              }
              MediaRequest::QueueLoad(r) => {
@@ -681,7 +679,7 @@ index 508c583..e7032b9 100644
              }
          }
      }
-@@ -1193,6 +1355,11 @@ impl DeviceHub {
+@@ -1193,6 +1353,11 @@ impl DeviceHub {
                      idle_reason,
                  )
                  .await;
@@ -693,7 +691,7 @@ index 508c583..e7032b9 100644
              }
              PlayerReport::Error { code, message, .. } => {
                  tracing::warn!(session = %session_id, %code, %message, "player error");
-@@ -1219,6 +1386,47 @@ impl DeviceHub {
+@@ -1219,6 +1384,47 @@ impl DeviceHub {
          }
      }
  
@@ -741,7 +739,7 @@ index 508c583..e7032b9 100644
      async fn apply_state(
          &mut self,
          session_id: &str,
-@@ -1259,8 +1467,8 @@ impl DeviceHub {
+@@ -1259,8 +1465,8 @@ impl DeviceHub {
          let connection_ids: HashSet<u64> = self
              .subscriptions
              .iter()
@@ -752,7 +750,7 @@ index 508c583..e7032b9 100644
              .collect();
          connection_ids
              .iter()
-@@ -1345,8 +1553,8 @@ impl DeviceHub {
+@@ -1345,8 +1551,8 @@ impl DeviceHub {
          let connection_ids: HashSet<u64> = self
              .subscriptions
              .iter()
@@ -831,6 +829,79 @@ index 75fd24a..2e233ed 100644
 +        PlayerCommand::Volume { level, .. } if *level == 0.5
 +    )));
 +}
+diff --git a/crates/vibecast-discovery/src/mdns.rs b/crates/vibecast-discovery/src/mdns.rs
+index 978505e..c51c118 100644
+--- a/crates/vibecast-discovery/src/mdns.rs
++++ b/crates/vibecast-discovery/src/mdns.rs
+@@ -208,21 +208,58 @@ impl CastAdvertisement {
+ }
+ 
+ /// Build the mDNS `ServiceInfo` for the base `_googlecast._tcp` service.
++///
++/// Like a real Cast device, the advertisement carries **one** address: the
++/// host's primary LAN IPv4 (picked the way an outbound connection would be
++/// routed — no packet is sent, `connect(2)` on a UDP socket only selects the
++/// interface). A receiver behind docker bridges, VPNs and loopback aliases
++/// would otherwise publish every interface address in its A/AAAA records;
++/// senders resolving the first record then reach for an unreachable address
++/// and Android's NsdService logs `Error while decoding multicast packet`
++/// storms on the oversized responses. When no routed IPv4 exists (no
++/// network, restricted sandbox), fall back to the historical behavior of
++/// advertising every local address.
+ #[cfg(feature = "mdns")]
+ fn service_info(advertisement: &CastAdvertisement) -> Result<mdns_sd::ServiceInfo, DiscoveryError> {
+-    let info = mdns_sd::ServiceInfo::new(
+-        SERVICE_TYPE,
+-        &advertisement.instance,
+-        &advertisement.server,
+-        "",
+-        advertisement.port,
+-        advertisement.txt.as_map(),
+-    )
+-    .map_err(|e| DiscoveryError::Mdns(e.to_string()))?
+-    .enable_addr_auto();
++    let info = match primary_lan_ipv4() {
++        Some(ip) => mdns_sd::ServiceInfo::new(
++            SERVICE_TYPE,
++            &advertisement.instance,
++            &advertisement.server,
++            &ip.to_string(),
++            advertisement.port,
++            advertisement.txt.as_map(),
++        )
++        .map_err(|e| DiscoveryError::Mdns(e.to_string()))?,
++        None => mdns_sd::ServiceInfo::new(
++            SERVICE_TYPE,
++            &advertisement.instance,
++            &advertisement.server,
++            "",
++            advertisement.port,
++            advertisement.txt.as_map(),
++        )
++        .map_err(|e| DiscoveryError::Mdns(e.to_string()))?
++        .enable_addr_auto(),
++    };
+     Ok(info)
+ }
+ 
++/// The host's primary LAN IPv4 address, from the routing table.
++#[cfg(feature = "mdns")]
++fn primary_lan_ipv4() -> Option<std::net::Ipv4Addr> {
++    use std::net::{Ipv4Addr, SocketAddrV4};
++    // TEST-NET-1 (RFC 5737): routed like any public address, never reachable.
++    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
++    socket
++        .connect(SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 1), 9))
++        .ok()?;
++    match socket.local_addr().ok()? {
++        std::net::SocketAddr::V4(addr) => Some(*addr.ip()),
++        _ => None,
++    }
++}
++
+ /// A live mDNS responder announcing a [`CastAdvertisement`] over multicast DNS.
+ ///
+ /// Only available with the `mdns` cargo feature. Dropping it stops advertising.
 diff --git a/crates/vibecast-messages/src/lib.rs b/crates/vibecast-messages/src/lib.rs
 index 164f86a..5706762 100644
 --- a/crates/vibecast-messages/src/lib.rs
@@ -972,7 +1043,7 @@ index c243d93..9d53b28 100644
  }
  
 diff --git a/crates/vibecast-platform/src/manager.rs b/crates/vibecast-platform/src/manager.rs
-index 2c67039..766f29e 100644
+index 2c67039..38ffb71 100644
 --- a/crates/vibecast-platform/src/manager.rs
 +++ b/crates/vibecast-platform/src/manager.rs
 @@ -173,6 +173,23 @@ impl PlayerManager {
@@ -985,16 +1056,16 @@ index 2c67039..766f29e 100644
 +        // OS-assigned port that changes on every daemon restart breaks
 +        // reconnects from cached devices. Fall back to OS-assigned ports
 +        // when another player already holds them.
-+        let (cast_port, eureka_http_port, eureka_https_port) =
-+            if well_known_ports_free(&bind_host) {
-+                (8009, 8008, 8443)
-+            } else {
-+                tracing::warn!(
-+                    player_id = %player_id,
-+                    "well-known cast ports (8009/8008/8443) unavailable, using OS-assigned ports"
-+                );
-+                (0, 0, 0)
-+            };
++        let (cast_port, eureka_http_port, eureka_https_port) = if well_known_ports_free(&bind_host)
++        {
++            (8009, 8008, 8443)
++        } else {
++            tracing::warn!(
++                player_id = %player_id,
++                "well-known cast ports (8009/8008/8443) unavailable, using OS-assigned ports"
++            );
++            (0, 0, 0)
++        };
 +
          let params = ReceiverParams {
              identity: DeviceIdentity::new(
