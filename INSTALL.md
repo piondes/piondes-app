@@ -203,7 +203,12 @@ The playbook performs, in order:
    user-provided, see `plans/CAST_CERTS.md` in the repository), then
    cast YouTube or a podcast/radio app (Podcast Addict and Radio
    France, validated — with queue navigation) from a phone or desktop
-   browser.
+   browser. **Sender limitation**: genuine Google-certified Android
+   phones cryptographically verify the Cast device-auth challenge and
+   reject third-party receivers (no Google device private key — see
+   `plans/CAST_PLAN.md` §17), so they never list the Pi; use Bluetooth
+   A2DP from those. Validated senders: desktop Chrome and
+   de-Googled/patched-GMS phones (ReVanced, microG).
 
 ### 2.4 Control: UNDOK and AI agents (MCP)
 
