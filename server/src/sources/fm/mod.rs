@@ -335,8 +335,12 @@ impl FmManager {
             })?;
         let rtl_stdout: ChildStdout = rtl_fm.stdout.take().expect("stdout piped");
 
-        // pw-play : PCM brut s16 stéréo 48 kHz sur stdin.
+        // pw-play : PCM brut s16 stéréo 48 kHz sur stdin. `--raw` est
+        // indispensable : sans lui, pw-play passe l'entrée à libsndfile
+        // qui échoue sur un flux sans en-tête (« Format not recognised »)
+        // et meurt aussitôt — le pump voit alors un broken pipe.
         let mut player = Command::new(&player_path)
+            .arg("--raw")
             .arg("--format")
             .arg("s16")
             .arg("--rate")
