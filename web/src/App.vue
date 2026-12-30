@@ -279,6 +279,7 @@ onUnmounted(() => {
               :aria-expanded="switcherOpen"
               @click="openSwitcher"
             >
+              <img src="/icons/inconpiondes.png" alt="" class="h-4 w-4 shrink-0 rounded-[5px]" aria-hidden="true" />
               <span class="min-w-0 max-w-36 truncate sm:max-w-none">PiOndes<template v-if="roomLabel"> · {{ roomLabel }}</template></span>
               <svg viewBox="0 0 24 24" class="h-3.5 w-3.5 shrink-0 text-slate-500" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
             </button>
