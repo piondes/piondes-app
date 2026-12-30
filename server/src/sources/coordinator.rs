@@ -381,7 +381,17 @@ async fn stop_others(managers: &Managers, active: SourceKind) {
         managers.spotify.pause_if_playing().await;
     }
     if active != SourceKind::Dab {
-        managers.dab.stop_playback().await;
+        // La FM partage le dongle RTL-SDR avec le DAB+ : seul `stop()`
+        // relâche le dongle (welle-cli tué, scan annulé). `stop_playback()`
+        // ne coupe que mpv et laisserait welle-cli propriétaire du dongle —
+        // le `rtl_fm` de la FM échouerait alors avec « dongle absent ou
+        // occupé ». Pour les autres sources, la réception DAB+ peut rester
+        // accordée (reprise rapide) : seul le flux est coupé.
+        if active == SourceKind::Fm {
+            managers.dab.stop().await;
+        } else {
+            managers.dab.stop_playback().await;
+        }
     }
     if active != SourceKind::Fm {
         managers.fm.stop().await;
