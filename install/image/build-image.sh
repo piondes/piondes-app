@@ -242,7 +242,7 @@ apt-get update
 # Pile audio et runtime (liste du playbook, INSTALL_FR.md §4.1) —
 # rtl-sdr apporte rtl_fm et rtl_power (radio FM).
 apt-get install -y --no-install-recommends \\
-  pipewire pipewire-alsa pipewire-pulse wireplumber libspa-0.2-bluetooth \\
+  pipewire pipewire-alsa pipewire-pulse wireplumber pulseaudio-utils libspa-0.2-bluetooth \\
   rfkill mpv bluez avahi-daemon curl git ca-certificates xxd plocate \\
   rtl-sdr libsndfile1
 # Dépendances de compilation de welle-cli et shairport-sync
