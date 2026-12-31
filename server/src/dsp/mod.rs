@@ -1116,7 +1116,26 @@ impl DspManager {
         };
         if let Err(err) = crate::audio::set_global_volume(percent, sink.as_deref()).await {
             tracing::warn!(error = %err, "volume global non réappliqué après restart");
+            // Le DAC mémorisé a pu disparaître : au boot, WirePlumber
+            // recrée le sink matériel sous un autre nom (renégociation
+            // de profil, ex. « …stereo » → « …stereo-fallback »). On
+            // oublie la cible et on retente sur le DAC courant.
+            self.forget_target().await;
+            let sink = match self.volume_sink().await {
+                Some(sink) => Some(sink),
+                None => self.multiroom.output_sink().await,
+            };
+            if let Err(err) = crate::audio::set_global_volume(percent, sink.as_deref()).await {
+                tracing::warn!(error = %err, "volume global non réappliqué (DAC courant)");
+            }
         }
+    }
+
+    /// Oublie le DAC mémorisé : la prochaine résolution du sink de
+    /// volume repart du sink matériel réel de la session (utile quand
+    /// WirePlumber a recréé le nœud sous un autre nom au boot).
+    pub async fn forget_target(&self) {
+        *self.target.lock().await = None;
     }
 
     // --- Presets : sauvegarde, application, suppression ---
