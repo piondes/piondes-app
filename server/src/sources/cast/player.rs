@@ -533,7 +533,14 @@ pub fn mpv_args(
         "--network-timeout=15".into(),
     ];
     for (name, value) in headers {
-        args.push(format!("--http-header-fields={name}: {value}"));
+        // User-Agent a son option dédiée : via --http-header-fields il
+        // doublerait l'agent par défaut de mpv (« libmpv »), que certains
+        // CDN (googlevideo) refusent d'un 403.
+        if name.eq_ignore_ascii_case("user-agent") {
+            args.push(format!("--user-agent={value}"));
+        } else {
+            args.push(format!("--http-header-fields={name}: {value}"));
+        }
     }
     if let Some(title) = title.filter(|title| !title.is_empty()) {
         // Un seul argument argv : le titre ne peut pas être interprété
@@ -605,6 +612,35 @@ mod tests {
         assert!(!args
             .iter()
             .any(|arg| arg.starts_with("--force-media-title=")));
+    }
+
+    #[test]
+    fn mpv_args_user_agent_gets_its_own_flag() {
+        let args = mpv_args(
+            Path::new("/s"),
+            "https://x",
+            0.0,
+            None,
+            &[
+                ("User-Agent".to_string(), "Mozilla/5.0 (test)".to_string()),
+                ("Authorization".to_string(), "Bearer abc".to_string()),
+            ],
+        );
+        assert!(args.contains(&"--user-agent=Mozilla/5.0 (test)".to_string()));
+        // Jamais de doublon d'agent via --http-header-fields.
+        assert!(!args
+            .iter()
+            .any(|arg| arg.starts_with("--http-header-fields=User-Agent")));
+        assert!(args.contains(&"--http-header-fields=Authorization: Bearer abc".to_string()));
+        // Insensible à la casse du nom d'en-tête.
+        let args = mpv_args(
+            Path::new("/s"),
+            "https://x",
+            0.0,
+            None,
+            &[("user-agent".to_string(), "PiOndes/1".to_string())],
+        );
+        assert!(args.contains(&"--user-agent=PiOndes/1".to_string()));
     }
 
     #[test]

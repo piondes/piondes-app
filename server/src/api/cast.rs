@@ -44,6 +44,16 @@ pub struct CastSettingsRequest {
     /// Nom annoncé sur le réseau Cast (vide = hostname). Le renommage
     /// relance le daemon (le nom est lu à l'enregistrement du joueur).
     pub device_name: Option<String>,
+    /// Grâce de reconnexion (s) pour un sender disparu sans CLOSE
+    /// (0-3600). Relance le daemon.
+    pub sender_grace_secs: Option<f64>,
+    /// Grâce étendue (s) pour les apps média — podcasts, radios (0-3600).
+    pub media_grace_secs: Option<f64>,
+    /// Ids d'apps Cast supplémentaires servis par le Default Media
+    /// Receiver (8 caractères hexadécimaux majuscules).
+    pub dmr_app_ids: Option<Vec<String>>,
+    /// Annoncer aussi l'alias « {nom} speaker » (profil complet).
+    pub alias_enabled: Option<bool>,
 }
 
 #[utoipa::path(
@@ -60,6 +70,35 @@ pub(crate) async fn cast_settings(
     State(state): State<AppState>,
     Json(request): Json<CastSettingsRequest>,
 ) -> Result<Json<CastStatus>, ApiError> {
+    // Validation avant toute écriture : valeurs bornées, ids
+    // strictement formés (8 hex majuscules — refusés aussi par vibecast
+    // au démarrage).
+    for (label, value) in [
+        ("sender_grace_secs", request.sender_grace_secs),
+        ("media_grace_secs", request.media_grace_secs),
+    ] {
+        if let Some(value) = value {
+            if !value.is_finite() || !(0.0..=3600.0).contains(&value) {
+                return Err(ApiError::Invalid(format!(
+                    "{label} doit être entre 0 et 3600 secondes"
+                )));
+            }
+        }
+    }
+    if let Some(ids) = &request.dmr_app_ids {
+        for id in ids {
+            let id = id.trim();
+            if id.len() != 8
+                || !id
+                    .chars()
+                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_lowercase())
+            {
+                return Err(ApiError::Invalid(format!(
+                    "id d'app Cast invalide : {id:?} (8 caractères hexadécimaux majuscules attendus)"
+                )));
+            }
+        }
+    }
     {
         let mut config = state.config.write().await;
         if let Some(enabled) = request.enabled {
@@ -67,6 +106,18 @@ pub(crate) async fn cast_settings(
         }
         if let Some(name) = request.device_name.as_deref() {
             config.cast_device_name = name.trim().to_string();
+        }
+        if let Some(secs) = request.sender_grace_secs {
+            config.cast_sender_grace_secs = secs;
+        }
+        if let Some(secs) = request.media_grace_secs {
+            config.cast_media_grace_secs = secs;
+        }
+        if let Some(ids) = &request.dmr_app_ids {
+            config.cast_dmr_app_ids = ids.iter().map(|id| id.trim().to_string()).collect();
+        }
+        if let Some(alias_enabled) = request.alias_enabled {
+            config.cast_alias_enabled = alias_enabled;
         }
         config
             .save(&state.config_path)

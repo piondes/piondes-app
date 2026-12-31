@@ -693,3 +693,172 @@ mpv tel quel.
 
 **P11 — réponses d'état.** `seek`/`volume` répondent l'état **observé**
 (PAUSED si mpv est en pause), plus une constante PLAYING.
+
+## §22. Sprint 3 du durcissement — décisions côté patch (31 déc., dmr11)
+
+- **Grâce média 120 s (décision mainteneur)** : les apps DMR (podcasts,
+  radios) reçoivent une grâce de reconnexion étendue, 120 s par défaut,
+  indépendante de la grâce standard (10 s) — le téléphone qui quitte le
+  Wi-Fi n'arrête plus la lecture. Configurable : `[receiver]` du
+  config.toml vibecast, options `--sender-grace-secs`/`--media-grace-secs`,
+  et côté PiOndes `cast_sender_grace_secs`/`cast_media_grace_secs` (IHM
+  Cast, « Réglages avancés »).
+- **Alias (décision mainteneur : conserver + option)** : le nom
+  « {nom} speaker » reste, avec une option de désactivation
+  (`--no-alias`, `cast_alias_enabled`). DEVICE_INFO reste unique —
+  limite documentée §18 inchangée.
+- **TLS (V9, analyse)** : rustls 0.23 choisit son groupe d'échange par
+  `NamedGroup::rank()`, où les groupes hybrides post-quantiques sont
+  TOUJOURS préférés (rang 0 vs 2) — indépendant de l'ordre de
+  `kx_groups`. Le repli « hybride en dernier » du plan S3.9 est donc
+  impossible : groupes classiques conservés, preuve en commentaire
+  dans `vibecast-security/src/tls.rs`.
+- **Série de patchs** : le monolithe est découpé en
+  `install/vibecast/patches/0001..0012` (équivalence vérifiée par
+  `write-tree` identique sur un clone vierge de v0.2.2) ; l'ancien
+  `vibecast-dmr.patch` reste le temps de la validation terrain (S5),
+  puis sera supprimé. 0011 = redaction des payloads en `trace` ;
+  0012 = le lot dmr11 (grâces, ids d'apps extensibles, item_id de la
+  file, repeatMode, mDNS qui suit les changements d'IP, robustesse
+  try_send/Stop).
+- **Volume remonté au sender** : toujours impossible (PlayerReport =
+  State/Error uniquement, cf. §21) — piste future côté patch si un cas
+  d'usage réel apparaît.
+
+## §23. Validation terrain S5 (31 déc., Salon .180, dmr11) — confirmation empirique de P6
+
+Deux symptômes remontés par le mainteneur après le déploiement de dmr11
+(existaient avant dmr11) :
+1. certaines chansons « vont directement à la fin » ;
+2. deuxième chanson d'une file : aucun son, le sender affiche
+   pourtant « en lecture ».
+
+Diagnostic sur le Pi (journal debug `piondes::process` + reproduction
+pychromecast avec WAV servis sur le LAN) : **le hook `ytdl_hook` de
+mpv intercepte toute URL quand `yt-dlp` est dans le PATH** (paquet
+système `/usr/bin/yt-dlp` présent sur le Salon, absent de la Cuisine).
+yt-dlp refuse l'URL (« Unsupported URL »), mpv abandonne le chargement
+(`Failed to recognize file format`, exit 2) — le DMR avait déjà
+répondu PLAYING au sender : lecture affichée, aucun son. La variance
+entre chansons vient de la forme de l'URL fournie par le provider et
+du temps de démarrage de yt-dlp (2–5 s) : le mpv tué avant la fin du
+processus yt-dlp passe pour une lecture normale.
+
+- Mitigation immédiate appliquée au Salon : `~/.config/mpv/mpv.conf` →
+  `ytdl=no` (lu par le lecteur Cast déployé, qui ne passe pas encore
+  `--no-config`). Reproduit et validé : file de 2 éléments enchaînée,
+  position/durée rapportées au sender, flux mpv visible dans
+  PipeWire, plus aucun exit 2.
+- Correctif définitif : S1.6 (PR #151) `--ytdl=no --no-config` —
+  dès que la pile sera déployée, le mpv.conf devient inutile.
+- Rien dans PiOndes n'utilise yt-dlp : envisager de ne pas
+  l'embarquer dans l'image, ou l'y laisser (inoffensif avec --ytdl=no).
+- Nota : `RUST_LOG=info,piondes::process=debug` ajouté à l'unité
+  systemd du Salon pour la matrice de validation (stderr mpv visible
+  dans le journal) — à retirer après S5.
+
+## §24. Silence après reboot : config.volume écrasé à 0 au démarrage (31 déc., cause racine)
+
+Symptôme (Salon .180, remonté pendant S5) : après un reboot du Pi,
+aucun son ; redémarrer piondes semblait suffire. Diagnostic par
+backtrace (`std::backtrace` temporaire dans `Config::save`, activée
+par `PIONDES_TRACE_SAVE=1` — instrumentation retirée) :
+
+- `spawn_volume_applier` (S2.4/S2.5) consommait un `tokio::sync::watch`
+  né avec `CastVolumeUpdate::default()` (`percent = 0`) ; `last_applied`
+  démarrait à `None`, donc la **valeur initiale du canal** était
+  traitée comme une demande du sender : à chaque démarrage du serveur,
+  le hook persistait `config.volume = 0` (seul champ modifié, constaté
+  par diff config/.bak) et appliquait 0 au DAC. La config empoisonnée
+  était rechargée au boot suivant → silence persistant.
+- La valeur « volume global appliqué percent=N » du journal est
+  trompeuse : la tâche audio lit `config.volume` AVANT l'écriture du
+  hook (tâches concurrentes).
+
+Correctif (PR S4-cablage) : la boucle d'application ne réagit qu'aux
+vrais envois (`rx.changed()`), jamais à la valeur initiale ; un
+« volume 0 » explicite du sender reste appliqué (test
+`volume_valeur_initiale_pas_appliquee_au_hook`). Validé sur .180 :
+config à 37 → restart → config 37 ; reboot complet → DAC à 37 %,
+`volume global appliqué percent=37`, DSP actif.
+
+Complément (même enquête) : au boot, WirePlumber recrée le DAC sous un
+autre nom (`…stereo` → `…stereo-fallback`) ; `reapply_volume` et le
+surveilleur audio oublient désormais la cible mémorisée après échecs
+répétés (`DspManager::forget_target`) et re-résolvent le DAC réel.
+
+Complément §24 (même journée) : le silence après reboot avait une
+DEUXIÈME cause, camillaDSP cette fois — la résolution de cible au boot
+(`resolve_camilla_target`) tournait avant que le sink DAC existe
+(« …stereo-fallback » créé quelques secondes après le service) et
+retombait sur la sentinelle « auto » : le YAML généré ne sortait
+nulle part, les sources étaient routées dans `piondes_camilla_in` et
+le flux mourait dans le sink virtuel (Soloist en lecture, DAC
+SUSPENDED). L'activation attend désormais le sink réel (30 s max)
+et refuse sinon — le son sort non filtré sur le DAC par défaut
+(`CamillaError::NoHardwareSink`). Validé par reboot complet sur .180 :
+cible résolue en ~4 s, flux CamillaDSP sur le DAC, volume 89 appliqué.
+
+## §25. Radio France et volume YTM — deux régressions S5 (31 déc., dmr14)
+
+**Radio France (cast cassé)** : le préchauffage CDN introduit pour les
+jetons googlevideo s'appliquait à TOUTES les URL. Les flux Radio
+France ne passent jamais la sonde (en-têtes requis / géoblocage) : 75 s
+d'attente puis « tentative quand même », pendant que le sender
+abandonnait (LOAD sans réponse utile). Correctif : `needs_warm_up()`
+ne retient que `*.googlevideo.com` ; toute autre source démarre mpv
+immédiatement.
+
+**Volume YouTube Music (slider à 0, pas de réglage)** : le protocole
+lounge de l'app YouTube répondait `getVolume` par un 100 codé en dur
+et **ignorait `setVolume`** — le slider YTM (qui pilote le lounge, pas
+le namespace receiver) restait à 0 et ne changeait rien. Correctif
+(patch 0015) : `setVolume` (volume 0-100, mute optionnel) est résolu
+contre le dernier état connu, écho `onVolumeChanged` avec les vraies
+valeurs, et route vers le volume device du hub — même chemin que
+SET_VOLUME du namespace receiver (miroir des sessions, commande
+PlayerCommand::Volume au pont → hook piondes → volume global,
+config persistée). `getVolume` répond l'état mémorisé. Limite
+connue : un volume changé par le slider système Android (receiver)
+n'est pas repoussé au lounge — l'app YTM le verra au prochain
+setVolume.
+
+Binaires de test déployés sur .180 et .38 : vibecast dmr14 (série
+0015) + piondes (préchauffage). Découverte mDNS vérifiée (4 appareils).
+
+Complément §25 (suite, même journée) — volume YTM, l'enquête complète :
+
+- Le RECEIVER_STATUS sortant est correct (`controlType:
+  "attenuation"`, level, stepInterval) ; Podcast Addict et pychromecast
+  pilotent le volume sans problème. YTM **interroge** le lounge
+  (`getVolume` → `onVolumeChanged volume=100`) mais son slider n'émet
+  RIEN (ni lounge, ni receiver) quand on le déplace, et les touches
+  physiques n'ouvrent même pas d'overlay.
+- **Le volume YTM fonctionne sur le profil principal (audio, ca
+  199428) et échoue sur l'alias « speaker » (ca 463365)** : l'alias
+  annonce un UUID différent (md5 du device id) mais le récepteur répond
+  toujours l'UUID primaire dans GET_DEVICE_INFO — le client lie son
+  contrôle de volume à un appareil fantôme. Non réparable sans un
+  second listener TLS/port dédié à l'alias (refusé : état dupliqué).
+  Usage : YTM → profil principal ; Radio France → alias.
+- Deux bugs trouvés en cours de route, corrigés :
+  1. vibecast loggait sur **stdout** (jeté par piondes, `Stdio::null`)
+     — patch 0016 : logs sur stderr, désormais pompés dans le journal.
+  2. La pompe stderr de piondes lisait `read(&mut Vec vidé)` = slice
+     nulle → Ok(0) → tâche sortie → pipe fermé → tout enfant qui écrit
+     sur stderr meurt en EPIPE (exit 101). `read_buf` corrige ; les
+     anciens binaires (stdout) masquaient le bug.
+
+## §26. Alias : même UUID que le primaire (dmr14, patch 0017)
+
+Décision mainteneur (31 déc., après validation terrain) : l'alias
+« {nom} speaker » annonce désormais le MÊME device id que le primaire
+(même `bs`/`cd` — même appareil, même certificat) et reste un service
+mDNS distinct via un nom d'instance suffixé
+(`with_instance_suffix("-speaker")`). Motivation : `GET_DEVICE_INFO`
+répond toujours l'UUID primaire — les senders qui lient leur contrôle
+de volume sur l'id annoncé (YTM sur l'alias) voyaient un appareil
+fantôme (slider 0, touches mortes). Validé : volume YTM sur les deux
+profils, Radio France liste toujours l'alias (ca=463365), Chrome garde
+les deux entrées. Limite documentée : un client qui dédupliquerait par
+id fusionnerait les deux profils — accepté.

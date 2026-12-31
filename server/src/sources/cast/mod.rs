@@ -106,6 +106,14 @@ pub struct CastStatus {
     pub connected: bool,
     /// État du bundle de certificats de device.
     pub certs: CastCertsState,
+    /// Grâce de reconnexion (s) pour un sender disparu sans CLOSE.
+    pub sender_grace_secs: f64,
+    /// Grâce étendue (s) pour les apps média.
+    pub media_grace_secs: f64,
+    /// Ids d'apps DMR supplémentaires.
+    pub dmr_app_ids: Vec<String>,
+    /// L'alias « speaker » est-il annoncé ?
+    pub alias_enabled: bool,
     /// Session en cours (média en lecture ou en pause).
     pub session: Option<CastSession>,
     /// Nom annoncé sur le réseau (configuration ou hostname).
@@ -136,6 +144,11 @@ pub struct CastManager {
     /// Identifiant de session pour lequel un rapport IDLE est dû
     /// (arrêt demandé hors du pont : exclusivité, veille UNDOK).
     pending_idle: Mutex<Option<String>>,
+    /// Un `load` est en cours de préchauffage (l'URL attend son
+    /// activation sur le CDN) ou de lancement : mpv ne tourne pas
+    /// encore, mais la session vit — le tick ne doit pas la déclarer
+    /// morte (IDLE) pendant cette fenêtre.
+    warming: AtomicBool,
     /// Déclenché quand un `load` arrive : coupe les autres sources.
     /// Câblé par main.rs.
     streaming_started_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -197,6 +210,7 @@ impl CastManager {
             last_daemon_spawn: Mutex::new(Instant::now() - Duration::from_secs(10)),
             spawn_backoff: Mutex::new(SPAWN_BACKOFF_MIN),
             pending_idle: Mutex::new(None),
+            warming: AtomicBool::new(false),
             streaming_started_hook: Mutex::new(None),
             volume_hook: Mutex::new(None),
             volume_updates,
@@ -226,19 +240,21 @@ impl CastManager {
         };
         let manager = Arc::clone(self);
         tokio::spawn(async move {
+            // Le canal watch naît avec une valeur par défaut (percent 0,
+            // muet faux) qui n'est pas une demande du sender : ne réagir
+            // qu'aux vrais envois (`changed`), jamais à la valeur
+            // initiale — sinon le hook s'applique une fois à chaque
+            // démarrage et écrase le volume configuré (config.volume
+            // persisté à 0, silence au boot suivant).
             let mut last_applied: Option<CastVolumeUpdate> = None;
             loop {
-                // Attend une valeur non encore appliquée.
-                loop {
-                    let current = *rx.borrow_and_update();
-                    if Some(current) != last_applied {
-                        break;
-                    }
-                    if rx.changed().await.is_err() {
-                        return;
-                    }
+                if rx.changed().await.is_err() {
+                    return;
                 }
                 let value = *rx.borrow_and_update();
+                if Some(value) == last_applied {
+                    continue;
+                }
                 if let Some(hook) = manager.volume_hook.lock().await.clone() {
                     hook(value.percent, value.muted);
                 }
@@ -294,7 +310,16 @@ impl CastManager {
             return;
         }
         let data_dir = self.cast_dir();
-        let port = self.config.read().await.cast_player_port;
+        let (port, sender_grace, media_grace, dmr_ids, alias_enabled) = {
+            let config = self.config.read().await;
+            (
+                config.cast_player_port,
+                config.cast_sender_grace_secs,
+                config.cast_media_grace_secs,
+                config.cast_dmr_app_ids.join(","),
+                config.cast_alias_enabled,
+            )
+        };
         if let Err(err) = ensure_cast_dir(&data_dir) {
             tracing::warn!(error = %err, "Cast : préparation du répertoire de données impossible");
             *self.last_error.write().await = Some(err.to_string());
@@ -309,6 +334,19 @@ impl CastManager {
                     .arg(&data_dir)
                     .arg("--player-port")
                     .arg(port.to_string())
+                    // Réglages du récepteur (patch dmr11) : grâces de
+                    // reconnexion, ids d'apps DMR supplémentaires, alias.
+                    .arg("--sender-grace-secs")
+                    .arg(sender_grace.to_string())
+                    .arg("--media-grace-secs")
+                    .arg(media_grace.to_string());
+                if !dmr_ids.is_empty() {
+                    command.arg("--dmr-app-ids").arg(&dmr_ids);
+                }
+                if !alias_enabled {
+                    command.arg("--no-alias");
+                }
+                command
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null());
                 command
@@ -502,6 +540,76 @@ impl CastManager {
     /// le joueur audio-only, traite les commandes et rapporte l'état
     /// chaque seconde. Retourne quand la connexion tombe (reconnexion
     /// par la boucle `watch`).
+    /// Fenêtre maximale d'attente de l'activation d'une URL fraîche sur
+    /// son CDN (propagation des jetons googlevideo : ~30–60 s observés).
+    const WARM_UP_TIMEOUT: Duration = Duration::from_secs(75);
+    /// Période entre deux sondes d'une URL en cours d'activation.
+    const WARM_UP_PROBE_PERIOD: Duration = Duration::from_secs(3);
+    /// Délai de réponse accordé à chaque sonde.
+    const WARM_UP_PROBE_TIMEOUT: Duration = Duration::from_secs(4);
+
+    /// Une réponse de sonde qui autorise la lecture : succès, plage
+    /// partielle ou redirection (le CDN redirige vers un nœud prêt).
+    fn warm_up_probe_ready(status: u16) -> bool {
+        (200..300).contains(&status) || (300..400).contains(&status)
+    }
+
+    /// Le préchauffage ne concerne que les URL dont les jetons mettent
+    /// du temps à propager sur le CDN (googlevideo : 403 à toute requête
+    /// pendant ~30–60 s après émission). Toute autre source — radio
+    /// internet, podcast, fichier local — répond dès la première sonde
+    /// ou refuse pour une autre raison (en-têtes, géoblocage) : attendre
+    /// 75 s ne ferait que laisser le sender abandonner (Radio France).
+    fn needs_warm_up(url: &str) -> bool {
+        url.contains(".googlevideo.com/")
+    }
+
+    /// Sonde l'URL jusqu'à ce que le CDN la serve. Les URL fraîchement
+    /// émises par certains providers (googlevideo) répondent 403 à toute
+    /// requête tant que le jeton n'a pas propagé (~30–60 s) : lancer mpv
+    /// avant ne peut que le tuer à l'ouverture. Au bout du délai, on
+    /// tente la lecture quand même.
+    async fn warm_up_media(&self, url: &str, headers: &[(String, String)]) {
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return;
+        }
+        let Ok(client) = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::limited(5))
+            .timeout(Self::WARM_UP_PROBE_TIMEOUT)
+            .build()
+        else {
+            return;
+        };
+        let deadline = tokio::time::Instant::now() + Self::WARM_UP_TIMEOUT;
+        let mut attempt = 0u32;
+        loop {
+            attempt += 1;
+            let mut request = client.get(url).header("Range", "bytes=0-0");
+            for (name, value) in headers {
+                request = request.header(name, value);
+            }
+            if let Ok(response) = request.send().await {
+                if Self::warm_up_probe_ready(response.status().as_u16()) {
+                    if attempt > 1 {
+                        tracing::info!(attempt, "Cast : flux activé sur le CDN, lecture");
+                    }
+                    return;
+                }
+            }
+            if tokio::time::Instant::now() >= deadline {
+                tracing::warn!(
+                    attempt,
+                    "Cast : flux jamais activé sur le CDN, tentative de lecture quand même"
+                );
+                return;
+            }
+            if attempt == 1 {
+                tracing::info!("Cast : flux pas encore actif sur le CDN, attente de propagation");
+            }
+            tokio::time::sleep(Self::WARM_UP_PROBE_PERIOD).await;
+        }
+    }
+
     async fn bridge_session(self: &Arc<Self>) {
         let port = self.config.read().await.cast_player_port;
         let name = self.announced_name().await;
@@ -636,18 +744,85 @@ impl CastManager {
                         state: String::from("playing"),
                     });
                 }
-                if let Err(err) = self
-                    .player
-                    .play(&mpv_path, url, start_time, title.as_deref(), &headers)
-                    .await
-                {
-                    tracing::warn!(error = %err, "Cast : lancement de mpv impossible");
-                    self.clear_session().await;
-                    let _ = send_error(sink, &session_id, "LOAD_FAILED", &err.to_string()).await;
-                    return;
-                }
-                if let Some(hook) = self.streaming_started_hook.lock().await.clone() {
-                    hook();
+                // Les jetons de certains CDN (googlevideo) mettent ~30–60 s
+                // à propager après résolution : une URL fraîche répond 403
+                // à toute requête pendant cette fenêtre et mpv mourrait
+                // avant le premier octet. Le préchauffage ne concerne QUE
+                // ces URL : toute autre source (radio, podcast, fichier
+                // local) doit partir immédiatement — l'attendre 75 s
+                // déclenche l'abandon côté sender (Radio France). La sonde
+                // ne doit pas bloquer la boucle du pont (P8) : elle vit
+                // dans sa propre tâche.
+                if !Self::needs_warm_up(url) {
+                    // Lecture immédiate, réponse au pont sans délai.
+                    match self
+                        .player
+                        .play(&mpv_path, url, start_time, title.as_deref(), &headers)
+                        .await
+                    {
+                        Ok(()) => {}
+                        Err(err) => {
+                            tracing::warn!(error = %err, "Cast : lancement de mpv impossible");
+                            self.clear_session().await;
+                            let _ = self.events.send(crate::api::ws::Event::SourceChanged);
+                            return;
+                        }
+                    }
+                    if let Some(hook) = self.streaming_started_hook.lock().await.clone() {
+                        hook();
+                    }
+                } else {
+                    let manager = Arc::clone(self);
+                    let warm_url = url.to_string();
+                    let warm_headers = headers.clone();
+                    let warm_title = title.clone();
+                    let warm_session = session_id.clone();
+                    self.warming.store(true, Ordering::Relaxed);
+                    tokio::spawn(async move {
+                        manager.warm_up_media(&warm_url, &warm_headers).await;
+                        // La session a pu être arrêtée ou remplacée pendant le
+                        // préchauffage : ne pas lancer un mpv orphelin.
+                        let still_current = manager
+                            .session
+                            .lock()
+                            .await
+                            .session_id
+                            .as_deref()
+                            .is_some_and(|id| id == warm_session);
+                        if !still_current {
+                            tracing::debug!(
+                                "Cast : session remplacée pendant le préchauffage, lecture annulée"
+                            );
+                            manager.warming.store(false, Ordering::Relaxed);
+                            return;
+                        }
+                        match manager
+                            .player
+                            .play(
+                                &mpv_path,
+                                &warm_url,
+                                start_time,
+                                warm_title.as_deref(),
+                                &warm_headers,
+                            )
+                            .await
+                        {
+                            Ok(()) => {
+                                manager.warming.store(false, Ordering::Relaxed);
+                            }
+                            Err(err) => {
+                                tracing::warn!(error = %err, "Cast : lancement de mpv impossible");
+                                manager.warming.store(false, Ordering::Relaxed);
+                                manager.clear_session().await;
+                                let _ = manager.events.send(crate::api::ws::Event::SourceChanged);
+                                return;
+                            }
+                        }
+                        if let Some(hook) = manager.streaming_started_hook.lock().await.clone() {
+                            hook();
+                        }
+                        let _ = manager.events.send(crate::api::ws::Event::SourceChanged);
+                    });
                 }
                 let _ = send_state(sink, &session_id, "PLAYING", Some(start_time), duration).await;
                 let _ = self.events.send(crate::api::ws::Event::SourceChanged);
@@ -738,6 +913,26 @@ impl CastManager {
         let Some(session_id) = session_id else {
             return;
         };
+        if self.warming.load(Ordering::Relaxed) {
+            // Préchauffage en cours : mpv ne tourne pas encore mais la
+            // session vit. Rapporter l'état courant sans le déclarer
+            // mort — vibecast croirait la chanson finie et le sender
+            // sauterait à la suivante.
+            let (position, duration, state) = {
+                let mut session = self.session.lock().await;
+                match session.public.as_mut() {
+                    Some(public) => (public.position, public.duration, public.state.clone()),
+                    None => return,
+                }
+            };
+            let vibecast_state = if state == "paused" {
+                "PAUSED"
+            } else {
+                "PLAYING"
+            };
+            let _ = send_state(sink, &session_id, vibecast_state, position, duration).await;
+            return;
+        }
         if !self.player.running().await {
             // mpv est mort (fin naturelle ou crash) : la session est
             // finie, le sender doit le savoir.
@@ -781,6 +976,10 @@ impl CastManager {
         let config = self.config.read().await;
         let enabled = config.cast_enabled;
         let binary = config.vibecast_path.clone();
+        let sender_grace_secs = config.cast_sender_grace_secs;
+        let media_grace_secs = config.cast_media_grace_secs;
+        let dmr_app_ids = config.cast_dmr_app_ids.clone();
+        let alias_enabled = config.cast_alias_enabled;
         drop(config);
         let available = binary_available(&binary);
         let running = self.daemon.running().await;
@@ -821,6 +1020,10 @@ impl CastManager {
             running,
             connected,
             certs,
+            sender_grace_secs,
+            media_grace_secs,
+            dmr_app_ids,
+            alias_enabled,
             session,
             device_name,
             detail,
@@ -1020,6 +1223,19 @@ impl From<PlayerError> for String {
 mod tests {
     use super::*;
 
+    /// Les sondes de préchauffage acceptent les succès, les plages
+    /// partielles et les redirections ; refusent les erreurs client
+    /// (403 pendant la propagation du jeton) et serveur.
+    #[test]
+    fn warm_up_probe_ready_classe_les_statuts() {
+        for ok in [200u16, 206, 302, 308] {
+            assert!(CastManager::warm_up_probe_ready(ok), "{ok} doit passer");
+        }
+        for ko in [403u16, 404, 429, 500, 503] {
+            assert!(!CastManager::warm_up_probe_ready(ko), "{ko} doit refuser");
+        }
+    }
+
     /// Répertoire temporaire unique par test : les tests qui touchent
     /// `cast_dir()` (lecture ou écriture de `certs.json`) ne doivent
     /// pas partager `temp_dir()/cast/` — la suite est parallèle et un
@@ -1163,6 +1379,49 @@ mod tests {
             applied.last(),
             Some(&(99, false)),
             "la dernière valeur doit être appliquée"
+        );
+    }
+
+    #[tokio::test]
+    async fn volume_valeur_initiale_pas_appliquee_au_hook() {
+        // Régression : le canal watch naît avec CastVolumeUpdate::default()
+        // (percent 0) — cette valeur initiale n'est pas une demande du
+        // sender. Si l'appliqueur la traitait comme telle, le hook (qui
+        // persiste config.volume) écraserait le volume configuré à 0 à
+        // chaque démarrage du serveur.
+        let (events, _rx) = broadcast::channel(16);
+        let manager = Arc::new(CastManager::new(
+            Arc::new(RwLock::new(crate::api::tests::test_config())),
+            isolated_dir("volume-init").join("piondes.toml"),
+            events,
+        ));
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorder = Arc::clone(&calls);
+        manager
+            .set_volume_hook(Arc::new(move |percent, muted| {
+                recorder.lock().unwrap().push((percent, muted));
+            }))
+            .await;
+        manager.spawn_volume_applier().await;
+        // Aucun envoi : la valeur initiale ne doit jamais déclencher le
+        // hook, même après plusieurs fenêtres de regroupement.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            calls.lock().unwrap().is_empty(),
+            "la valeur initiale du canal ne doit pas être appliquée : {:?}",
+            calls.lock().unwrap()
+        );
+        // Un vrai « volume 0 » du sender, en revanche, doit passer
+        // (c'est une demande explicite, pas la valeur par défaut).
+        let _ = manager.volume_updates.send(CastVolumeUpdate {
+            percent: 0,
+            muted: false,
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(
+            calls.lock().unwrap().as_slice(),
+            &[(0, false)],
+            "un envoi explicite de 0 doit être appliqué"
         );
     }
 

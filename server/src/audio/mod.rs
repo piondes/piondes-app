@@ -136,6 +136,7 @@ pub async fn apply_configured_volume_at_startup(
         }
         // WirePlumber peut restaurer son propre volume de carte juste
         // après : on vérifie le volume réel et on réapplique au besoin.
+        let mut read_misses = 0u32;
         for _ in 0..24 {
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             let percent = config.read().await.volume;
@@ -149,12 +150,33 @@ pub async fn apply_configured_volume_at_startup(
                             "volume dérivé (restauré par PipeWire/WirePlumber ?) — réapplication du volume configuré"
                         ),
                         Err(err) => {
-                            tracing::warn!(error = %err, "réapplication du volume impossible")
+                            // Le sink visé a pu disparaître (WirePlumber
+                            // recrée le nœud matériel sous un autre nom
+                            // au boot) : on oublie la cible mémorisée pour
+                            // que le tour suivant reparte du DAC réel.
+                            read_misses += 1;
+                            tracing::warn!(error = %err, "réapplication du volume impossible");
+                            if read_misses >= 2 {
+                                dsp.forget_target().await;
+                            }
                         }
                     }
                 }
-                Ok(_) => {}
-                Err(_) => {} // pactl/PipeWire momentanément indisponible : on réessaie plus tard.
+                Ok(_) => {
+                    read_misses = 0;
+                }
+                Err(_) => {
+                    // pactl/PipeWire momentanément indisponible — ou sink
+                    // mémorisé mort (« No such entity ») : après quelques
+                    // échecs on oublie la cible pour re-résoudre le DAC.
+                    read_misses += 1;
+                    if read_misses == 4 {
+                        tracing::warn!(
+                            "lecture du volume du sink impossible depuis plusieurs tours — cible mémorisée oubliée"
+                        );
+                        dsp.forget_target().await;
+                    }
+                }
             }
         }
     });

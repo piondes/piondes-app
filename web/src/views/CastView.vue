@@ -17,6 +17,10 @@ const error = ref<string | null>(null)
 const pending = ref(false)
 const installing = ref(false)
 const deviceName = ref('')
+const senderGrace = ref(10)
+const mediaGrace = ref(120)
+const dmrIds = ref('')
+const aliasEnabled = ref(true)
 const certsInput = ref('')
 const certsFile = ref<File | null>(null)
 let pollTimer: ReturnType<typeof setInterval> | null = null
@@ -25,6 +29,10 @@ async function load() {
   try {
     status.value = await fetchCast()
     deviceName.value = status.value.device_name
+    senderGrace.value = Math.round(status.value.sender_grace_secs)
+    mediaGrace.value = Math.round(status.value.media_grace_secs)
+    dmrIds.value = status.value.dmr_app_ids.join(', ')
+    aliasEnabled.value = status.value.alias_enabled
     error.value = null
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
@@ -42,11 +50,59 @@ onUnmounted(() => {
   if (pollTimer) clearInterval(pollTimer)
 })
 
-async function apply(patch: { enabled?: boolean; device_name?: string }) {
+function parseDmrIds(): string[] | null {
+  const ids = dmrIds.value
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0)
+  for (const id of ids) {
+    if (!/^[0-9A-F]{8}$/.test(id)) return null
+  }
+  return ids
+}
+
+const advancedDirty = computed(() => {
+  const current = status.value
+  if (!current) return false
+  return (
+    Math.round(current.sender_grace_secs) !== senderGrace.value ||
+    Math.round(current.media_grace_secs) !== mediaGrace.value ||
+    current.dmr_app_ids.join(', ') !== (dmrIds.value.trim() || '') ||
+    current.alias_enabled !== aliasEnabled.value
+  )
+})
+
+function saveAdvanced() {
+  if (!advancedDirty.value) return
+  const ids = parseDmrIds()
+  if (ids === null) {
+    error.value = t('cast.advanced.idError')
+    return
+  }
+  void apply({
+    sender_grace_secs: senderGrace.value,
+    media_grace_secs: mediaGrace.value,
+    dmr_app_ids: ids,
+    alias_enabled: aliasEnabled.value,
+  })
+}
+
+async function apply(patch: {
+  enabled?: boolean
+  device_name?: string
+  sender_grace_secs?: number
+  media_grace_secs?: number
+  dmr_app_ids?: string[]
+  alias_enabled?: boolean
+}) {
   pending.value = true
   try {
     status.value = await updateCast(patch)
     deviceName.value = status.value.device_name
+    senderGrace.value = Math.round(status.value.sender_grace_secs)
+    mediaGrace.value = Math.round(status.value.media_grace_secs)
+    dmrIds.value = status.value.dmr_app_ids.join(', ')
+    aliasEnabled.value = status.value.alias_enabled
     error.value = null
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
@@ -235,6 +291,83 @@ function formatSeconds(value: number | null): string {
           </button>
         </div>
       </div>
+
+      <!-- Appareils annoncés -->
+      <div class="rounded-lg border border-slate-800 bg-slate-900/50 p-4">
+        <h3 class="text-sm font-medium text-slate-300">{{ t('cast.devices.title') }}</h3>
+        <p class="mt-1 text-sm text-slate-400">
+          {{ t('cast.devices.detail', { name: deviceName || t('cast.devices.host') }) }}
+        </p>
+        <ul class="mt-2 list-disc pl-5 text-xs text-slate-400">
+          <li>{{ t('cast.devices.primary') }}</li>
+          <li>{{ t('cast.devices.alias') }}</li>
+        </ul>
+        <label class="mt-3 flex items-center gap-2 text-sm text-slate-300">
+          <input
+            v-model="aliasEnabled"
+            type="checkbox"
+            class="h-4 w-4 accent-emerald-600"
+          >
+          {{ t('cast.advanced.alias') }}
+        </label>
+        <p class="mt-1 text-xs text-slate-500">{{ t('cast.advanced.aliasHint') }}</p>
+      </div>
+
+      <!-- Réglages avancés -->
+      <details class="rounded-lg border border-slate-800 bg-slate-900/50 p-4">
+        <summary class="cursor-pointer text-sm font-medium text-slate-300">
+          {{ t('cast.advanced.title') }}
+        </summary>
+        <div class="mt-3 flex flex-col gap-3">
+          <div class="flex items-center gap-3">
+            <label for="cast-sender-grace" class="w-48 text-xs text-slate-400">
+              {{ t('cast.advanced.senderGrace') }}
+            </label>
+            <input
+              id="cast-sender-grace"
+              v-model.number="senderGrace"
+              type="number"
+              min="0"
+              max="3600"
+              class="w-24 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+            >
+          </div>
+          <div class="flex items-center gap-3">
+            <label for="cast-media-grace" class="w-48 text-xs text-slate-400">
+              {{ t('cast.advanced.mediaGrace') }}
+            </label>
+            <input
+              id="cast-media-grace"
+              v-model.number="mediaGrace"
+              type="number"
+              min="0"
+              max="3600"
+              class="w-24 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+            >
+          </div>
+          <div class="flex items-center gap-3">
+            <label for="cast-dmr-ids" class="w-48 shrink-0 text-xs text-slate-400">
+              {{ t('cast.advanced.dmrIds') }}
+            </label>
+            <input
+              id="cast-dmr-ids"
+              v-model="dmrIds"
+              type="text"
+              class="w-full rounded border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+              :placeholder="t('cast.advanced.dmrIdsPlaceholder')"
+            >
+          </div>
+          <p class="text-xs text-slate-500">{{ t('cast.advanced.hint') }}</p>
+          <button
+            type="button"
+            class="self-start rounded bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white transition hover:bg-emerald-500 disabled:opacity-50"
+            :disabled="!advancedDirty || pending"
+            @click="saveAdvanced"
+          >
+            {{ t('common.save') }}
+          </button>
+        </div>
+      </details>
 
       <!-- Certificats de device -->
       <div class="rounded-lg border border-slate-800 bg-slate-900/50 p-4">
