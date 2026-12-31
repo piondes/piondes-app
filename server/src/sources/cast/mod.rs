@@ -240,19 +240,21 @@ impl CastManager {
         };
         let manager = Arc::clone(self);
         tokio::spawn(async move {
+            // Le canal watch naît avec une valeur par défaut (percent 0,
+            // muet faux) qui n'est pas une demande du sender : ne réagir
+            // qu'aux vrais envois (`changed`), jamais à la valeur
+            // initiale — sinon le hook s'applique une fois à chaque
+            // démarrage et écrase le volume configuré (config.volume
+            // persisté à 0, silence au boot suivant).
             let mut last_applied: Option<CastVolumeUpdate> = None;
             loop {
-                // Attend une valeur non encore appliquée.
-                loop {
-                    let current = *rx.borrow_and_update();
-                    if Some(current) != last_applied {
-                        break;
-                    }
-                    if rx.changed().await.is_err() {
-                        return;
-                    }
+                if rx.changed().await.is_err() {
+                    return;
                 }
                 let value = *rx.borrow_and_update();
+                if Some(value) == last_applied {
+                    continue;
+                }
                 if let Some(hook) = manager.volume_hook.lock().await.clone() {
                     hook(value.percent, value.muted);
                 }
@@ -1343,6 +1345,49 @@ mod tests {
             applied.last(),
             Some(&(99, false)),
             "la dernière valeur doit être appliquée"
+        );
+    }
+
+    #[tokio::test]
+    async fn volume_valeur_initiale_pas_appliquee_au_hook() {
+        // Régression : le canal watch naît avec CastVolumeUpdate::default()
+        // (percent 0) — cette valeur initiale n'est pas une demande du
+        // sender. Si l'appliqueur la traitait comme telle, le hook (qui
+        // persiste config.volume) écraserait le volume configuré à 0 à
+        // chaque démarrage du serveur.
+        let (events, _rx) = broadcast::channel(16);
+        let manager = Arc::new(CastManager::new(
+            Arc::new(RwLock::new(crate::api::tests::test_config())),
+            isolated_dir("volume-init").join("piondes.toml"),
+            events,
+        ));
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorder = Arc::clone(&calls);
+        manager
+            .set_volume_hook(Arc::new(move |percent, muted| {
+                recorder.lock().unwrap().push((percent, muted));
+            }))
+            .await;
+        manager.spawn_volume_applier().await;
+        // Aucun envoi : la valeur initiale ne doit jamais déclencher le
+        // hook, même après plusieurs fenêtres de regroupement.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            calls.lock().unwrap().is_empty(),
+            "la valeur initiale du canal ne doit pas être appliquée : {:?}",
+            calls.lock().unwrap()
+        );
+        // Un vrai « volume 0 » du sender, en revanche, doit passer
+        // (c'est une demande explicite, pas la valeur par défaut).
+        let _ = manager.volume_updates.send(CastVolumeUpdate {
+            percent: 0,
+            muted: false,
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(
+            calls.lock().unwrap().as_slice(),
+            &[(0, false)],
+            "un envoi explicite de 0 doit être appliqué"
         );
     }
 
