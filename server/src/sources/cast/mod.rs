@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
-use tokio::sync::{broadcast, Mutex, RwLock};
+use tokio::sync::{broadcast, watch, Mutex, RwLock};
 use tokio_tungstenite::tungstenite::Message;
 use utoipa::ToSchema;
 
@@ -36,7 +36,7 @@ use crate::config::Config;
 pub mod install;
 mod player;
 
-use player::{CastPlayer, PlayerError};
+use player::{choose_stream, CastPlayer, PlayerError};
 
 /// Nom du joueur enregistré auprès du pont vibecast (l'appareil
 /// annoncé mDNS porte le nom configuré + un suffixe vibecast).
@@ -139,8 +139,29 @@ pub struct CastManager {
     /// Déclenché quand un `load` arrive : coupe les autres sources.
     /// Câblé par main.rs.
     streaming_started_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// Application du volume Cast (volume global PiOndes, décision
+    /// CAST_HARDENING S2.5) : câblé par main.rs. Regroupé (rafales du
+    /// slider du sender), cf. `spawn_volume_applier`.
+    volume_hook: Mutex<Option<VolumeHook>>,
+    /// Dernier volume demandé par le sender (pourcent 0-100 + muet),
+    /// vers la tâche d'application regroupée.
+    volume_updates: watch::Sender<CastVolumeUpdate>,
+    /// Récepteur pas encore consommé par la tâche d'application
+    /// (démarrée dans `watch()`).
+    volume_rx: Mutex<Option<watch::Receiver<CastVolumeUpdate>>>,
     last_error: RwLock<Option<String>>,
 }
+
+/// Volume demandé par le sender Cast (0-100) et état muet associé.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+struct CastVolumeUpdate {
+    percent: u8,
+    muted: bool,
+}
+
+/// Application du volume Cast (pourcentage, muet) — volume global
+/// PiOndes, câblé par main.rs.
+type VolumeHook = Arc<dyn Fn(u8, bool) + Send + Sync>;
 
 /// État interne de la session : ce que le pont connaît (sessionId
 /// vibecast) plus ce que l'API expose.
@@ -158,6 +179,7 @@ impl CastManager {
         config_path: PathBuf,
         events: broadcast::Sender<crate::api::ws::Event>,
     ) -> Self {
+        let (volume_updates, volume_rx) = watch::channel(CastVolumeUpdate::default());
         Self {
             config,
             config_path,
@@ -176,12 +198,56 @@ impl CastManager {
             spawn_backoff: Mutex::new(SPAWN_BACKOFF_MIN),
             pending_idle: Mutex::new(None),
             streaming_started_hook: Mutex::new(None),
+            volume_hook: Mutex::new(None),
+            volume_updates,
+            volume_rx: Mutex::new(Some(volume_rx)),
             last_error: RwLock::new(None),
         }
     }
 
     pub async fn set_streaming_started_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
         *self.streaming_started_hook.lock().await = Some(hook);
+    }
+
+    /// Câble l'application du volume Cast (volume global PiOndes) :
+    /// appelée avec le pourcentage 0-100 et l'état muet, au plus
+    /// 10 fois par seconde (regroupement des rafales du sender).
+    pub async fn set_volume_hook(&self, hook: VolumeHook) {
+        *self.volume_hook.lock().await = Some(hook);
+    }
+
+    /// Tâche d'application du volume : consomme le flux des demandes
+    /// du sender en ne gardant que la dernière valeur par fenêtre de
+    /// 100 ms (le slider Android émet en rafale ; CAST_PLAN §16 a
+    /// déjà gelé le hub avec 221 SET_VOLUME consécutifs).
+    async fn spawn_volume_applier(self: &Arc<Self>) {
+        let Some(mut rx) = self.volume_rx.lock().await.take() else {
+            return;
+        };
+        let manager = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut last_applied: Option<CastVolumeUpdate> = None;
+            loop {
+                // Attend une valeur non encore appliquée.
+                loop {
+                    let current = *rx.borrow_and_update();
+                    if Some(current) != last_applied {
+                        break;
+                    }
+                    if rx.changed().await.is_err() {
+                        return;
+                    }
+                }
+                let value = *rx.borrow_and_update();
+                if let Some(hook) = manager.volume_hook.lock().await.clone() {
+                    hook(value.percent, value.muted);
+                }
+                last_applied = Some(value);
+                // Fenêtre de regroupement : les valeurs intermédiaires
+                // de la rafale tombent ici, seule la dernière compte.
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        });
     }
 
     /// Répertoire de données de vibecast : à côté de la config, dans
@@ -373,6 +439,7 @@ impl CastManager {
     /// écoute (reconnexion automatique, y compris après un crash du
     /// daemon relayé par le superviseur).
     pub async fn watch(self: Arc<Self>) {
+        self.spawn_volume_applier().await;
         let mut interval = tokio::time::interval(Duration::from_secs(2));
         loop {
             interval.tick().await;
@@ -523,18 +590,18 @@ impl CastManager {
         match kind {
             "load" => {
                 let media = message.get("media").cloned().unwrap_or_default();
-                let Some(stream) = media
+                // Flux à jouer : le premier dont le contentType est
+                // audio/* (l'appareil est audio-only), sinon le
+                // premier — avec ses en-têtes HTTP (P12).
+                let Some((url, headers)) = media
                     .get("streams")
                     .and_then(|streams| streams.as_array())
-                    .and_then(|streams| streams.first())
+                    .and_then(|streams| choose_stream(streams))
                 else {
                     let _ = send_error(sink, &session_id, "LOAD_FAILED", "aucun flux").await;
                     return;
                 };
-                let Some(url) = stream.get("url").and_then(|url| url.as_str()) else {
-                    let _ = send_error(sink, &session_id, "LOAD_FAILED", "flux sans URL").await;
-                    return;
-                };
+                let url = url.as_str();
                 let start_time = media
                     .get("startTime")
                     .and_then(|t| t.as_f64())
@@ -571,7 +638,7 @@ impl CastManager {
                 }
                 if let Err(err) = self
                     .player
-                    .play(&mpv_path, url, start_time, title.as_deref())
+                    .play(&mpv_path, url, start_time, title.as_deref(), &headers)
                     .await
                 {
                     tracing::warn!(error = %err, "Cast : lancement de mpv impossible");
@@ -603,7 +670,14 @@ impl CastManager {
                     .and_then(|p| p.as_f64())
                     .unwrap_or_default();
                 let _ = self.player.seek(position).await;
-                let _ = send_state(sink, &session_id, "PLAYING", Some(position), None).await;
+                // État réel observé, pas une constante : un seek en
+                // lecture en pause reste PAUSED (P11).
+                let state = if self.player.paused().await {
+                    "PAUSED"
+                } else {
+                    "PLAYING"
+                };
+                let _ = send_state(sink, &session_id, state, Some(position), None).await;
             }
             "stop" => {
                 self.clear_session().await;
@@ -611,11 +685,28 @@ impl CastManager {
                 let _ = self.events.send(crate::api::ws::Event::SourceChanged);
             }
             "volume" => {
+                // Décision S2.5 : le volume Cast pilote le volume
+                // global PiOndes (PipeWire), comme l'IHM et FSAPI —
+                // vibecast ne renvoie pas le volume au chargement
+                // d'une session, il n'y a pas de volume mpv à
+                // restaurer. Les rafales du slider sont regroupées
+                // (100 ms) par la tâche d'application.
                 let level = message.get("level").and_then(|l| l.as_f64()).unwrap_or(1.0);
-                if let Err(err) = self.player.set_volume(level * 100.0).await {
-                    tracing::warn!(error = %err, "Cast : volume non appliqué");
-                }
-                let _ = send_state(sink, &session_id, "PLAYING", None, None).await;
+                let muted = message
+                    .get("muted")
+                    .and_then(|m| m.as_bool())
+                    .unwrap_or(false);
+                let percent = (level.clamp(0.0, 1.0) * 100.0).round() as u8;
+                let _ = self
+                    .volume_updates
+                    .send(CastVolumeUpdate { percent, muted });
+                // État réel observé (P11) : le volume ne force pas PLAYING.
+                let state = if self.player.paused().await {
+                    "PAUSED"
+                } else {
+                    "PLAYING"
+                };
+                let _ = send_state(sink, &session_id, state, None, None).await;
             }
             _ => {}
         }
@@ -1031,6 +1122,48 @@ mod tests {
             "le daemon doit être lancé une fois"
         );
         let _ = manager.stop_playback().await;
+    }
+
+    #[tokio::test]
+    async fn volume_rafale_regroupee_vers_le_hook() {
+        let (events, _rx) = broadcast::channel(16);
+        let manager = Arc::new(CastManager::new(
+            Arc::new(RwLock::new(crate::api::tests::test_config())),
+            isolated_dir("volume").join("piondes.toml"),
+            events,
+        ));
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorder = Arc::clone(&calls);
+        manager
+            .set_volume_hook(Arc::new(move |percent, muted| {
+                recorder.lock().unwrap().push((percent, muted));
+            }))
+            .await;
+        manager.spawn_volume_applier().await;
+        // 200 demandes en rafale (slider Android), sans délai réel :
+        // yield_now laisse la tâche d'application s'intercaler sans
+        // étaler la rafale dans le temps.
+        for i in 0..200 {
+            let percent = (i % 100) as u8;
+            let _ = manager.volume_updates.send(CastVolumeUpdate {
+                percent,
+                muted: false,
+            });
+            tokio::task::yield_now().await;
+        }
+        // Laisse la fenêtre de regroupement passer.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let applied = calls.lock().unwrap().clone();
+        assert!(
+            applied.len() <= 2,
+            "la rafale doit être regroupée, pas {} applications",
+            applied.len()
+        );
+        assert_eq!(
+            applied.last(),
+            Some(&(99, false)),
+            "la dernière valeur doit être appliquée"
+        );
     }
 
     #[tokio::test]

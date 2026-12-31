@@ -654,3 +654,42 @@ bonus visibilité d'apps par profil).
 Validé sur poste de dev (28 déc.) : Radio France liste et caste
 « speaker » ; téléphone stock liste toujours le primaire ; YTM/
 Podcast Addict non régressés. Version : vibecast-v0.2.2-dmr10.
+
+## §21. Durcissement côté joueur piondes — sprint 2 (31 déc., 0.7.19-dev)
+
+Décisions et limites issues de `plans/CAST_HARDENING_PLAN.md` S2 :
+
+**P8/P9 — IPC mpv.** Connexion IPC persistante par lecture (une socket,
+un lecteur corrélant par `request_id`, `observe_property` sur
+`time-pos`/`duration`/`pause`/`eof-reached`) : `position()`/`paused()`/
+`eof_reached()` lisent l'état observé sans I/O — le tick d'état ne fait
+plus trois connexions par seconde. Chaque commande IPC porte une
+échéance de 1,5 s : un mpv bloqué à l'ouverture d'un flux réseau
+retourne `PlayerError::Ipc("délai dépassé")` au lieu de figer
+`bridge_session` (le pont reste servi). Choix S2.2 : on garde la boucle
+`select!` unique du pont, les échéances suffisent à débloquer les
+commandes et le tick — pas de canal de commandes dédié.
+
+**S2.5 — volume Cast = volume global PiOndes (décision mainteneur).**
+Le `volume` du pont pilote `config.volume` + `set_global_volume`
+(sink DAC résolu comme FSAPI/MCP : DSP → multiroom → défaut), jamais
+le volume interne de mpv. Conséquences : plus de saut de volume au
+chargement (mpv n'a plus de volume par session), cohérence UI/FSAPI/
+Cast. Les rafales du slider sont regroupées (100 ms, la dernière valeur
+compte). **Limite du pont vibecast** : `PlayerReport` ne connaît que
+`State` et `Error` — impossible de remonter un volume au sender ; un
+changement fait depuis l'IHM n'apparaît dans l'app sender qu'à son
+propre réglage suivant (le hub vibecast garde son état volume interne
+indépendant). À considérer côté patch (S3) si un vrai cas d'usage
+apparaît.
+
+**P12 — flux et en-têtes.** Le joueur choisit le premier flux dont le
+`contentType` commence par `audio/`, sinon le premier ; les
+`headers` du flux passent à mpv par `--http-header-fields` (un
+argument par en-tête, valeurs validées : pas de saut de ligne, ≤ 8
+en-têtes, ≤ 512 octets). `segmentQuery` : sans objet dans le protocole
+du pont (pas de champ dédié), les requêtes de segments sont faites par
+mpv tel quel.
+
+**P11 — réponses d'état.** `seek`/`volume` répondent l'état **observé**
+(PAUSED si mpv est en pause), plus une constante PLAYING.

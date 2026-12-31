@@ -311,6 +311,55 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             .await;
     }
 
+    // Volume Cast → volume global PiOndes (décision CAST_HARDENING
+    // S2.5) : le slider du sender pilote le même volume que l'IHM et
+    // FSAPI — config persistée + sink PipeWire (DAC, multiroom/DSP
+    // résolu comme partout ailleurs), jamais le volume interne de
+    // mpv. Le pont vibecast ne remonte pas le volume au sender
+    // (PlayerReport = State/Error seulement) : un volume changé
+    // depuis l'IHM n'apparaît dans l'app sender qu'au prochain
+    // réglage — limite consignée dans CAST_PLAN.
+    {
+        let config = state.config.clone();
+        let config_path = state.config_path.clone();
+        let dsp = state.dsp.clone();
+        let multiroom = state.multiroom.clone();
+        let events = state.events.clone();
+        state
+            .cast
+            .set_volume_hook(Arc::new(move |percent, muted| {
+                let config = config.clone();
+                let config_path = config_path.clone();
+                let dsp = dsp.clone();
+                let multiroom = multiroom.clone();
+                let events = events.clone();
+                tokio::spawn(async move {
+                    {
+                        let mut config = config.write().await;
+                        config.volume = percent;
+                        if let Err(err) = config.save(&config_path) {
+                            tracing::warn!(error = %err, "Cast : volume non sauvegardé");
+                        }
+                    }
+                    // Cible = DAC : même résolution que FSAPI/MCP (le
+                    // sink par défaut peut être virtuel en mode partage
+                    // ou le sink DSP si actif).
+                    let sink = dsp.volume_sink().await.or(multiroom.output_sink().await);
+                    if let Err(err) =
+                        crate::audio::set_global_volume(percent, sink.as_deref()).await
+                    {
+                        tracing::warn!(error = %err, "Cast : volume non appliqué (pactl ?)");
+                    }
+                    if let Err(err) = crate::audio::set_mute(muted, sink.as_deref()).await {
+                        tracing::warn!(error = %err, "Cast : muet non appliqué");
+                    }
+                    let _ = events.send(crate::api::ws::Event::ConfigChanged);
+                    let _ = events.send(crate::api::ws::Event::VolumeChanged);
+                });
+            }))
+            .await;
+    }
+
     // Exclusivité des sources, côté Spotify : quand Soloist passe en lecture
     // — le plus souvent depuis l'application Spotify (Connect), pas depuis
     // notre API — les radios (DAB+ et internet) sont coupées. À enregistrer
