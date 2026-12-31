@@ -1,0 +1,42 @@
+diff --git a/crates/vibecast-apps-youtube/src/resolver.rs b/crates/vibecast-apps-youtube/src/resolver.rs
+index 3a93ce0..bc4f21e 100644
+--- a/crates/vibecast-apps-youtube/src/resolver.rs
++++ b/crates/vibecast-apps-youtube/src/resolver.rs
+@@ -464,7 +464,8 @@ fn playback_media(
+         };
+         return Ok(PlaybackMedia {
+             session_id: String::new(),
+-            streams: vec![PlaybackStream::url(rep.url, rep.container)],
++            streams: vec![PlaybackStream::url(rep.url, rep.container)
++                .with_request_header("User-Agent", DIRECT_AUDIO_USER_AGENT)],
+             stream_type: StreamType::Buffered,
+             content_id: details
+                 .as_ref()
+@@ -968,6 +969,10 @@ fn cicp(color: &ColorInfo) -> Option<(u8, u8, u8)> {
+     Some((primaries, transfer, matrix))
+ }
+ 
++/// User-Agent attached to direct audio URLs: several CDNs (googlevideo)
++/// answer 403 to library agents such as mpv's default "libmpv".
++const DIRECT_AUDIO_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
++
+ fn xml_escape(text: &str) -> String {
+     text.replace('&', "&amp;")
+         .replace('<', "&lt;")
+@@ -1703,6 +1708,13 @@ mod tests {
+             panic!("expected a direct URL stream, got a manifest");
+         };
+         assert_eq!(url, "https://media.example/opus");
++        assert_eq!(
++            media.streams[0]
++                .request_headers
++                .get("User-Agent")
++                .map(String::as_str),
++            Some(DIRECT_AUDIO_USER_AGENT)
++        );
+         assert_eq!(media.duration, Some(147.0));
+         assert!(!media.images.is_empty());
+     }
+-- 
+2.53.0
+
