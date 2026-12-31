@@ -28,6 +28,33 @@ pub const VIBECAST_VERSION: &str = "0.2.2-dmr10";
 /// Racine des téléchargements de releases du dépôt piondes.
 const RELEASE_BASE: &str = "https://github.com/piondes/piondes-app/releases/download";
 
+/// Empreintes SHA-256 des tarballs publiés pour [`VIBECAST_VERSION`],
+/// par nom d'architecture de la release. L'installation refuse tout
+/// tarball dont l'empreinte diffère
+/// ([`VibecastInstallError::Integrity`]) : un miroir compromis (ou un
+/// DNS détourné) ne peut pas faire exécuter un binaire arbitraire sur
+/// le Pi — on télécharge et exécute ce qu'on a publié.
+///
+/// Mise à jour quand `VIBECAST_VERSION` change : publier la release
+/// (workflow `vibecast.yml`, `workflow_dispatch`), relever les
+/// empreintes (`sha256sum` des trois tarballs téléchargés) et les
+/// reporter ici en même temps que la version. Cf. `CLAUDE.md`,
+/// section vibecast.
+pub const VIBECAST_SHA256: &[(&str, &str)] = &[
+    (
+        "aarch64",
+        "b933cd8e89dab7b82c9219ca0249210fee6008939bc9182dbf2ae9ee0a27fe32",
+    ),
+    (
+        "armv7",
+        "e99c379d8ea2634699a1cf3ed5fde19f634828277ab788b8d9ccb81015987391",
+    ),
+    (
+        "x86_64",
+        "2ff5af838a3902898b9545f2a45622c4770b410f435cafba5d30194c162bd65b",
+    ),
+];
+
 /// Taille maximale acceptée pour le tarball (le binaire fait ~20 Mo ;
 /// la borne protège d'un flux déraillé).
 const MAX_ARCHIVE_BYTES: usize = 128 * 1024 * 1024;
@@ -49,6 +76,8 @@ pub enum VibecastInstallError {
     Download(String),
     #[error("archive vibecast invalide : {0}")]
     InvalidArchive(String),
+    #[error("empreinte SHA-256 inattendue : attendu {expected}, obtenu {actual}")]
+    Integrity { expected: String, actual: String },
     #[error("impossible d'installer vibecast : {0}")]
     Install(String),
 }
@@ -59,15 +88,43 @@ pub enum VibecastInstallError {
 /// « arm » (armv6/armv7) vise le binaire armv7 — le Pi 2, seule cible
 /// 32 bits supportée par PiOndes.
 pub fn archive_url_for(arch: &str) -> Result<String, VibecastInstallError> {
-    let name = match arch {
-        "aarch64" => "aarch64",
-        "arm" => "armv7",
-        "x86_64" => "x86_64",
-        other => return Err(VibecastInstallError::UnsupportedArch(other.to_string())),
-    };
+    let name = release_arch(arch)?;
     Ok(format!(
         "{RELEASE_BASE}/vibecast-v{VIBECAST_VERSION}/vibecast-{VIBECAST_VERSION}-{name}.tar.gz"
     ))
+}
+
+/// Nom d'architecture de la release pour un `uname -m` / `ARCH`
+/// donné (« arm » vise le binaire armv7 du Pi 2).
+pub fn release_arch(arch: &str) -> Result<&'static str, VibecastInstallError> {
+    match arch {
+        "aarch64" => Ok("aarch64"),
+        "arm" => Ok("armv7"),
+        "x86_64" => Ok("x86_64"),
+        other => Err(VibecastInstallError::UnsupportedArch(other.to_string())),
+    }
+}
+
+/// Empreinte SHA-256 épinglée pour `arch` (None si inconnue : les
+/// empreintes n'ont pas encore été relevées pour cette version).
+pub fn expected_sha256(arch: &str) -> Option<&'static str> {
+    let name = release_arch(arch).ok()?;
+    VIBECAST_SHA256
+        .iter()
+        .find(|(candidate, _)| *candidate == name)
+        .map(|(_, sha)| *sha)
+}
+
+/// SHA-256 hexadécimal minuscule (fonction pure, testée).
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
 }
 
 /// Destination de l'installation, sans root : `~/.local/bin/vibecast`.
@@ -138,9 +195,37 @@ fn place_binary(bytes: &[u8]) -> Result<PathBuf, VibecastInstallError> {
     Ok(dest)
 }
 
-/// Télécharge et installe vibecast depuis `url`. Ne touche **pas** à
-/// la configuration : c'est l'appelant qui met à jour `vibecast_path`
-/// et sauvegarde. Renvoie le chemin du binaire installé.
+/// Vérifie l'empreinte d'un tarball téléchargé puis en extrait le
+/// binaire. Fonction pure (testée) : l'empreinte attendue est
+/// injectée par l'appelant (None = pas encore épinglée, on extrait
+/// sans vérifier — comportement des versions de test).
+pub fn install_archive(
+    archive: &[u8],
+    expected_sha256: Option<&str>,
+) -> Result<Vec<u8>, VibecastInstallError> {
+    if archive.len() > MAX_ARCHIVE_BYTES {
+        return Err(VibecastInstallError::Download(format!(
+            "tarball trop gros : {} octets",
+            archive.len()
+        )));
+    }
+    if let Some(expected) = expected_sha256 {
+        let actual = sha256_hex(archive);
+        if actual != expected {
+            return Err(VibecastInstallError::Integrity {
+                expected: expected.to_string(),
+                actual,
+            });
+        }
+    }
+    extract_vibecast(archive)
+}
+
+/// Télécharge et installe vibecast depuis `url`, en vérifiant que
+/// l'empreinte du tarball correspond à [`VIBECAST_SHA256`] pour
+/// l'architecture courante. Ne touche **pas** à la configuration :
+/// c'est l'appelant qui met à jour `vibecast_path` et sauvegarde.
+/// Renvoie le chemin du binaire installé.
 pub async fn install_from(
     http: &reqwest::Client,
     url: &str,
@@ -160,13 +245,7 @@ pub async fn install_from(
         .bytes()
         .await
         .map_err(|err| VibecastInstallError::Download(err.to_string()))?;
-    if bytes.len() > MAX_ARCHIVE_BYTES {
-        return Err(VibecastInstallError::Download(format!(
-            "tarball trop gros : {} octets",
-            bytes.len()
-        )));
-    }
-    let binary = extract_vibecast(&bytes)?;
+    let binary = install_archive(&bytes, expected_sha256(std::env::consts::ARCH))?;
     place_binary(&binary)
 }
 
@@ -244,6 +323,52 @@ mod tests {
         // « vibecast » : il est ignoré, et le tarball n'en contient
         // aucun autre → erreur.
         assert!(extract_vibecast(&archive).is_err());
+    }
+
+    #[test]
+    fn integrity_rejects_a_tampered_tarball() {
+        let archive = make_tarball(&[("vibecast", b"#!/bin/sh\ntrue")]);
+        let sha = sha256_hex(&archive);
+        // Empreinte conforme : le binaire est extrait.
+        let binary = install_archive(&archive, Some(&sha)).unwrap();
+        assert_eq!(binary, b"#!/bin/sh\ntrue");
+        // Tarball modifié d'un octet : refus, rien n'est extrait.
+        let mut tampered = archive.clone();
+        tampered[0] ^= 0xff;
+        let err = install_archive(&tampered, Some(&sha)).unwrap_err();
+        assert!(matches!(err, VibecastInstallError::Integrity { .. }));
+    }
+
+    #[test]
+    fn pinned_sha256_entries_are_well_formed() {
+        assert!(!VIBECAST_SHA256.is_empty());
+        for (arch, sha) in VIBECAST_SHA256 {
+            assert!(["aarch64", "armv7", "x86_64"].contains(arch), "{arch}");
+            assert_eq!(sha.len(), 64, "{arch}");
+            assert!(
+                sha.chars()
+                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+                "{arch}"
+            );
+        }
+        // Chaque architecture supportée a une empreinte épinglée.
+        for arch in ["aarch64", "arm", "x86_64"] {
+            assert!(expected_sha256(arch).is_some(), "{arch}");
+        }
+    }
+
+    #[test]
+    fn workflow_default_version_matches_constant() {
+        let workflow = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../.github/workflows/vibecast.yml"
+        ))
+        .expect("workflow vibecast.yml lisible");
+        assert!(
+            workflow.contains(&format!("default: \"{VIBECAST_VERSION}\"")),
+            "l'input version du workflow vibecast.yml doit avoir {} en défaut (install::VIBECAST_VERSION)",
+            VIBECAST_VERSION
+        );
     }
 
     #[test]

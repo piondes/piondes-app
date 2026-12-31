@@ -7,7 +7,7 @@
 //! source locale. Le pilotage (position, pause, seek, volume) passe par
 //! la socket IPC de mpv, sur le modèle du lecteur podcast.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -61,35 +61,28 @@ impl CastPlayer {
         title: Option<&str>,
     ) -> Result<(), PlayerError> {
         self.supervisor.stop().await;
-        let socket_path = std::env::temp_dir().join(format!(
-            "piondes-cast-{}.{}.sock",
-            std::process::id(),
-            PLAY_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        *self.socket.lock().await = Some(socket_path.clone());
+        // Socket IPC hors /tmp : $XDG_RUNTIME_DIR (0700, par utilisateur),
+        // repli temporaire si indisponible ou non créable.
+        let socket_path = match ipc_socket_dir() {
+            Ok(dir) => dir.join(format!(
+                "cast-{}.{}.sock",
+                std::process::id(),
+                PLAY_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            )),
+            Err(dir) => dir.join(format!(
+                "piondes-cast-{}.{}.sock",
+                std::process::id(),
+                PLAY_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            )),
+        };
+        // Retire la socket de la lecture précédente (mpv la supprime en
+        // quittant normalement ; ce nettoyage couvre l'arrêt forcé).
+        if let Some(previous) = self.socket.lock().await.replace(socket_path.clone()) {
+            let _ = std::fs::remove_file(&previous);
+        }
         let mpv_path = mpv_path.to_string();
         let url = url.to_string();
-        let mut args: Vec<String> = vec![
-            String::from("--no-video"),
-            // stderr visible au niveau warn (journalisé par le supervisor) :
-            // --really-quiet masquait aussi les erreurs d'ouverture de flux.
-            String::from("--msg-level=all=error"),
-            String::from("--no-terminal"),
-            // mpv reste en vie à la fin de fichier : le tick d'état lit
-            // `eof-reached` par IPC et rapporte IDLE/FINISHED au pont
-            // (l'avance de file côté vibecast en dépend), puis arrête
-            // mpv ; sans cela mpv quitte et la fin n'est pas
-            // distinguable d'un crash.
-            String::from("--keep-open=always"),
-        ];
-        if let Some(title) = title {
-            args.push(format!("--force-media-title={title}"));
-        }
-        if start_at > 5.0 {
-            args.push(format!("--start={start_at}"));
-        }
-        args.push(format!("--input-ipc-server={}", socket_path.display()));
-        args.push(url);
+        let args = mpv_args(&socket_path, &url, start_at, title);
         self.supervisor
             .spawn(move || {
                 let mut command = tokio::process::Command::new(mpv_path.clone());
@@ -116,9 +109,12 @@ impl CastPlayer {
     }
 
     /// Arrêt gracieux (SIGTERM au groupe) — le superviseur récolte.
+    /// La socket IPC est retirée du disque.
     pub async fn stop(&self) {
         self.supervisor.stop().await;
-        *self.socket.lock().await = None;
+        if let Some(socket) = self.socket.lock().await.take() {
+            let _ = std::fs::remove_file(&socket);
+        }
     }
 
     /// Envoie une commande à mpv et attend sa réponse.
@@ -210,5 +206,129 @@ impl CastPlayer {
     }
 }
 
+/// Répertoire des sockets IPC de Cast : `$XDG_RUNTIME_DIR/piondes`,
+/// créé en 0700 (le repli est la racine du répertoire temporaire,
+/// renvoyée en `Err` pour rester contrôlé par l'appelant).
+fn ipc_socket_dir() -> Result<PathBuf, PathBuf> {
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join("piondes");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let create = std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir);
+        let create = if create.is_err() && dir.is_dir() {
+            Ok(())
+        } else {
+            create
+        };
+        if create.is_ok() {
+            let mode = std::fs::metadata(&dir)
+                .map(|meta| meta.permissions().mode())
+                .unwrap_or(0o700);
+            if mode & 0o777 != 0o700 {
+                let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+            }
+            return Ok(dir);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if std::fs::create_dir_all(&dir).is_ok() {
+            return Ok(dir);
+        }
+    }
+    Err(std::env::temp_dir())
+}
+
+/// Ligne de commande mpv d'une lecture Cast (fonction pure, testée) :
+/// `--ytdl=no` neutralise le hook yt-dlp (l'URL vient d'un appareil du
+/// LAN), `--no-config` ignore la config utilisateur, `--audio-display=no`
+/// et `--no-video` garantissent l'audio seul, `--network-timeout` borne
+/// l'ouverture d'un flux mort.
+pub fn mpv_args(socket_path: &Path, url: &str, start_at: f64, title: Option<&str>) -> Vec<String> {
+    let mut args: Vec<String> = vec![
+        // stderr visible au niveau warn (journalisé par le superviseur) :
+        // --really-quiet masquait aussi les erreurs d'ouverture de flux.
+        "--no-video".into(),
+        "--msg-level=all=error".into(),
+        "--no-terminal".into(),
+        // mpv reste en vie à la fin de fichier : le tick d'état lit
+        // `eof-reached` par IPC et rapporte IDLE/FINISHED au pont
+        // (l'avance de file côté vibecast en dépend), puis arrête
+        // mpv ; sans cela mpv quitte et la fin n'est pas
+        // distinguable d'un crash.
+        "--keep-open=always".into(),
+        // Durcissement : l'URL du flux est fournie par un appareil du
+        // LAN — pas de hook yt-dlp, pas de config utilisateur, pas de
+        // couche d'affichage audio, ouverture réseau bornée.
+        "--ytdl=no".into(),
+        "--no-config".into(),
+        "--audio-display=no".into(),
+        "--network-timeout=15".into(),
+    ];
+    if let Some(title) = title.filter(|title| !title.is_empty()) {
+        // Un seul argument argv : le titre ne peut pas être interprété
+        // comme une option mpv.
+        args.push(format!("--force-media-title={title}"));
+    }
+    if start_at > 5.0 {
+        args.push(format!("--start={start_at}"));
+    }
+    args.push(format!("--input-ipc-server={}", socket_path.display()));
+    args.push(url.to_string());
+    args
+}
+
 static PLAY_COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static IPC_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mpv_args_hardening_flags_present() {
+        let args = mpv_args(
+            Path::new("/run/user/1000/piondes/cast.sock"),
+            "https://x/aac",
+            0.0,
+            None,
+        );
+        for flag in [
+            "--no-video",
+            "--ytdl=no",
+            "--no-config",
+            "--audio-display=no",
+            "--network-timeout=15",
+            "--keep-open=always",
+        ] {
+            assert!(args.contains(&flag.to_string()), "{flag} absent");
+        }
+        assert!(args
+            .iter()
+            .any(|arg| arg.starts_with("--input-ipc-server=")));
+        assert_eq!(args.last().unwrap(), "https://x/aac");
+        assert!(!args.iter().any(|arg| arg.starts_with("--start=")));
+        assert!(!args
+            .iter()
+            .any(|arg| arg.starts_with("--force-media-title=")));
+    }
+
+    #[test]
+    fn mpv_args_start_and_title_only_when_meaningful() {
+        let args = mpv_args(Path::new("/s"), "https://x", 42.0, Some("Mon titre"));
+        assert!(args.contains(&"--start=42".to_string()));
+        assert!(args.contains(&"--force-media-title=Mon titre".to_string()));
+        // Position courte (< 5 s) : pas de reprise.
+        let args = mpv_args(Path::new("/s"), "https://x", 3.0, Some(""));
+        assert!(!args.iter().any(|arg| arg.starts_with("--start=")));
+        assert!(!args
+            .iter()
+            .any(|arg| arg.starts_with("--force-media-title=")));
+    }
+}
