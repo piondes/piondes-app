@@ -1,0 +1,104 @@
+diff --git a/crates/vibecast-discovery/src/mdns.rs b/crates/vibecast-discovery/src/mdns.rs
+index 439b266..2a71ba6 100644
+--- a/crates/vibecast-discovery/src/mdns.rs
++++ b/crates/vibecast-discovery/src/mdns.rs
+@@ -135,16 +135,14 @@ fn compute_bs(device_id: &str) -> String {
+ /// from the MD5 of `<device_id>-speaker`.
+ #[must_use]
+ pub fn alias_device_id(device_id: &str) -> String {
+-    let digest = Md5::digest(format!("{device_id}-speaker").as_bytes());
+-    let hex = hex::encode(digest);
+-    format!(
+-        "{}-{}-{}-{}-{}",
+-        &hex[0..8],
+-        &hex[8..12],
+-        &hex[12..16],
+-        &hex[16..20],
+-        &hex[20..32]
+-    )
++    // [piondes patch] the alias advertises the SAME device id as the
++    // primary: GET_DEVICE_INFO answers the primary UUID, so senders that
++    // bind their volume control on the advertised id (YouTube Music) work
++    // on both profiles instead of a ghost device. Distinct mDNS instances
++    // (name, ca) keep both profiles listed; clients that deduplicate by id
++    // merge them, which is acceptable (validated: YTM volume, Radio
++    // France listing, Chrome keeps both entries).
++    device_id.to_string()
+ }
+ 
+ /// Canonical `<uuid>.local.` host target, or a sanitized fallback.
+@@ -227,6 +225,19 @@ impl CastAdvertisement {
+         self
+     }
+ 
++    /// Suffix the mDNS service instance (alias profiles).
++    ///
++    /// The alias keeps the PRIMARY device `id` — GET_DEVICE_INFO answers
++    /// that UUID, so senders binding their volume control on the
++    /// advertised id work on both profiles — but must stay a DISTINCT
++    /// mDNS service: the instance (and thus the service fullname) is
++    /// suffixed, while `bs`/`cd` stay those of the same device.
++    #[must_use]
++    pub fn with_instance_suffix(mut self, suffix: &str) -> Self {
++        self.instance = format!("{}{suffix}", self.instance);
++        self
++    }
++
+     /// The advertised TXT record.
+     #[must_use]
+     pub fn txt(&self) -> &CastServiceTxt {
+@@ -495,12 +506,16 @@ mod tests {
+             8009,
+             "aabbcc",
+         )
+-        .with_capabilities("463365");
+-
+-        // Distinct advertised device: id, instance, bs, name, capabilities.
+-        assert_ne!(alias.txt().id, base.txt().id);
++        .with_capabilities("463365")
++        .with_instance_suffix("-speaker");
++
++        // Same device, distinct mDNS service: same id/bs/cd (GET_DEVICE_INFO
++        // answers the primary UUID — senders binding volume on the
++        // advertised id work on both profiles), instance and capabilities
++        // differ.
++        assert_eq!(alias.txt().id, base.txt().id);
++        assert_eq!(alias.txt().bs, base.txt().bs);
+         assert_ne!(alias.instance(), base.instance());
+-        assert_ne!(alias.txt().bs, base.txt().bs);
+         assert_ne!(alias.fullname(), base.fullname());
+         assert_eq!(alias.txt().ca, "463365");
+         assert_eq!(base.txt().ca, "199428");
+@@ -509,14 +524,12 @@ mod tests {
+         assert_eq!(alias.txt().cd, base.txt().cd);
+         assert_eq!(alias.port(), base.port());
+ 
+-        // Derived id is stable across calls and canonical UUID-shaped.
+-        let first = alias_device_id("12345678-1234-1234-1234-123456789abc");
++        // The alias id IS the primary id: senders binding volume on the
++        // advertised id find it in GET_DEVICE_INFO.
+         assert_eq!(
+-            first,
+-            alias_device_id("12345678-1234-1234-1234-123456789abc")
++            alias_device_id("12345678-1234-1234-1234-123456789abc"),
++            "12345678-1234-1234-1234-123456789abc"
+         );
+-        assert_eq!(first.matches('-').count(), 4);
+-        assert_ne!(first, alias_device_id("another-device"));
+     }
+ 
+     #[cfg(feature = "mdns")]
+diff --git a/crates/vibecast-receiver/src/lib.rs b/crates/vibecast-receiver/src/lib.rs
+index 5b75688..dd70cca 100644
+--- a/crates/vibecast-receiver/src/lib.rs
++++ b/crates/vibecast-receiver/src/lib.rs
+@@ -419,7 +419,8 @@ pub async fn spawn(params: ReceiverParams) -> Result<RunningReceiver, ReceiverEr
+         cast_port,
+         &bundle.cert_digest_md5(),
+     )
+-    .with_capabilities(SPEAKER_ALIAS_CAPABILITIES);
++    .with_capabilities(SPEAKER_ALIAS_CAPABILITIES)
++    .with_instance_suffix("-speaker");
+ 
+     #[cfg(feature = "mdns")]
+     let responder = if advertise_mdns {

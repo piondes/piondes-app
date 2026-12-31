@@ -45,6 +45,12 @@ pub const FRAGMENT_NAME: &str = "99-piondes-dsp.conf";
 /// Limite de bandes matérialisées dans le fragment (2 nœuds par bande).
 pub const MAX_BANDS: usize = 16;
 
+/// Sentinelle de cible camillaDSP : aucun sink matériel résolu (le
+/// YAML produit ne doit jamais l'utiliser — cf. `wait_camilla_target`).
+pub const CAMILLA_TARGET_AUTO: &str = "auto";
+/// Attente du sink matériel au démarrage avant d'activer camillaDSP.
+pub const CAMILLA_TARGET_WAIT_SECS: u64 = 30;
+
 /// Type d'une bande d'égaliseur. Les libellés PipeWire correspondants :
 /// `bq_peaking` (cloche), `bq_lowshelf`/`bq_highshelf` (rampes),
 /// `bq_lowpass`/`bq_highpass` (coupures, Q de pente ; le gain est
@@ -849,13 +855,40 @@ impl DspManager {
             )
         };
         let ir_path = if ir_enabled { ir_path } else { None };
-        let target = self.resolve_camilla_target().await;
+        // Au boot, la session PipeWire peut ne pas exposer le DAC
+        // encore (profil renégocié, sink « …stereo-fallback » créé
+        // quelques secondes après le service) : la résolution ne doit
+        // pas retomber sur « auto » — un YAML avec autoconnect
+        // « auto » ne sort nulle part et la chaîne reste muette.
+        // On attend le sink matériel (borné), et on refuse l'activation
+        // s'il n'arrive pas : le son passe alors non filtré sur le
+        // DAC par défaut au lieu d'être avalé par le sink virtuel.
+        let target = self.wait_camilla_target().await;
+        if target == CAMILLA_TARGET_AUTO {
+            return Err(CamillaError::NoHardwareSink(CAMILLA_TARGET_WAIT_SECS));
+        }
         self.activate_camilla(&bands, preamp, ir_path.as_deref(), advanced, &target)
             .await?;
         *self.target.lock().await = Some(target);
         *self.active.lock().await = true;
         self.reapply_volume().await;
         Ok(())
+    }
+
+    /// Attend la résolution d'un sink réel pour camillaDSP : re-essaie
+    /// tant que la cible retombe sur le sentinelle « auto » (aucun DAC
+    /// dans la session), en oubliant la cible mémorisée entre les tours.
+    async fn wait_camilla_target(&self) -> String {
+        let deadline =
+            tokio::time::Instant::now() + std::time::Duration::from_secs(CAMILLA_TARGET_WAIT_SECS);
+        loop {
+            let target = self.resolve_camilla_target().await;
+            if target != CAMILLA_TARGET_AUTO || tokio::time::Instant::now() >= deadline {
+                return target;
+            }
+            self.forget_target().await;
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
     }
 
     /// Cible de sortie du filtrage camillaDSP : le sink multiroom en
@@ -873,7 +906,7 @@ impl DspManager {
         // cible fiable (même résolution que le multiroom).
         match crate::sources::snapcast::hardware_sink(None).await {
             Some(sink) => sink,
-            None => String::from("auto"),
+            None => String::from(CAMILLA_TARGET_AUTO),
         }
     }
 
@@ -1116,7 +1149,26 @@ impl DspManager {
         };
         if let Err(err) = crate::audio::set_global_volume(percent, sink.as_deref()).await {
             tracing::warn!(error = %err, "volume global non réappliqué après restart");
+            // Le DAC mémorisé a pu disparaître : au boot, WirePlumber
+            // recrée le sink matériel sous un autre nom (renégociation
+            // de profil, ex. « …stereo » → « …stereo-fallback »). On
+            // oublie la cible et on retente sur le DAC courant.
+            self.forget_target().await;
+            let sink = match self.volume_sink().await {
+                Some(sink) => Some(sink),
+                None => self.multiroom.output_sink().await,
+            };
+            if let Err(err) = crate::audio::set_global_volume(percent, sink.as_deref()).await {
+                tracing::warn!(error = %err, "volume global non réappliqué (DAC courant)");
+            }
         }
+    }
+
+    /// Oublie le DAC mémorisé : la prochaine résolution du sink de
+    /// volume repart du sink matériel réel de la session (utile quand
+    /// WirePlumber a recréé le nœud sous un autre nom au boot).
+    pub async fn forget_target(&self) {
+        *self.target.lock().await = None;
     }
 
     // --- Presets : sauvegarde, application, suppression ---

@@ -18,7 +18,7 @@
 # La build applique install/vibecast/vibecast-dmr.patch : app Default
 # Media Receiver (CC1AD845) absente d'upstream, qui donne le Cast aux
 # apps tierces (podcasts, Home Assistant…). La version de release
-# (ex. « 0.2.2-dmr1 ») distingue la build patchée du tag amont
+# (ex. « 0.2.2-dmr10 ») distingue la build patchée du tag amont
 # (« upstream_version », ex. « 0.2.2 »).
 #
 # glibc : le runner Ubuntu 24.04 fournit glibc 2.39, Trixie en a 2.41
@@ -30,9 +30,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version de la release (ex. 0.2.2-dmr1)"
+        description: "Version de la release (ex. 0.2.2-dmr10)"
         required: true
-        default: "0.2.2-dmr1"
+        default: "0.2.2-dmr10"
       upstream_version:
         description: "Tag amont vibecast à compiler (ex. 0.2.2)"
         required: true
@@ -96,14 +96,19 @@ jobs:
           git clone --branch v${{ inputs.upstream_version || '0.2.2' }} --depth 1 \
             https://github.com/emilsvennesson/vibecast.git /tmp/vibecast
 
-      # Patch PiOndes : app Default Media Receiver (CC1AD845) — le
-      # récepteur de repli des apps tierces (Podcast Addict, Home
-      # Assistant play_media, navigateurs de fichiers…). Porté en
-      # patch (MIT) contre le tag amont, cf. install/vibecast/.
-      - name: Patch DMR (CC1AD845)
+      # Patchs PiOndes : série thématique (cf. install/vibecast/
+      # README.md) — app Default Media Receiver, robustesse, file,
+      # volume, owner/grâce, mDNS, ports, TLS, YouTube, traces.
+      # Appliqués dans l'ordre lexical ; l'arbre final doit rester
+      # équivalent à l'ancien vibecast-dmr.patch (retiré une fois la
+      # série validée sur le terrain).
+      - name: Série de patchs PiOndes
         run: |
-          git -C /tmp/vibecast apply \
-            "${GITHUB_WORKSPACE}/install/vibecast/vibecast-dmr.patch"
+          set -e
+          for patch in "${GITHUB_WORKSPACE}"/install/vibecast/patches/*.patch; do
+            echo "-- $(basename "$patch")"
+            git -C /tmp/vibecast apply "$patch"
+          done
 
       # Le cache de build se restaure APRÈS le clone : la clé hash le
       # Cargo.lock du workspace (présent seulement après le patch), et
@@ -133,10 +138,10 @@ jobs:
             strip="${{ matrix.gcc }}-strip"
           fi
           "$strip" "/tmp/vibecast/target/${{ matrix.target }}/release/vibecast"
-          tar -czf "$out/vibecast-${{ inputs.version || '0.2.2-dmr1' }}-${{ matrix.arch }}.tar.gz" \
+          tar -czf "$out/vibecast-${{ inputs.version || '0.2.2-dmr10' }}-${{ matrix.arch }}.tar.gz" \
             -C "/tmp/vibecast/target/${{ matrix.target }}/release" vibecast
-          sha256sum "$out/vibecast-${{ inputs.version || '0.2.2-dmr1' }}-${{ matrix.arch }}.tar.gz" \
-            > "$out/vibecast-${{ inputs.version || '0.2.2-dmr1' }}-${{ matrix.arch }}.tar.gz.sha256"
+          sha256sum "$out/vibecast-${{ inputs.version || '0.2.2-dmr10' }}-${{ matrix.arch }}.tar.gz" \
+            > "$out/vibecast-${{ inputs.version || '0.2.2-dmr10' }}-${{ matrix.arch }}.tar.gz.sha256"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -145,7 +150,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    name: GitHub Release vibecast-v${{ inputs.version || '0.2.2-dmr1' }}
+    name: GitHub Release vibecast-v${{ inputs.version || '0.2.2-dmr10' }}
     needs: build
     runs-on: ubuntu-24.04
     permissions:
@@ -162,8 +167,8 @@ jobs:
 
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: vibecast-v${{ inputs.version || '0.2.2-dmr1' }}
-          name: vibecast ${{ inputs.version || '0.2.2-dmr1' }} (récepteur Google Cast)
+          tag_name: vibecast-v${{ inputs.version || '0.2.2-dmr10' }}
+          name: vibecast ${{ inputs.version || '0.2.2-dmr10' }} (récepteur Google Cast)
           body: |
             vibecast (emilsvennesson/vibecast, MIT) cross-compilé pour
             PiOndes : aarch64, armv7 et x86_64. Installation depuis la vue

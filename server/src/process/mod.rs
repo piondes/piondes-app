@@ -168,7 +168,12 @@ impl ProcessSupervisor {
                     let mut buf = Vec::with_capacity(4096);
                     loop {
                         buf.clear();
-                        match reader.read(&mut buf).await {
+                        // read_buf remplit la capacité libre du Vec : un
+                        // read(&mut buf) déréférencerait le Vec vidé en
+                        // slice de longueur nulle, rendrait Ok(0) (EOF
+                        // immédiat), fermerait le pipe et l'enfant
+                        // mourrait en EPIPE à sa première écriture.
+                        match reader.read_buf(&mut buf).await {
                             Ok(0) | Err(_) => return,
                             Ok(_) => {
                                 let line = String::from_utf8_lossy(&buf);

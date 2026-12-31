@@ -1,0 +1,19 @@
+diff --git a/crates/vibecast-cli/src/main.rs b/crates/vibecast-cli/src/main.rs
+index 483bb6d..7d7d5ab 100644
+--- a/crates/vibecast-cli/src/main.rs
++++ b/crates/vibecast-cli/src/main.rs
+@@ -186,7 +186,13 @@ fn init_tracing(log_level: Option<&str>) {
+         Some(level) => EnvFilter::new(level),
+         None => EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+     };
+-    tracing_subscriber::fmt().with_env_filter(filter).init();
++    // [piondes patch] daemon logs go to stderr: supervisors pipe stderr
++    // (stdout is often redirected to /dev/null) — with the default stdout
++    // writer, every log line was silently discarded.
++    tracing_subscriber::fmt()
++        .with_env_filter(filter)
++        .with_writer(std::io::stderr)
++        .init();
+ }
+ 
+ fn default_data_dir() -> PathBuf {

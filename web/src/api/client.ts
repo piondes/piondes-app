@@ -212,6 +212,10 @@ export interface CastStatus {
   certs: CastCertsState
   session: CastSession | null
   device_name: string
+  sender_grace_secs: number
+  media_grace_secs: number
+  dmr_app_ids: string[]
+  alias_enabled: boolean
   detail: string | null
 }
 
@@ -219,7 +223,14 @@ export function fetchCast(): Promise<CastStatus> {
   return requestJson<CastStatus>('/api/cast')
 }
 
-export function updateCast(patch: { enabled?: boolean; device_name?: string }): Promise<CastStatus> {
+export function updateCast(patch: {
+  enabled?: boolean
+  device_name?: string
+  sender_grace_secs?: number
+  media_grace_secs?: number
+  dmr_app_ids?: string[]
+  alias_enabled?: boolean
+}): Promise<CastStatus> {
   return requestJson<CastStatus>('/api/cast', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },

@@ -61,6 +61,8 @@ pub enum CamillaError {
     Rejected(String),
     #[error("échec du routage PipeWire : {0}")]
     Routing(String),
+    #[error("aucun sink matériel (DAC) dans la session PipeWire après {0} s : activation de camillaDSP différée (le son sort non filtré)")]
+    NoHardwareSink(u64),
     #[error("erreur d'entrée/sortie : {0}")]
     Io(String),
 }

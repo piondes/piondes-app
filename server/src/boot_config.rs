@@ -732,8 +732,7 @@ fn apply_to_content(original: &str, patch: &BootConfigPatch) -> Result<String, B
     }
     // LEDs Ethernet éteintes (Pi 4B/400 — le garde de `apply` a déjà
     // vérifié le modèle). Valeurs 4 : LEDs éteintes pour le PHY du Pi 4.
-    if !patch.eth_leds
-        && !has_active(&|line| matches!(active_dtparam(line), Some(("eth_led0", _))))
+    if !patch.eth_leds && !has_active(&|line| matches!(active_dtparam(line), Some(("eth_led0", _))))
     {
         block_lines.push("dtparam=eth_led0=4".to_string());
         block_lines.push("dtparam=eth_led1=4".to_string());
@@ -981,11 +980,8 @@ mod tests {
         assert!(merged.contains("dtparam=eth_led0=4"));
         assert!(merged.contains("dtparam=eth_led1=4"));
         // Réactivées : les dtparam disparaissent.
-        let back = apply_to_content(
-            &merged,
-            &patch_eth(true, &[], true, true, true, true, true),
-        )
-        .expect("application valide");
+        let back = apply_to_content(&merged, &patch_eth(true, &[], true, true, true, true, true))
+            .expect("application valide");
         assert!(!back.contains("eth_led0"));
         assert!(!back.contains("eth_led1"));
     }
