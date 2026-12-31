@@ -825,3 +825,26 @@ setVolume.
 
 Binaires de test déployés sur .180 et .38 : vibecast dmr14 (série
 0015) + piondes (préchauffage). Découverte mDNS vérifiée (4 appareils).
+
+Complément §25 (suite, même journée) — volume YTM, l'enquête complète :
+
+- Le RECEIVER_STATUS sortant est correct (`controlType:
+  "attenuation"`, level, stepInterval) ; Podcast Addict et pychromecast
+  pilotent le volume sans problème. YTM **interroge** le lounge
+  (`getVolume` → `onVolumeChanged volume=100`) mais son slider n'émet
+  RIEN (ni lounge, ni receiver) quand on le déplace, et les touches
+  physiques n'ouvrent même pas d'overlay.
+- **Le volume YTM fonctionne sur le profil principal (audio, ca
+  199428) et échoue sur l'alias « speaker » (ca 463365)** : l'alias
+  annonce un UUID différent (md5 du device id) mais le récepteur répond
+  toujours l'UUID primaire dans GET_DEVICE_INFO — le client lie son
+  contrôle de volume à un appareil fantôme. Non réparable sans un
+  second listener TLS/port dédié à l'alias (refusé : état dupliqué).
+  Usage : YTM → profil principal ; Radio France → alias.
+- Deux bugs trouvés en cours de route, corrigés :
+  1. vibecast loggait sur **stdout** (jeté par piondes, `Stdio::null`)
+     — patch 0016 : logs sur stderr, désormais pompés dans le journal.
+  2. La pompe stderr de piondes lisait `read(&mut Vec vidé)` = slice
+     nulle → Ok(0) → tâche sortie → pipe fermé → tout enfant qui écrit
+     sur stderr meurt en EPIPE (exit 101). `read_buf` corrige ; les
+     anciens binaires (stdout) masquaient le bug.
