@@ -786,3 +786,15 @@ Complément (même enquête) : au boot, WirePlumber recrée le DAC sous un
 autre nom (`…stereo` → `…stereo-fallback`) ; `reapply_volume` et le
 surveilleur audio oublient désormais la cible mémorisée après échecs
 répétés (`DspManager::forget_target`) et re-résolvent le DAC réel.
+
+Complément §24 (même journée) : le silence après reboot avait une
+DEUXIÈME cause, camillaDSP cette fois — la résolution de cible au boot
+(`resolve_camilla_target`) tournait avant que le sink DAC existe
+(« …stereo-fallback » créé quelques secondes après le service) et
+retombait sur la sentinelle « auto » : le YAML généré ne sortait
+nulle part, les sources étaient routées dans `piondes_camilla_in` et
+le flux mourait dans le sink virtuel (Soloist en lecture, DAC
+SUSPENDED). L'activation attend désormais le sink réel (30 s max)
+et refuse sinon — le son sort non filtré sur le DAC par défaut
+(`CamillaError::NoHardwareSink`). Validé par reboot complet sur .180 :
+cible résolue en ~4 s, flux CamillaDSP sur le DAC, volume 89 appliqué.
