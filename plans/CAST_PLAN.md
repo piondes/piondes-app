@@ -756,3 +756,33 @@ processus yt-dlp passe pour une lecture normale.
 - Nota : `RUST_LOG=info,piondes::process=debug` ajouté à l'unité
   systemd du Salon pour la matrice de validation (stderr mpv visible
   dans le journal) — à retirer après S5.
+
+## §24. Silence après reboot : config.volume écrasé à 0 au démarrage (31 déc., cause racine)
+
+Symptôme (Salon .180, remonté pendant S5) : après un reboot du Pi,
+aucun son ; redémarrer piondes semblait suffire. Diagnostic par
+backtrace (`std::backtrace` temporaire dans `Config::save`, activée
+par `PIONDES_TRACE_SAVE=1` — instrumentation retirée) :
+
+- `spawn_volume_applier` (S2.4/S2.5) consommait un `tokio::sync::watch`
+  né avec `CastVolumeUpdate::default()` (`percent = 0`) ; `last_applied`
+  démarrait à `None`, donc la **valeur initiale du canal** était
+  traitée comme une demande du sender : à chaque démarrage du serveur,
+  le hook persistait `config.volume = 0` (seul champ modifié, constaté
+  par diff config/.bak) et appliquait 0 au DAC. La config empoisonnée
+  était rechargée au boot suivant → silence persistant.
+- La valeur « volume global appliqué percent=N » du journal est
+  trompeuse : la tâche audio lit `config.volume` AVANT l'écriture du
+  hook (tâches concurrentes).
+
+Correctif (PR S4-cablage) : la boucle d'application ne réagit qu'aux
+vrais envois (`rx.changed()`), jamais à la valeur initiale ; un
+« volume 0 » explicite du sender reste appliqué (test
+`volume_valeur_initiale_pas_appliquee_au_hook`). Validé sur .180 :
+config à 37 → restart → config 37 ; reboot complet → DAC à 37 %,
+`volume global appliqué percent=37`, DSP actif.
+
+Complément (même enquête) : au boot, WirePlumber recrée le DAC sous un
+autre nom (`…stereo` → `…stereo-fallback`) ; `reapply_volume` et le
+surveilleur audio oublient désormais la cible mémorisée après échecs
+répétés (`DspManager::forget_target`) et re-résolvent le DAC réel.
