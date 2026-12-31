@@ -848,3 +848,17 @@ Complément §25 (suite, même journée) — volume YTM, l'enquête complète :
      nulle → Ok(0) → tâche sortie → pipe fermé → tout enfant qui écrit
      sur stderr meurt en EPIPE (exit 101). `read_buf` corrige ; les
      anciens binaires (stdout) masquaient le bug.
+
+## §26. Alias : même UUID que le primaire (dmr14, patch 0017)
+
+Décision mainteneur (31 déc., après validation terrain) : l'alias
+« {nom} speaker » annonce désormais le MÊME device id que le primaire
+(même `bs`/`cd` — même appareil, même certificat) et reste un service
+mDNS distinct via un nom d'instance suffixé
+(`with_instance_suffix("-speaker")`). Motivation : `GET_DEVICE_INFO`
+répond toujours l'UUID primaire — les senders qui lient leur contrôle
+de volume sur l'id annoncé (YTM sur l'alias) voyaient un appareil
+fantôme (slider 0, touches mortes). Validé : volume YTM sur les deux
+profils, Radio France liste toujours l'alias (ca=463365), Chrome garde
+les deux entrées. Limite documentée : un client qui dédupliquerait par
+id fusionnerait les deux profils — accepté.
