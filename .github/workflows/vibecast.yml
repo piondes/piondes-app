@@ -18,7 +18,7 @@
 # La build applique install/vibecast/vibecast-dmr.patch : app Default
 # Media Receiver (CC1AD845) absente d'upstream, qui donne le Cast aux
 # apps tierces (podcasts, Home Assistant…). La version de release
-# (ex. « 0.2.2-dmr10 ») distingue la build patchée du tag amont
+# (ex. « 0.2.2-dmr14 ») distingue la build patchée du tag amont
 # (« upstream_version », ex. « 0.2.2 »).
 #
 # glibc : le runner Ubuntu 24.04 fournit glibc 2.39, Trixie en a 2.41
@@ -30,9 +30,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version de la release (ex. 0.2.2-dmr10)"
+        description: "Version de la release (ex. 0.2.2-dmr14)"
         required: true
-        default: "0.2.2-dmr10"
+        default: "0.2.2-dmr14"
       upstream_version:
         description: "Tag amont vibecast à compiler (ex. 0.2.2)"
         required: true
@@ -138,10 +138,10 @@ jobs:
             strip="${{ matrix.gcc }}-strip"
           fi
           "$strip" "/tmp/vibecast/target/${{ matrix.target }}/release/vibecast"
-          tar -czf "$out/vibecast-${{ inputs.version || '0.2.2-dmr10' }}-${{ matrix.arch }}.tar.gz" \
+          tar -czf "$out/vibecast-${{ inputs.version || '0.2.2-dmr14' }}-${{ matrix.arch }}.tar.gz" \
             -C "/tmp/vibecast/target/${{ matrix.target }}/release" vibecast
-          sha256sum "$out/vibecast-${{ inputs.version || '0.2.2-dmr10' }}-${{ matrix.arch }}.tar.gz" \
-            > "$out/vibecast-${{ inputs.version || '0.2.2-dmr10' }}-${{ matrix.arch }}.tar.gz.sha256"
+          sha256sum "$out/vibecast-${{ inputs.version || '0.2.2-dmr14' }}-${{ matrix.arch }}.tar.gz" \
+            > "$out/vibecast-${{ inputs.version || '0.2.2-dmr14' }}-${{ matrix.arch }}.tar.gz.sha256"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -150,7 +150,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    name: GitHub Release vibecast-v${{ inputs.version || '0.2.2-dmr10' }}
+    name: GitHub Release vibecast-v${{ inputs.version || '0.2.2-dmr14' }}
     needs: build
     runs-on: ubuntu-24.04
     permissions:
@@ -167,8 +167,8 @@ jobs:
 
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: vibecast-v${{ inputs.version || '0.2.2-dmr10' }}
-          name: vibecast ${{ inputs.version || '0.2.2-dmr10' }} (récepteur Google Cast)
+          tag_name: vibecast-v${{ inputs.version || '0.2.2-dmr14' }}
+          name: vibecast ${{ inputs.version || '0.2.2-dmr14' }} (récepteur Google Cast)
           body: |
             vibecast (emilsvennesson/vibecast, MIT) cross-compilé pour
             PiOndes : aarch64, armv7 et x86_64. Installation depuis la vue
