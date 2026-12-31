@@ -724,3 +724,35 @@ mpv tel quel.
 - **Volume remonté au sender** : toujours impossible (PlayerReport =
   State/Error uniquement, cf. §21) — piste future côté patch si un cas
   d'usage réel apparaît.
+
+## §23. Validation terrain S5 (31 déc., Salon .180, dmr11) — confirmation empirique de P6
+
+Deux symptômes remontés par le mainteneur après le déploiement de dmr11
+(existaient avant dmr11) :
+1. certaines chansons « vont directement à la fin » ;
+2. deuxième chanson d'une file : aucun son, le sender affiche
+   pourtant « en lecture ».
+
+Diagnostic sur le Pi (journal debug `piondes::process` + reproduction
+pychromecast avec WAV servis sur le LAN) : **le hook `ytdl_hook` de
+mpv intercepte toute URL quand `yt-dlp` est dans le PATH** (paquet
+système `/usr/bin/yt-dlp` présent sur le Salon, absent de la Cuisine).
+yt-dlp refuse l'URL (« Unsupported URL »), mpv abandonne le chargement
+(`Failed to recognize file format`, exit 2) — le DMR avait déjà
+répondu PLAYING au sender : lecture affichée, aucun son. La variance
+entre chansons vient de la forme de l'URL fournie par le provider et
+du temps de démarrage de yt-dlp (2–5 s) : le mpv tué avant la fin du
+processus yt-dlp passe pour une lecture normale.
+
+- Mitigation immédiate appliquée au Salon : `~/.config/mpv/mpv.conf` →
+  `ytdl=no` (lu par le lecteur Cast déployé, qui ne passe pas encore
+  `--no-config`). Reproduit et validé : file de 2 éléments enchaînée,
+  position/durée rapportées au sender, flux mpv visible dans
+  PipeWire, plus aucun exit 2.
+- Correctif définitif : S1.6 (PR #151) `--ytdl=no --no-config` —
+  dès que la pile sera déployée, le mpv.conf devient inutile.
+- Rien dans PiOndes n'utilise yt-dlp : envisager de ne pas
+  l'embarquer dans l'image, ou l'y laisser (inoffensif avec --ytdl=no).
+- Nota : `RUST_LOG=info,piondes::process=debug` ajouté à l'unité
+  systemd du Salon pour la matrice de validation (stderr mpv visible
+  dans le journal) — à retirer après S5.
