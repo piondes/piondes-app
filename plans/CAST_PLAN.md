@@ -798,3 +798,30 @@ SUSPENDED). L'activation attend désormais le sink réel (30 s max)
 et refuse sinon — le son sort non filtré sur le DAC par défaut
 (`CamillaError::NoHardwareSink`). Validé par reboot complet sur .180 :
 cible résolue en ~4 s, flux CamillaDSP sur le DAC, volume 89 appliqué.
+
+## §25. Radio France et volume YTM — deux régressions S5 (31 déc., dmr14)
+
+**Radio France (cast cassé)** : le préchauffage CDN introduit pour les
+jetons googlevideo s'appliquait à TOUTES les URL. Les flux Radio
+France ne passent jamais la sonde (en-têtes requis / géoblocage) : 75 s
+d'attente puis « tentative quand même », pendant que le sender
+abandonnait (LOAD sans réponse utile). Correctif : `needs_warm_up()`
+ne retient que `*.googlevideo.com` ; toute autre source démarre mpv
+immédiatement.
+
+**Volume YouTube Music (slider à 0, pas de réglage)** : le protocole
+lounge de l'app YouTube répondait `getVolume` par un 100 codé en dur
+et **ignorait `setVolume`** — le slider YTM (qui pilote le lounge, pas
+le namespace receiver) restait à 0 et ne changeait rien. Correctif
+(patch 0015) : `setVolume` (volume 0-100, mute optionnel) est résolu
+contre le dernier état connu, écho `onVolumeChanged` avec les vraies
+valeurs, et route vers le volume device du hub — même chemin que
+SET_VOLUME du namespace receiver (miroir des sessions, commande
+PlayerCommand::Volume au pont → hook piondes → volume global,
+config persistée). `getVolume` répond l'état mémorisé. Limite
+connue : un volume changé par le slider système Android (receiver)
+n'est pas repoussé au lounge — l'app YTM le verra au prochain
+setVolume.
+
+Binaires de test déployés sur .180 et .38 : vibecast dmr14 (série
+0015) + piondes (préchauffage). Découverte mDNS vérifiée (4 appareils).
