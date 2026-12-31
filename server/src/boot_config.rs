@@ -190,6 +190,69 @@ pub const SOUND_CARD_OVERLAYS: &[&str] = &[
     "adafruit-max98357a",
 ];
 
+/// Overlays dont le pilote accepte le paramètre `leds_off` : la LED
+/// d'activité reliée à la puce PCM512x (GPIO4) est éteinte en permanence
+/// (README des overlays Raspberry Pi). Concerne aussi les clones PCM5122
+/// configurés comme un HiFiBerry DAC+ (PiFi DAC+ 2.0…). Une LED
+/// d'alimentation câblée en dur n'est pas pilotable.
+pub const LEDS_OFF_OVERLAYS: &[&str] = &[
+    "hifiberry-adc",
+    "hifiberry-amp100",
+    "hifiberry-amp4pro",
+    "hifiberry-dacplus",
+    "hifiberry-dacplus-pro",
+    "hifiberry-dacplus-std",
+    "hifiberry-dacplusadc",
+    "hifiberry-dacplusadcpro",
+];
+
+/// Paramètre d'overlay qui éteint les LED du DAC (`leds_off`,
+/// `leds_off=true`, `=on`, `=1`, `=yes`). `leds_off=false` ne compte pas.
+fn is_leds_off_param(param: &str) -> bool {
+    match param.trim().split_once('=') {
+        None => param.trim() == "leds_off",
+        Some((key, value)) => {
+            key.trim() == "leds_off" && matches!(value.trim(), "true" | "on" | "1" | "yes" | "y")
+        }
+    }
+}
+
+/// Paramètre `leds_off` sous toutes ses formes (y compris `=false`).
+fn is_leds_param(param: &str) -> bool {
+    param.trim().split('=').next().map(str::trim) == Some("leds_off")
+}
+
+/// Valeur d'overlay (`nom,param,…`) sans ses paramètres `leds_off`, et
+/// indicateur « LED éteintes » (dernière valeur gagne, comme le firmware).
+fn split_leds_param(overlay: &str) -> (String, bool) {
+    let mut parts = overlay.split(',');
+    let mut value = parts.next().unwrap_or(overlay).to_string();
+    let mut leds_off = false;
+    for param in parts {
+        if is_leds_param(param) {
+            leds_off = is_leds_off_param(param);
+        } else {
+            value.push(',');
+            value.push_str(param);
+        }
+    }
+    (value, leds_off)
+}
+
+/// Valeur d'overlay avec ou sans `leds_off` : les autres paramètres sont
+/// conservés ; seuls les overlays de [`LEDS_OFF_OVERLAYS`] sont touchés.
+fn with_leds_param(overlay: &str, leds_off: bool) -> String {
+    let name = overlay.split(',').next().unwrap_or(overlay);
+    if !LEDS_OFF_OVERLAYS.contains(&name) {
+        return overlay.to_string();
+    }
+    let (mut value, _) = split_leds_param(overlay);
+    if leds_off {
+        value.push_str(",leds_off");
+    }
+    value
+}
+
 /// Contenu découpé : lignes hors bloc + lignes du bloc géré.
 fn split_block(content: &str) -> (Vec<String>, Vec<String>) {
     let mut outside = Vec::new();
@@ -226,6 +289,7 @@ struct BlockValues {
     bluetooth: Option<bool>,
     wifi: Option<bool>,
     leds: Option<bool>,
+    dac_leds: Option<bool>,
     external_lines: Vec<String>,
 }
 
@@ -253,9 +317,19 @@ fn effective_values<'a>(lines: impl IntoIterator<Item = (&'a str, bool)>) -> Blo
                 _ => {
                     // Overlay de DAC : une carte du catalogue, ou un overlay
                     // que PiOndes a posé dans son bloc (entrée personnalisée).
+                    // La valeur exposée garde les paramètres (round-trip de
+                    // l'IHM) sauf `leds_off`, porté par `dac_leds`.
                     if in_block || SOUND_CARD_OVERLAYS.contains(&name) {
-                        if !values.overlays.iter().any(|o| o == name) {
-                            values.overlays.push(name.to_string());
+                        let overlay = overlay_of_line(line).unwrap_or(name);
+                        let (value, leds_off) = split_leds_param(overlay);
+                        if LEDS_OFF_OVERLAYS.contains(&name) {
+                            values.dac_leds = Some(!leds_off);
+                        }
+                        let same_name =
+                            |o: &String| o.split(',').next().unwrap_or(o.as_str()) == name;
+                        match values.overlays.iter_mut().find(|o| same_name(o)) {
+                            Some(existing) => *existing = value,
+                            None => values.overlays.push(value),
                         }
                     } else {
                         values.external_lines.push(line.trim().to_string());
@@ -299,6 +373,9 @@ pub struct BootConfigStatus {
     pub wifi: bool,
     /// LEDs de la carte allumées (défaut allumées).
     pub leds: bool,
+    /// LED du DAC allumées : faux si l'overlay du DAC porte `leds_off`
+    /// (cartes de [`LEDS_OFF_OVERLAYS`] uniquement ; défaut allumées).
+    pub dac_leds: bool,
     /// Overlays/dtparam posés manuellement hors du bloc géré (informatif).
     pub external_lines: Vec<String>,
 }
@@ -319,6 +396,7 @@ pub async fn status() -> BootConfigStatus {
             bluetooth: true,
             wifi: true,
             leds: true,
+            dac_leds: true,
             external_lines: Vec::new(),
         };
     };
@@ -356,6 +434,7 @@ pub async fn status() -> BootConfigStatus {
         bluetooth: values.bluetooth.unwrap_or(true),
         wifi: values.wifi.unwrap_or(true),
         leds: values.leds.unwrap_or(true),
+        dac_leds: values.dac_leds.unwrap_or(true),
         external_lines: values.external_lines,
     }
 }
@@ -401,6 +480,11 @@ pub struct BootConfigPatch {
     /// LEDs de la carte (ACT et PWR) : off les éteint via dtparam.
     #[serde(default = "default_true")]
     pub leds: bool,
+    /// LED du DAC : off ajoute `leds_off` à l'overlay (cartes de
+    /// [`LEDS_OFF_OVERLAYS`]). Un `leds_off` saisi dans l'overlay compte
+    /// aussi comme off.
+    #[serde(default = "default_true")]
+    pub dac_leds: bool,
 }
 
 /// Normalize et valide les overlays du patch (sans doublon).
@@ -409,8 +493,10 @@ fn selected_overlays(patch: &BootConfigPatch) -> Result<Vec<String>, BootConfigE
     for overlay in &patch.overlays {
         let overlay = overlay.trim().trim_start_matches("dtoverlay=");
         validate_overlay(overlay)?;
-        if !overlays.contains(&overlay.to_string()) {
-            overlays.push(overlay.to_string());
+        let (_, explicit_off) = split_leds_param(overlay);
+        let overlay = with_leds_param(overlay, explicit_off || !patch.dac_leds);
+        if !overlays.contains(&overlay) {
+            overlays.push(overlay);
         }
     }
     Ok(overlays)
@@ -447,6 +533,25 @@ fn apply_to_content(original: &str, patch: &BootConfigPatch) -> Result<String, B
         Some(name) => !(SOUND_CARD_OVERLAYS.contains(&name) && !selected_names.contains(&name)),
         None => true,
     });
+
+    // --- LED du DAC : `leds_off` ajouté/retiré en place sur les lignes
+    // existantes de l'overlay sélectionné (les autres paramètres restent).
+    for line in body.iter_mut() {
+        let Some(name) = active_overlay_name(line) else {
+            continue;
+        };
+        if !LEDS_OFF_OVERLAYS.contains(&name) {
+            continue;
+        }
+        if let Some(wanted) = selected
+            .iter()
+            .find(|o| o.split(',').next().unwrap_or(o.as_str()) == name)
+        {
+            let (_, leds_off) = split_leds_param(wanted);
+            let current = overlay_of_line(line).unwrap_or(name);
+            *line = format!("dtoverlay={}", with_leds_param(current, leds_off));
+        }
+    }
 
     // --- Réactivé : retirer les lignes de désactivation. ---
     if patch.bluetooth {
@@ -632,6 +737,7 @@ pub async fn apply(patch: BootConfigPatch) -> Result<BootConfigStatus, BootConfi
         bluetooth = patch.bluetooth,
         wifi = patch.wifi,
         leds = patch.leds,
+        dac_leds = patch.dac_leds,
         "config.txt mis à jour (effective après redémarrage)"
     );
     Ok(status().await)
@@ -706,6 +812,7 @@ mod tests {
             bluetooth,
             wifi,
             leds,
+            dac_leds: true,
         }
     }
 
@@ -860,7 +967,7 @@ mod tests {
             "overlays": []
         }))
         .expect("champs optionnels absents acceptés");
-        assert!(parsed.hdmi && parsed.bluetooth && parsed.wifi && parsed.leds);
+        assert!(parsed.hdmi && parsed.bluetooth && parsed.wifi && parsed.leds && parsed.dac_leds);
     }
 
     #[test]
@@ -967,6 +1074,100 @@ mod tests {
             .external_lines
             .iter()
             .any(|line| line.contains("i2c_arm") || line.contains("i2s")));
+    }
+
+    #[test]
+    fn dac_leds_off_adds_param_to_block_overlay() {
+        let original = "dtparam=audio=on\n";
+        let mut off = patch(false, &["hifiberry-dacplus"], true, true, true, true);
+        off.dac_leds = false;
+        let merged = apply_to_content(original, &off).expect("application valide");
+        assert!(merged.contains("dtoverlay=hifiberry-dacplus,leds_off\n"));
+
+        // État relu : overlay nu (sélection du catalogue), LED éteintes.
+        let (outside, block) = split_block(&merged);
+        let values = effective_values(
+            outside
+                .iter()
+                .map(|l| (l.as_str(), false))
+                .chain(block.iter().map(|l| (l.as_str(), true))),
+        );
+        assert_eq!(values.overlays, vec!["hifiberry-dacplus".to_string()]);
+        assert_eq!(values.dac_leds, Some(false));
+
+        // Rallumées : le paramètre disparaît.
+        let back = apply_to_content(
+            &merged,
+            &patch(false, &["hifiberry-dacplus"], true, true, true, true),
+        )
+        .expect("application valide");
+        assert!(back.contains("dtoverlay=hifiberry-dacplus\n"));
+        assert!(!back.contains("leds_off"));
+    }
+
+    #[test]
+    fn dac_leds_edited_in_place_keeping_other_params() {
+        let original = "dtparam=i2c_arm=on\n\
+                        dtparam=i2s=on\n\
+                        force_eeprom_read=0\n\
+                        dtoverlay=hifiberry-dacplus,slave\n";
+        let mut off = patch(true, &["hifiberry-dacplus,slave"], true, true, true, true);
+        off.dac_leds = false;
+        let merged = apply_to_content(original, &off).expect("application valide");
+        assert_eq!(
+            merged,
+            original.replace("dacplus,slave", "dacplus,slave,leds_off")
+        );
+        let values = effective_values(merged.lines().map(|l| (l, false)));
+        assert_eq!(values.overlays, vec!["hifiberry-dacplus,slave".to_string()]);
+        assert_eq!(values.dac_leds, Some(false));
+
+        let back = apply_to_content(
+            &merged,
+            &patch(true, &["hifiberry-dacplus,slave"], true, true, true, true),
+        )
+        .expect("application valide");
+        assert_eq!(back, original);
+    }
+
+    #[test]
+    fn dac_leds_ignored_for_unsupported_overlays() {
+        let mut off = patch(true, &["iqaudio-dacplus,auto_mute"], true, true, true, true);
+        off.dac_leds = false;
+        let merged = apply_to_content("", &off).expect("application valide");
+        assert!(merged.contains("dtoverlay=iqaudio-dacplus,auto_mute\n"));
+        assert!(!merged.contains("leds_off"));
+        // Les paramètres d'un overlay sont exposés (round-trip de l'IHM).
+        let (_, block) = split_block(&merged);
+        let values = effective_values(block.iter().map(|l| (l.as_str(), true)));
+        assert_eq!(
+            values.overlays,
+            vec!["iqaudio-dacplus,auto_mute".to_string()]
+        );
+        assert_eq!(values.dac_leds, None);
+    }
+
+    #[test]
+    fn explicit_leds_off_in_overlay_is_kept() {
+        // Saisie libre « hifiberry-dacplus,leds_off=true » : vaut LED éteintes.
+        let merged = apply_to_content(
+            "",
+            &patch(
+                true,
+                &["hifiberry-dacplus,leds_off=true"],
+                true,
+                true,
+                true,
+                true,
+            ),
+        )
+        .expect("application valide");
+        assert!(merged.contains("dtoverlay=hifiberry-dacplus,leds_off\n"));
+        assert!(!is_leds_off_param("leds_off=false"));
+        assert_eq!(
+            split_leds_param("hifiberry-dacplus,leds_off=false"),
+            ("hifiberry-dacplus".to_string(), false)
+        );
     }
 
     #[tokio::test]

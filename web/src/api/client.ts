@@ -102,6 +102,8 @@ export interface BootConfigStatus {
   bluetooth: boolean
   wifi: boolean
   leds: boolean
+  /** LED du DAC allumées (faux si l'overlay porte `leds_off`). */
+  dac_leds: boolean
   external_lines: string[]
 }
 
@@ -117,6 +119,7 @@ export function updateBootConfig(patch: {
   bluetooth: boolean
   wifi: boolean
   leds: boolean
+  dac_leds: boolean
 }): Promise<BootConfigStatus> {
   return requestJson<BootConfigStatus>('/api/boot-config', {
     method: 'PUT',

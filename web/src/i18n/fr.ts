@@ -629,6 +629,9 @@ export default {
     wifiToggle: 'WiFi intégré',
     wifiHint:
       'Attention : si vous administrez le Pi en WiFi, couper le WiFi intégré vous coupera l’accès (dtoverlay=disable-wifi).',
+    dacLedsToggle: 'LED du DAC allumées',
+    dacLedsHint:
+      'Décochée : la LED pilotée par la puce du DAC est éteinte en permanence (paramètre leds_off de l’overlay). Une LED d’alimentation câblée en dur, fréquente sur les clones (PiFi DAC+ 2.0…), reste allumée.',
     ledsToggle: 'LEDs de la carte (ACT et PWR)',
     ledsHint:
       'Éteintes, la carte est silencieuse visuellement — pratique pour une chambre ou un salon (dtparam act_led/pwr_led).',

@@ -201,7 +201,7 @@ async function toggleMcp() {
 /** Overlays DAC I2S courants (noms exacts des overlays Raspberry Pi OS Trixie). */
 const DAC_OVERLAYS = [
   { value: 'hifiberry-dac', label: 'HiFiBerry DAC' },
-  { value: 'hifiberry-dacplus', label: 'HiFiBerry DAC+' },
+  { value: 'hifiberry-dacplus', label: 'HiFiBerry DAC+ / PiFi DAC+ 2.0' },
   { value: 'hifiberry-dacplus-pro', label: 'HiFiBerry DAC+ Pro' },
   { value: 'hifiberry-dacplus-std', label: 'HiFiBerry DAC+ Standard' },
   { value: 'hifiberry-dac2pro', label: 'HiFiBerry DAC2 Pro' },
@@ -256,6 +256,32 @@ const DAC_OVERLAYS = [
   { value: 'adafruit-max98357a', label: 'MAX98357A (Adafruit, amplifié)' },
 ] as const
 
+/** Overlays acceptant `leds_off` (LED reliée à la puce PCM512x) — miroir
+ * de `boot_config::LEDS_OFF_OVERLAYS` côté serveur. */
+const LEDS_OFF_OVERLAYS: readonly string[] = [
+  'hifiberry-adc',
+  'hifiberry-amp100',
+  'hifiberry-amp4pro',
+  'hifiberry-dacplus',
+  'hifiberry-dacplus-pro',
+  'hifiberry-dacplus-std',
+  'hifiberry-dacplusadc',
+  'hifiberry-dacplusadcpro',
+]
+
+/** Nom d'un overlay sans ses paramètres (`nom,param,…`). */
+function overlayName(overlay: string): string {
+  return overlay.split(',')[0]?.trim() ?? ''
+}
+
+/** Paramètre `leds_off` actif dans la valeur d'un overlay. */
+function hasLedsOffParam(overlay: string): boolean {
+  return overlay
+    .split(',')
+    .slice(1)
+    .some((param) => /^leds_off(=(true|on|1|yes|y))?$/.test(param.trim()))
+}
+
 const boot = ref<BootConfigStatus | null>(null)
 const systemInfo = ref<SystemInfo | null>(null)
 const bootError = ref<string | null>(null)
@@ -264,6 +290,7 @@ const bootHdmi = ref(true)
 const bootBt = ref(true)
 const bootWifi = ref(true)
 const bootLeds = ref(true)
+const bootDacLeds = ref(true)
 const dacOverlay = ref('none')
 const dacCustom = ref('')
 const bootSaved = ref(false)
@@ -294,6 +321,7 @@ function applyBootToForm(status: BootConfigStatus) {
   bootBt.value = status.bluetooth
   bootWifi.value = status.wifi
   bootLeds.value = status.leds
+  bootDacLeds.value = status.dac_leds ?? true
   const overlays = status.overlays
   if (overlays.length === 0) {
     dacOverlay.value = 'none'
@@ -318,6 +346,23 @@ const dacOverlayValue = computed(() => {
   return [dacOverlay.value]
 })
 
+/** Le DAC choisi a une LED pilotable (paramètre `leds_off`). */
+const dacLedsSupported = computed(() =>
+  dacOverlayValue.value.some((overlay) => LEDS_OFF_OVERLAYS.includes(overlayName(overlay))),
+)
+
+/** Valeur d'overlay telle que le serveur l'écrira (`leds_off` ajouté ou
+ * retiré selon la case, pour les seuls overlays qui l'acceptent). */
+function overlayWithLeds(overlay: string): string {
+  if (!LEDS_OFF_OVERLAYS.includes(overlayName(overlay))) return overlay
+  const off = !bootDacLeds.value || hasLedsOffParam(overlay)
+  const params = overlay
+    .split(',')
+    .filter((param, index) => index === 0 || !/^leds_off(=.*)?$/.test(param.trim()))
+  if (off) params.push('leds_off')
+  return params.join(',')
+}
+
 /** Aperçu des lignes que PiOndes appliquera dans config.txt. */
 const blockPreview = computed(() => {
   const dac = dacOverlayValue.value
@@ -327,7 +372,7 @@ const blockPreview = computed(() => {
   }
   lines.push(`dtparam=audio=${bootAudio.value ? 'on' : 'off'}`)
   for (const overlay of dac) {
-    lines.push(`dtoverlay=${overlay}`)
+    lines.push(`dtoverlay=${overlayWithLeds(overlay)}`)
   }
   if (!bootHdmi.value) lines.push('dtoverlay=vc4-kms-v3d,nohdmi')
   if (!bootBt.value) lines.push('dtoverlay=disable-bt')
@@ -354,6 +399,7 @@ async function saveBoot() {
         bluetooth: bootBt.value,
         wifi: bootWifi.value,
         leds: bootLeds.value,
+        dac_leds: bootDacLeds.value,
       }),
     )
     bootSaved.value = true
@@ -527,6 +573,13 @@ async function save() {
           class="rounded border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
         />
       </label>
+      <div v-if="dacLedsSupported" class="flex flex-col gap-1">
+        <label class="flex items-center gap-2 text-sm text-slate-300">
+          <input v-model="bootDacLeds" type="checkbox" class="h-4 w-4 accent-emerald-600" />
+          {{ t('settings.dacLedsToggle') }}
+        </label>
+        <p class="text-xs text-slate-400">{{ t('settings.dacLedsHint') }}</p>
+      </div>
       <label class="flex items-center gap-2 text-sm text-slate-300">
         <input
           v-model="bootAudio"
