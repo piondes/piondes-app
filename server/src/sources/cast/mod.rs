@@ -144,6 +144,11 @@ pub struct CastManager {
     /// Identifiant de session pour lequel un rapport IDLE est dû
     /// (arrêt demandé hors du pont : exclusivité, veille UNDOK).
     pending_idle: Mutex<Option<String>>,
+    /// Un `load` est en cours de préchauffage (l'URL attend son
+    /// activation sur le CDN) ou de lancement : mpv ne tourne pas
+    /// encore, mais la session vit — le tick ne doit pas la déclarer
+    /// morte (IDLE) pendant cette fenêtre.
+    warming: AtomicBool,
     /// Déclenché quand un `load` arrive : coupe les autres sources.
     /// Câblé par main.rs.
     streaming_started_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -205,6 +210,7 @@ impl CastManager {
             last_daemon_spawn: Mutex::new(Instant::now() - Duration::from_secs(10)),
             spawn_backoff: Mutex::new(SPAWN_BACKOFF_MIN),
             pending_idle: Mutex::new(None),
+            warming: AtomicBool::new(false),
             streaming_started_hook: Mutex::new(None),
             volume_hook: Mutex::new(None),
             volume_updates,
@@ -735,9 +741,27 @@ impl CastManager {
                 let warm_url = url.to_string();
                 let warm_headers = headers.clone();
                 let warm_title = title.clone();
+                let warm_session = session_id.clone();
+                self.warming.store(true, Ordering::Relaxed);
                 tokio::spawn(async move {
                     manager.warm_up_media(&warm_url, &warm_headers).await;
-                    if let Err(err) = manager
+                    // La session a pu être arrêtée ou remplacée pendant le
+                    // préchauffage : ne pas lancer un mpv orphelin.
+                    let still_current = manager
+                        .session
+                        .lock()
+                        .await
+                        .session_id
+                        .as_deref()
+                        .is_some_and(|id| id == warm_session);
+                    if !still_current {
+                        tracing::debug!(
+                            "Cast : session remplacée pendant le préchauffage, lecture annulée"
+                        );
+                        manager.warming.store(false, Ordering::Relaxed);
+                        return;
+                    }
+                    match manager
                         .player
                         .play(
                             &mpv_path,
@@ -748,10 +772,16 @@ impl CastManager {
                         )
                         .await
                     {
-                        tracing::warn!(error = %err, "Cast : lancement de mpv impossible");
-                        manager.clear_session().await;
-                        let _ = manager.events.send(crate::api::ws::Event::SourceChanged);
-                        return;
+                        Ok(()) => {
+                            manager.warming.store(false, Ordering::Relaxed);
+                        }
+                        Err(err) => {
+                            tracing::warn!(error = %err, "Cast : lancement de mpv impossible");
+                            manager.warming.store(false, Ordering::Relaxed);
+                            manager.clear_session().await;
+                            let _ = manager.events.send(crate::api::ws::Event::SourceChanged);
+                            return;
+                        }
                     }
                     if let Some(hook) = manager.streaming_started_hook.lock().await.clone() {
                         hook();
@@ -847,6 +877,26 @@ impl CastManager {
         let Some(session_id) = session_id else {
             return;
         };
+        if self.warming.load(Ordering::Relaxed) {
+            // Préchauffage en cours : mpv ne tourne pas encore mais la
+            // session vit. Rapporter l'état courant sans le déclarer
+            // mort — vibecast croirait la chanson finie et le sender
+            // sauterait à la suivante.
+            let (position, duration, state) = {
+                let mut session = self.session.lock().await;
+                match session.public.as_mut() {
+                    Some(public) => (public.position, public.duration, public.state.clone()),
+                    None => return,
+                }
+            };
+            let vibecast_state = if state == "paused" {
+                "PAUSED"
+            } else {
+                "PLAYING"
+            };
+            let _ = send_state(sink, &session_id, vibecast_state, position, duration).await;
+            return;
+        }
         if !self.player.running().await {
             // mpv est mort (fin naturelle ou crash) : la session est
             // finie, le sender doit le savoir.
