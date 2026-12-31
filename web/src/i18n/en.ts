@@ -628,6 +628,9 @@ export default {
     wifiToggle: 'Onboard WiFi',
     wifiHint:
       'Careful: if you manage the Pi over WiFi, disabling the onboard WiFi will cut your access (dtoverlay=disable-wifi).',
+    dacLedsToggle: 'DAC LEDs on',
+    dacLedsHint:
+      'Unchecked: the LED driven by the DAC chip is switched off at all times (overlay leds_off parameter). A hard-wired power LED, common on clones (PiFi DAC+ 2.0…), stays on.',
     ledsToggle: 'Board LEDs (ACT and PWR)',
     ledsHint:
       'Turned off, the board goes visually silent — handy for a bedroom or living room (act_led/pwr_led dtparams).',
