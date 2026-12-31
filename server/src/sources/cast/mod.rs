@@ -532,6 +532,66 @@ impl CastManager {
     /// le joueur audio-only, traite les commandes et rapporte l'état
     /// chaque seconde. Retourne quand la connexion tombe (reconnexion
     /// par la boucle `watch`).
+    /// Fenêtre maximale d'attente de l'activation d'une URL fraîche sur
+    /// son CDN (propagation des jetons googlevideo : ~30–60 s observés).
+    const WARM_UP_TIMEOUT: Duration = Duration::from_secs(75);
+    /// Période entre deux sondes d'une URL en cours d'activation.
+    const WARM_UP_PROBE_PERIOD: Duration = Duration::from_secs(3);
+    /// Délai de réponse accordé à chaque sonde.
+    const WARM_UP_PROBE_TIMEOUT: Duration = Duration::from_secs(4);
+
+    /// Une réponse de sonde qui autorise la lecture : succès, plage
+    /// partielle ou redirection (le CDN redirige vers un nœud prêt).
+    fn warm_up_probe_ready(status: u16) -> bool {
+        (200..300).contains(&status) || (300..400).contains(&status)
+    }
+
+    /// Sonde l'URL jusqu'à ce que le CDN la serve. Les URL fraîchement
+    /// émises par certains providers (googlevideo) répondent 403 à toute
+    /// requête tant que le jeton n'a pas propagé (~30–60 s) : lancer mpv
+    /// avant ne peut que le tuer à l'ouverture. Au bout du délai, on
+    /// tente la lecture quand même.
+    async fn warm_up_media(&self, url: &str, headers: &[(String, String)]) {
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return;
+        }
+        let Ok(client) = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::limited(5))
+            .timeout(Self::WARM_UP_PROBE_TIMEOUT)
+            .build()
+        else {
+            return;
+        };
+        let deadline = tokio::time::Instant::now() + Self::WARM_UP_TIMEOUT;
+        let mut attempt = 0u32;
+        loop {
+            attempt += 1;
+            let mut request = client.get(url).header("Range", "bytes=0-0");
+            for (name, value) in headers {
+                request = request.header(name, value);
+            }
+            if let Ok(response) = request.send().await {
+                if Self::warm_up_probe_ready(response.status().as_u16()) {
+                    if attempt > 1 {
+                        tracing::info!(attempt, "Cast : flux activé sur le CDN, lecture");
+                    }
+                    return;
+                }
+            }
+            if tokio::time::Instant::now() >= deadline {
+                tracing::warn!(
+                    attempt,
+                    "Cast : flux jamais activé sur le CDN, tentative de lecture quand même"
+                );
+                return;
+            }
+            if attempt == 1 {
+                tracing::info!("Cast : flux pas encore actif sur le CDN, attente de propagation");
+            }
+            tokio::time::sleep(Self::WARM_UP_PROBE_PERIOD).await;
+        }
+    }
+
     async fn bridge_session(self: &Arc<Self>) {
         let port = self.config.read().await.cast_player_port;
         let name = self.announced_name().await;
@@ -666,19 +726,38 @@ impl CastManager {
                         state: String::from("playing"),
                     });
                 }
-                if let Err(err) = self
-                    .player
-                    .play(&mpv_path, url, start_time, title.as_deref(), &headers)
-                    .await
-                {
-                    tracing::warn!(error = %err, "Cast : lancement de mpv impossible");
-                    self.clear_session().await;
-                    let _ = send_error(sink, &session_id, "LOAD_FAILED", &err.to_string()).await;
-                    return;
-                }
-                if let Some(hook) = self.streaming_started_hook.lock().await.clone() {
-                    hook();
-                }
+                // Les jetons de certains CDN (googlevideo) mettent ~30–60 s
+                // à propager après résolution : une URL fraîche répond 403
+                // à toute requête pendant cette fenêtre et mpv mourrait
+                // avant le premier octet. La sonde ne doit pas bloquer la
+                // boucle du pont (P8) : elle vit dans sa propre tâche.
+                let manager = Arc::clone(self);
+                let warm_url = url.to_string();
+                let warm_headers = headers.clone();
+                let warm_title = title.clone();
+                tokio::spawn(async move {
+                    manager.warm_up_media(&warm_url, &warm_headers).await;
+                    if let Err(err) = manager
+                        .player
+                        .play(
+                            &mpv_path,
+                            &warm_url,
+                            start_time,
+                            warm_title.as_deref(),
+                            &warm_headers,
+                        )
+                        .await
+                    {
+                        tracing::warn!(error = %err, "Cast : lancement de mpv impossible");
+                        manager.clear_session().await;
+                        let _ = manager.events.send(crate::api::ws::Event::SourceChanged);
+                        return;
+                    }
+                    if let Some(hook) = manager.streaming_started_hook.lock().await.clone() {
+                        hook();
+                    }
+                    let _ = manager.events.send(crate::api::ws::Event::SourceChanged);
+                });
                 let _ = send_state(sink, &session_id, "PLAYING", Some(start_time), duration).await;
                 let _ = self.events.send(crate::api::ws::Event::SourceChanged);
             }
@@ -1057,6 +1136,19 @@ impl From<PlayerError> for String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Les sondes de préchauffage acceptent les succès, les plages
+    /// partielles et les redirections ; refusent les erreurs client
+    /// (403 pendant la propagation du jeton) et serveur.
+    #[test]
+    fn warm_up_probe_ready_classe_les_statuts() {
+        for ok in [200u16, 206, 302, 308] {
+            assert!(CastManager::warm_up_probe_ready(ok), "{ok} doit passer");
+        }
+        for ko in [403u16, 404, 429, 500, 503] {
+            assert!(!CastManager::warm_up_probe_ready(ko), "{ko} doit refuser");
+        }
+    }
 
     /// Répertoire temporaire unique par test : les tests qui touchent
     /// `cast_dir()` (lecture ou écriture de `certs.json`) ne doivent
