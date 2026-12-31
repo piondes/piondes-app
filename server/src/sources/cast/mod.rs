@@ -554,6 +554,16 @@ impl CastManager {
         (200..300).contains(&status) || (300..400).contains(&status)
     }
 
+    /// Le préchauffage ne concerne que les URL dont les jetons mettent
+    /// du temps à propager sur le CDN (googlevideo : 403 à toute requête
+    /// pendant ~30–60 s après émission). Toute autre source — radio
+    /// internet, podcast, fichier local — répond dès la première sonde
+    /// ou refuse pour une autre raison (en-têtes, géoblocage) : attendre
+    /// 75 s ne ferait que laisser le sender abandonner (Radio France).
+    fn needs_warm_up(url: &str) -> bool {
+        url.contains(".googlevideo.com/")
+    }
+
     /// Sonde l'URL jusqu'à ce que le CDN la serve. Les URL fraîchement
     /// émises par certains providers (googlevideo) répondent 403 à toute
     /// requête tant que le jeton n'a pas propagé (~30–60 s) : lancer mpv
@@ -737,59 +747,83 @@ impl CastManager {
                 // Les jetons de certains CDN (googlevideo) mettent ~30–60 s
                 // à propager après résolution : une URL fraîche répond 403
                 // à toute requête pendant cette fenêtre et mpv mourrait
-                // avant le premier octet. La sonde ne doit pas bloquer la
-                // boucle du pont (P8) : elle vit dans sa propre tâche.
-                let manager = Arc::clone(self);
-                let warm_url = url.to_string();
-                let warm_headers = headers.clone();
-                let warm_title = title.clone();
-                let warm_session = session_id.clone();
-                self.warming.store(true, Ordering::Relaxed);
-                tokio::spawn(async move {
-                    manager.warm_up_media(&warm_url, &warm_headers).await;
-                    // La session a pu être arrêtée ou remplacée pendant le
-                    // préchauffage : ne pas lancer un mpv orphelin.
-                    let still_current = manager
-                        .session
-                        .lock()
-                        .await
-                        .session_id
-                        .as_deref()
-                        .is_some_and(|id| id == warm_session);
-                    if !still_current {
-                        tracing::debug!(
-                            "Cast : session remplacée pendant le préchauffage, lecture annulée"
-                        );
-                        manager.warming.store(false, Ordering::Relaxed);
-                        return;
-                    }
-                    match manager
+                // avant le premier octet. Le préchauffage ne concerne QUE
+                // ces URL : toute autre source (radio, podcast, fichier
+                // local) doit partir immédiatement — l'attendre 75 s
+                // déclenche l'abandon côté sender (Radio France). La sonde
+                // ne doit pas bloquer la boucle du pont (P8) : elle vit
+                // dans sa propre tâche.
+                if !Self::needs_warm_up(url) {
+                    // Lecture immédiate, réponse au pont sans délai.
+                    match self
                         .player
-                        .play(
-                            &mpv_path,
-                            &warm_url,
-                            start_time,
-                            warm_title.as_deref(),
-                            &warm_headers,
-                        )
+                        .play(&mpv_path, url, start_time, title.as_deref(), &headers)
                         .await
                     {
-                        Ok(()) => {
-                            manager.warming.store(false, Ordering::Relaxed);
-                        }
+                        Ok(()) => {}
                         Err(err) => {
                             tracing::warn!(error = %err, "Cast : lancement de mpv impossible");
-                            manager.warming.store(false, Ordering::Relaxed);
-                            manager.clear_session().await;
-                            let _ = manager.events.send(crate::api::ws::Event::SourceChanged);
+                            self.clear_session().await;
+                            let _ = self.events.send(crate::api::ws::Event::SourceChanged);
                             return;
                         }
                     }
-                    if let Some(hook) = manager.streaming_started_hook.lock().await.clone() {
+                    if let Some(hook) = self.streaming_started_hook.lock().await.clone() {
                         hook();
                     }
-                    let _ = manager.events.send(crate::api::ws::Event::SourceChanged);
-                });
+                } else {
+                    let manager = Arc::clone(self);
+                    let warm_url = url.to_string();
+                    let warm_headers = headers.clone();
+                    let warm_title = title.clone();
+                    let warm_session = session_id.clone();
+                    self.warming.store(true, Ordering::Relaxed);
+                    tokio::spawn(async move {
+                        manager.warm_up_media(&warm_url, &warm_headers).await;
+                        // La session a pu être arrêtée ou remplacée pendant le
+                        // préchauffage : ne pas lancer un mpv orphelin.
+                        let still_current = manager
+                            .session
+                            .lock()
+                            .await
+                            .session_id
+                            .as_deref()
+                            .is_some_and(|id| id == warm_session);
+                        if !still_current {
+                            tracing::debug!(
+                                "Cast : session remplacée pendant le préchauffage, lecture annulée"
+                            );
+                            manager.warming.store(false, Ordering::Relaxed);
+                            return;
+                        }
+                        match manager
+                            .player
+                            .play(
+                                &mpv_path,
+                                &warm_url,
+                                start_time,
+                                warm_title.as_deref(),
+                                &warm_headers,
+                            )
+                            .await
+                        {
+                            Ok(()) => {
+                                manager.warming.store(false, Ordering::Relaxed);
+                            }
+                            Err(err) => {
+                                tracing::warn!(error = %err, "Cast : lancement de mpv impossible");
+                                manager.warming.store(false, Ordering::Relaxed);
+                                manager.clear_session().await;
+                                let _ = manager.events.send(crate::api::ws::Event::SourceChanged);
+                                return;
+                            }
+                        }
+                        if let Some(hook) = manager.streaming_started_hook.lock().await.clone() {
+                            hook();
+                        }
+                        let _ = manager.events.send(crate::api::ws::Event::SourceChanged);
+                    });
+                }
                 let _ = send_state(sink, &session_id, "PLAYING", Some(start_time), duration).await;
                 let _ = self.events.send(crate::api::ws::Event::SourceChanged);
             }
