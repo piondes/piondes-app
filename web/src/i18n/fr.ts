@@ -632,6 +632,11 @@ export default {
     ledsToggle: 'LEDs de la carte (ACT et PWR)',
     ledsHint:
       'Éteintes, la carte est silencieuse visuellement — pratique pour une chambre ou un salon (dtparam act_led/pwr_led).',
+    ethLedsToggle: 'LEDs du port Ethernet (RJ45)',
+    ethLedsHint:
+      'Éteintes, le port réseau ne clignote plus (dtparam eth_led0/eth_led1).',
+    ethLedsUnsupported:
+      'Le contrôle des LEDs Ethernet n’est disponible que sur Pi 4B/400.',
     previewLabel:
       'Objectif dans config.txt (clés existantes éditées en place, clés absentes ajoutées au bloc PiOndes) :',
     externalLines:

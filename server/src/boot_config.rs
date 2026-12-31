@@ -226,6 +226,7 @@ struct BlockValues {
     bluetooth: Option<bool>,
     wifi: Option<bool>,
     leds: Option<bool>,
+    eth_leds: Option<bool>,
     external_lines: Vec<String>,
 }
 
@@ -267,8 +268,9 @@ fn effective_values<'a>(lines: impl IntoIterator<Item = (&'a str, bool)>) -> Blo
         if let Some((key, value)) = active_dtparam(line) {
             match key {
                 "act_led_trigger" if value == "none" => values.leds = Some(false),
+                "eth_led0" if value == "4" => values.eth_leds = Some(false),
                 "audio" | "act_led_activelow" | "pwr_led_trigger" | "pwr_led_activelow"
-                | "act_led_trigger" | "i2c_arm" | "i2s" => {}
+                | "act_led_trigger" | "eth_led0" | "eth_led1" | "i2c_arm" | "i2s" => {}
                 _ => values.external_lines.push(line.trim().to_string()),
             }
         }
@@ -299,6 +301,10 @@ pub struct BootConfigStatus {
     pub wifi: bool,
     /// LEDs de la carte allumées (défaut allumées).
     pub leds: bool,
+    /// LEDs du port Ethernet allumées (Pi 4B/400, défaut allumées).
+    pub eth_leds: bool,
+    /// Le modèle courant expose-t-il les dtparam eth_led (BCM2711) ?
+    pub eth_leds_supported: bool,
     /// Overlays/dtparam posés manuellement hors du bloc géré (informatif).
     pub external_lines: Vec<String>,
 }
@@ -319,6 +325,8 @@ pub async fn status() -> BootConfigStatus {
             bluetooth: true,
             wifi: true,
             leds: true,
+            eth_leds: true,
+            eth_leds_supported: eth_leds_supported(),
             external_lines: Vec::new(),
         };
     };
@@ -356,8 +364,20 @@ pub async fn status() -> BootConfigStatus {
         bluetooth: values.bluetooth.unwrap_or(true),
         wifi: values.wifi.unwrap_or(true),
         leds: values.leds.unwrap_or(true),
+        eth_leds: values.eth_leds.unwrap_or(true),
+        eth_leds_supported: eth_leds_supported(),
         external_lines: values.external_lines,
     }
+}
+
+/// LEDs Ethernet contrôlables (dtparam eth_led0/1) ? Ces overrides
+/// n'existent que sur les Pi à base de BCM2711 avec éthernet intégré
+/// (4B, 400). Pi 2/3 : éthernet USB LAN9514, LEDs câblées ; Pi 5 :
+/// overrides absents du DT.
+fn eth_leds_supported() -> bool {
+    std::fs::read_to_string("/proc/device-tree/compatible")
+        .map(|c| c.contains("bcm2711"))
+        .unwrap_or(false)
 }
 
 /// Le processus peut-il écrire config.txt directement (root) ?
@@ -401,6 +421,10 @@ pub struct BootConfigPatch {
     /// LEDs de la carte (ACT et PWR) : off les éteint via dtparam.
     #[serde(default = "default_true")]
     pub leds: bool,
+    /// LEDs du port Ethernet (Pi 4B/400 seulement) : off les éteint
+    /// via dtparam=eth_led0=4/eth_led1=4.
+    #[serde(default = "default_true")]
+    pub eth_leds: bool,
 }
 
 /// Normalize et valide les overlays du patch (sans doublon).
@@ -474,6 +498,15 @@ fn apply_to_content(original: &str, patch: &BootConfigPatch) -> Result<String, B
             !matches!(
                 active_dtparam(line),
                 Some(("act_led_activelow", _)) | Some(("pwr_led_activelow", _))
+            )
+        });
+    }
+    // LEDs Ethernet : réactivées, les dtparam disparaissent.
+    if patch.eth_leds {
+        body.retain(|line| {
+            !matches!(
+                active_dtparam(line),
+                Some(("eth_led0", _)) | Some(("eth_led1", _))
             )
         });
     }
@@ -592,6 +625,14 @@ fn apply_to_content(original: &str, patch: &BootConfigPatch) -> Result<String, B
         block_lines.push("dtparam=act_led_trigger=none".to_string());
         block_lines.push("dtparam=pwr_led_trigger=none".to_string());
     }
+    // LEDs Ethernet éteintes (Pi 4B/400 — le garde de `apply` a déjà
+    // vérifié le modèle). Valeurs 4 : LEDs éteintes pour le PHY du Pi 4.
+    if !patch.eth_leds
+        && !has_active(&|line| matches!(active_dtparam(line), Some(("eth_led0", _))))
+    {
+        block_lines.push("dtparam=eth_led0=4".to_string());
+        block_lines.push("dtparam=eth_led1=4".to_string());
+    }
     for overlay in &selected {
         let name = overlay.split(',').next().unwrap_or(overlay);
         if !has_active(&|line| active_overlay_name(line) == Some(name)) {
@@ -628,6 +669,11 @@ fn apply_to_content(original: &str, patch: &BootConfigPatch) -> Result<String, B
 /// Applique le patch : lit, édite, écrit (direct ou sudo), retourne le
 /// nouvel état. Tout ce que PiOndes ne gère pas est préservé tel quel.
 pub async fn apply(patch: BootConfigPatch) -> Result<BootConfigStatus, BootConfigError> {
+    if !patch.eth_leds && !eth_leds_supported() {
+        return Err(BootConfigError::Invalid(
+            "les LEDs du port Ethernet ne sont pas contrôlables sur ce modèle (dtparam eth_led : Pi 4B/400)".to_string(),
+        ));
+    }
     let path = config_path();
     selected_overlays(&patch)?;
     let original = std::fs::read_to_string(&path)
@@ -648,6 +694,7 @@ pub async fn apply(patch: BootConfigPatch) -> Result<BootConfigStatus, BootConfi
         bluetooth = patch.bluetooth,
         wifi = patch.wifi,
         leds = patch.leds,
+        eth_leds = patch.eth_leds,
         "config.txt mis à jour (effective après redémarrage)"
     );
     Ok(status().await)
@@ -715,6 +762,18 @@ mod tests {
         wifi: bool,
         leds: bool,
     ) -> BootConfigPatch {
+        patch_eth(audio, overlays, hdmi, bluetooth, wifi, leds, true)
+    }
+
+    fn patch_eth(
+        audio: bool,
+        overlays: &[&str],
+        hdmi: bool,
+        bluetooth: bool,
+        wifi: bool,
+        leds: bool,
+        eth_leds: bool,
+    ) -> BootConfigPatch {
         BootConfigPatch {
             audio,
             overlays: overlays.iter().map(|s| s.to_string()).collect(),
@@ -722,6 +781,7 @@ mod tests {
             bluetooth,
             wifi,
             leds,
+            eth_leds,
         }
     }
 
@@ -801,6 +861,26 @@ mod tests {
             !merged.contains(BLOCK_BEGIN),
             "aucune clé absente : pas de bloc"
         );
+    }
+
+    #[test]
+    fn eth_leds_lines_only_when_off() {
+        let original = "dtparam=audio=on\n";
+        let merged = apply_to_content(
+            original,
+            &patch_eth(true, &[], true, true, true, true, false),
+        )
+        .expect("application valide");
+        assert!(merged.contains("dtparam=eth_led0=4"));
+        assert!(merged.contains("dtparam=eth_led1=4"));
+        // Réactivées : les dtparam disparaissent.
+        let back = apply_to_content(
+            &merged,
+            &patch_eth(true, &[], true, true, true, true, true),
+        )
+        .expect("application valide");
+        assert!(!back.contains("eth_led0"));
+        assert!(!back.contains("eth_led1"));
     }
 
     #[test]

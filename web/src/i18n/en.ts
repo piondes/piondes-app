@@ -631,6 +631,11 @@ export default {
     ledsToggle: 'Board LEDs (ACT and PWR)',
     ledsHint:
       'Turned off, the board goes visually silent — handy for a bedroom or living room (act_led/pwr_led dtparams).',
+    ethLedsToggle: 'Ethernet port LEDs (RJ45)',
+    ethLedsHint:
+      'Turned off, the network port no longer blinks (eth_led0/eth_led1 dtparams).',
+    ethLedsUnsupported:
+      'Ethernet LED control is available on Pi 4B/400 only.',
     previewLabel:
       'Target in config.txt (existing keys edited in place, missing keys appended to the piondes block):',
     externalLines:
