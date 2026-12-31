@@ -465,6 +465,17 @@ fn apply_to_content(original: &str, patch: &BootConfigPatch) -> Result<String, B
                     | Some(("pwr_led_activelow", _))
             )
         });
+    } else {
+        // LEDs éteintes : les dtparam de polarité (bloc historique du
+        // Pi 3) doivent disparaître — sur Pi 4 ils inversent les LEDs
+        // et les laissent allumées en état « éteint ». Seuls les
+        // `trigger=none` subsistent, la polarité revient au DT du modèle.
+        body.retain(|line| {
+            !matches!(
+                active_dtparam(line),
+                Some(("act_led_activelow", _)) | Some(("pwr_led_activelow", _))
+            )
+        });
     }
 
     // --- HDMI : édition en place de(s) ligne(s) vc4-kms-v3d. ---
@@ -568,13 +579,18 @@ fn apply_to_content(original: &str, patch: &BootConfigPatch) -> Result<String, B
     if !patch.wifi && !has_active(&|line| active_overlay_name(line) == Some("disable-wifi")) {
         block_lines.push("dtoverlay=disable-wifi".to_string());
     }
+    // LEDs : recette minimaliste — `trigger=none` seul suffit. Le kernel
+    // pilote chaque LED vers son niveau électriquement inactif selon la
+    // polarité réelle du modèle (DT par défaut). Les dtparam
+    // `*_activelow` sont dangereux : la polarité varie entre générations
+    // (ACT active-basse sur Pi 3, active-haute sur Pi 4 ; PWR l'inverse)
+    // — les valeurs héritées du Pi 3 appliquées à un Pi 4 laissent les
+    // deux LEDs physiquement allumées en état « éteint ».
     if !patch.leds
         && !has_active(&|line| matches!(active_dtparam(line), Some(("act_led_trigger", "none"))))
     {
         block_lines.push("dtparam=act_led_trigger=none".to_string());
-        block_lines.push("dtparam=act_led_activelow=on".to_string());
         block_lines.push("dtparam=pwr_led_trigger=none".to_string());
-        block_lines.push("dtparam=pwr_led_activelow=off".to_string());
     }
     for overlay in &selected {
         let name = overlay.split(',').next().unwrap_or(overlay);
@@ -793,7 +809,10 @@ mod tests {
         let merged = apply_to_content(original, &patch(true, &[], true, true, true, false))
             .expect("application valide");
         assert!(merged.contains("dtparam=act_led_trigger=none"));
-        assert!(merged.contains("dtparam=pwr_led_activelow=off"));
+        assert!(merged.contains("dtparam=pwr_led_trigger=none"));
+        // Les dtparam de polarité ne doivent plus être générés : leur
+        // valeur dépend de la génération du Pi (cf. commentaire du bloc).
+        assert!(!merged.contains("activelow"));
         // Déjà présent (posé par l'utilisateur) : pas de doublon.
         let present = "dtparam=audio=on\ndtparam=act_led_trigger=none\n";
         let again = apply_to_content(present, &patch(true, &[], true, true, true, false))
