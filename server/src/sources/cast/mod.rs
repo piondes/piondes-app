@@ -42,6 +42,14 @@ use player::{CastPlayer, PlayerError};
 /// annoncé mDNS porte le nom configuré + un suffixe vibecast).
 const PLAYER_ID: &str = "piondes";
 
+/// Relance automatique : délai initial et borne du backoff
+/// exponentiel après crashs répétés du daemon.
+const SPAWN_BACKOFF_MIN: Duration = Duration::from_secs(5);
+const SPAWN_BACKOFF_MAX: Duration = Duration::from_secs(60);
+/// Durée de vie au-delà de laquelle un daemon mort est considéré
+/// sain : le backoff repart au minimum.
+const SPAWN_HEALTHY_LIFETIME: Duration = Duration::from_secs(30);
+
 /// État du bundle de certificats, exposé par l'API.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct CastCertsState {
@@ -120,7 +128,11 @@ pub struct CastManager {
     /// Instant du dernier lancement du daemon (par `apply()` comme par
     /// la boucle de surveillance) — sert de délai de grâce pour que la
     /// boucle ne relance pas un daemon tout juste démarré ailleurs.
-    last_daemon_spawn: std::sync::Mutex<Instant>,
+    last_daemon_spawn: Mutex<Instant>,
+    /// Délai courant avant une relance par la boucle (backoff
+    /// exponentiel en cas de crashs répétés ; remis au minimum après
+    /// une période de vie saine du daemon ou un `apply()`).
+    spawn_backoff: Mutex<Duration>,
     /// Identifiant de session pour lequel un rapport IDLE est dû
     /// (arrêt demandé hors du pont : exclusivité, veille UNDOK).
     pending_idle: Mutex<Option<String>>,
@@ -160,7 +172,8 @@ impl CastManager {
             player: CastPlayer::new(),
             session: Mutex::new(CastInternal::default()),
             connected: AtomicBool::new(false),
-            last_daemon_spawn: std::sync::Mutex::new(Instant::now() - Duration::from_secs(10)),
+            last_daemon_spawn: Mutex::new(Instant::now() - Duration::from_secs(10)),
+            spawn_backoff: Mutex::new(SPAWN_BACKOFF_MIN),
             pending_idle: Mutex::new(None),
             streaming_started_hook: Mutex::new(None),
             last_error: RwLock::new(None),
@@ -203,8 +216,7 @@ impl CastManager {
         // surveillance) : un `apply()` récent suffit à différer la
         // relance automatique.
         {
-            let mut last = self.last_daemon_spawn.lock().unwrap();
-            *last = Instant::now();
+            *self.last_daemon_spawn.lock().await = Instant::now();
         }
         let binary = self.config.read().await.vibecast_path.clone();
         if !binary_available(&binary) {
@@ -217,8 +229,8 @@ impl CastManager {
         }
         let data_dir = self.cast_dir();
         let port = self.config.read().await.cast_player_port;
-        if let Err(err) = std::fs::create_dir_all(&data_dir) {
-            tracing::warn!(error = %err, "Cast : création du répertoire de données impossible");
+        if let Err(err) = ensure_cast_dir(&data_dir) {
+            tracing::warn!(error = %err, "Cast : préparation du répertoire de données impossible");
             *self.last_error.write().await = Some(err.to_string());
             return;
         }
@@ -252,6 +264,9 @@ impl CastManager {
         self.daemon.stop().await;
         self.connected.store(false, Ordering::Relaxed);
         self.clear_session().await;
+        // Lancement demandé par l'utilisateur ou l'import de certificats :
+        // le backoff de crash-loop ne s'applique pas.
+        *self.spawn_backoff.lock().await = SPAWN_BACKOFF_MIN;
         self.spawn_daemon().await;
     }
 
@@ -345,7 +360,7 @@ impl CastManager {
             ));
         }
         let dir = self.cast_dir();
-        std::fs::create_dir_all(&dir).map_err(CertsError::Write)?;
+        ensure_cast_dir(&dir).map_err(CertsError::Write)?;
         let path = self.certs_path();
         write_private(&path, content.as_bytes()).map_err(CertsError::Write)?;
         tracing::info!(path = %path.display(), "Cast : certificats de device importés");
@@ -373,16 +388,40 @@ impl CastManager {
                 }
                 continue;
             }
-            // Délai de grâce partagé : un lancement récent — le nôtre ou
-            // celui d'un `apply()` — ne doit pas être suivi d'une relance
-            // immédiate (la course historique laissait deux daemons, dont
-            // un orphelin avec les ports, et le perdant en crash-loop).
-            let last_spawn = { *self.last_daemon_spawn.lock().unwrap() };
-            if !daemon_alive && last_spawn.elapsed() > Duration::from_secs(5) {
+            // vibecast refuse d'ouvrir le récepteur sans bundle de
+            // certificats valide (absent ou expiré) : le lancer ne mènerait
+            // qu'à un crash-loop. Le statut expose déjà cast_no_certs /
+            // cast_certs_expired ; un import relancera via `apply()`.
+            let certs = self.certs_state();
+            if !certs.present || certs.expired {
+                if daemon_alive {
+                    self.daemon.stop().await;
+                    self.connected.store(false, Ordering::Relaxed);
+                    self.clear_session().await;
+                    let _ = self.events.send(crate::api::ws::Event::SourceChanged);
+                }
+                continue;
+            }
+            if !daemon_alive {
+                // Backoff exponentiel en cas de crashs répétés (5 s → 60 s),
+                // remis au minimum après SPAWN_HEALTHY_LIFETIME de vie. Un
+                // daemon mort d'un crash récent n'est relancé qu'après le
+                // délai courant ; un `apply()` récent l'a déjà remis à zéro.
+                let last_spawn = { *self.last_daemon_spawn.lock().await };
+                let mut backoff = self.spawn_backoff.lock().await;
+                if last_spawn.elapsed() >= SPAWN_HEALTHY_LIFETIME {
+                    *backoff = SPAWN_BACKOFF_MIN;
+                }
+                if last_spawn.elapsed() < *backoff {
+                    continue;
+                }
+                drop(backoff);
                 // Re-vérifie : un `apply()` concurrent a pu lancer le
                 // daemon depuis la lecture de `daemon_alive` ci-dessus.
                 if !self.daemon.running().await {
                     self.spawn_daemon().await;
+                    let mut backoff = self.spawn_backoff.lock().await;
+                    *backoff = (*backoff * 2).min(SPAWN_BACKOFF_MAX);
                 }
                 continue;
             }
@@ -737,16 +776,70 @@ pub enum CertsError {
     Write(std::io::Error),
 }
 
-/// Écrit un fichier en mode 0600 (identité de device : secret).
-fn write_private(path: &PathBuf, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
+/// Crée (si besoin) le répertoire de données de vibecast en 0700 et
+/// resserre un répertoire existant aux mêmes droits : il contient
+/// l'identité de device (`certs.json`, clés privées).
+fn ensure_cast_dir(dir: &std::path::Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let mut file = std::fs::File::create(path)?;
-        file.write_all(bytes)?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .or_else(|err| {
+                // Répertoire existant : DirBuilder ne touche pas ses
+                // droits, la création peut juste échouer pour cause
+                // d'existence (pas une erreur ici).
+                if dir.is_dir() {
+                    Ok(())
+                } else {
+                    Err(err)
+                }
+            })?;
+        let mode = std::fs::metadata(dir)?.permissions().mode();
+        if mode & 0o777 != 0o700 {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        }
         Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)
+    }
+}
+
+/// Écrit un fichier secret en mode 0600 (identité de device) : le
+/// fichier temporaire est créé directement avec ses droits finaux (pas
+/// de fenêtre lisible), puis renommé — écriture atomique, jamais de
+/// `certs.json` partiel ni de résidu temporaire en cas d'échec.
+fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("piondes");
+        let tmp = dir.join(format!(".{file_name}.tmp.{}", std::process::id()));
+        let result = (|| -> std::io::Result<()> {
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&tmp)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            std::fs::rename(&tmp, path)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        result
     }
     #[cfg(not(unix))]
     {
@@ -836,12 +929,30 @@ impl From<PlayerError> for String {
 mod tests {
     use super::*;
 
+    /// Répertoire temporaire unique par test : les tests qui touchent
+    /// `cast_dir()` (lecture ou écriture de `certs.json`) ne doivent
+    /// pas partager `temp_dir()/cast/` — la suite est parallèle et un
+    /// bundle importé par un test rendrait `certs_state()` d'un autre
+    /// non nul (course déjà observée).
+    fn isolated_dir(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "piondes-cast-{tag}-{pid}-{nanos}",
+            pid = std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
     #[tokio::test]
     async fn status_disabled_par_defaut() {
         let (events, _rx) = broadcast::channel(16);
         let manager = CastManager::new(
             Arc::new(RwLock::new(crate::api::tests::test_config())),
-            std::env::temp_dir().join("piondes-cast-test.toml"),
+            isolated_dir("status").join("piondes.toml"),
             events,
         );
         let status = manager.status().await;
@@ -851,12 +962,123 @@ mod tests {
         assert!(!status.certs.present);
     }
 
+    /// Configuration de test pointant vers un faux vibecast (script qui
+    /// enregistre ses lancements dans un compteur), source activée.
+    async fn manager_with_fake_daemon(tag: &str) -> (Arc<CastManager>, PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "piondes-cast-watch-{tag}-{pid}",
+            pid = std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let counter = dir.join("spawns.txt");
+        let script = dir.join("fake-vibecast.sh");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\necho spawn >> {counter:?}\nsleep 30\n"),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut config = crate::api::tests::test_config();
+        config.cast_enabled = true;
+        config.vibecast_path = script.display().to_string();
+        let (events, _rx) = broadcast::channel(16);
+        let manager = Arc::new(CastManager::new(
+            Arc::new(RwLock::new(config)),
+            dir.join("piondes.toml"),
+            events,
+        ));
+        (manager, counter)
+    }
+
+    fn spawn_count(counter: &PathBuf) -> usize {
+        std::fs::read_to_string(counter)
+            .map(|content| content.lines().filter(|l| !l.is_empty()).count())
+            .unwrap_or(0)
+    }
+
+    #[tokio::test]
+    async fn watch_ne_lance_pas_le_daemon_sans_certs() {
+        let (manager, counter) = manager_with_fake_daemon("nocerts").await;
+        let watcher = {
+            let manager = Arc::clone(&manager);
+            tokio::spawn(async move { manager.watch().await })
+        };
+        // Trois ticks de la boucle (2 s chacun) : aucun lancement —
+        // vibecast refuserait de démarrer sans bundle.
+        tokio::time::sleep(Duration::from_secs(7)).await;
+        watcher.abort();
+        assert_eq!(spawn_count(&counter), 0, "spawn attendu : 0");
+        let _ = manager.stop_playback().await;
+    }
+
+    #[tokio::test]
+    async fn watch_lance_le_daemon_avec_bundle_valide() {
+        let (manager, counter) = manager_with_fake_daemon("certs").await;
+        // Import → apply() lance le daemon tout de suite.
+        manager
+            .import_certs(r#"{"cpu":"x","ica":"y","certs":[{}]}"#)
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(
+            spawn_count(&counter),
+            1,
+            "le daemon doit être lancé une fois"
+        );
+        let _ = manager.stop_playback().await;
+    }
+
+    #[tokio::test]
+    async fn import_certs_ecrit_fichier_0600_et_dir_0700() {
+        let dir = std::env::temp_dir().join(format!(
+            "piondes-cast-perms-{pid}",
+            pid = std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (events, _rx) = broadcast::channel(16);
+        let manager = Arc::new(CastManager::new(
+            Arc::new(RwLock::new(crate::api::tests::test_config())),
+            dir.join("piondes.toml"),
+            events,
+        ));
+        manager
+            .import_certs(r#"{"cpu":"x","ica":"y","certs":[{}]}"#)
+            .await
+            .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let cast_dir = dir.join("cast");
+            let dir_mode = std::fs::metadata(&cast_dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(dir_mode, 0o700, "cast/ doit être en 0700");
+            let file_mode = std::fs::metadata(cast_dir.join("certs.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(file_mode, 0o600, "certs.json doit être en 0600");
+            // Aucun résidu temporaire.
+            let leftovers: Vec<_> = std::fs::read_dir(&cast_dir)
+                .unwrap()
+                .filter_map(|entry| entry.ok())
+                .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp"))
+                .collect();
+            assert!(leftovers.is_empty(), "résidu temporaire : {leftovers:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn certs_state_absent_sans_fichier() {
         let (events, _rx) = broadcast::channel(16);
         let manager = CastManager::new(
             Arc::new(RwLock::new(crate::api::tests::test_config())),
-            std::env::temp_dir().join(format!("piondes-cast-certs-{}.toml", std::process::id())),
+            isolated_dir("certs").join("piondes.toml"),
             events,
         );
         let state = manager.certs_state();
@@ -869,7 +1091,7 @@ mod tests {
         let (events, _rx) = broadcast::channel(16);
         let manager = Arc::new(CastManager::new(
             Arc::new(RwLock::new(crate::api::tests::test_config())),
-            std::env::temp_dir().join(format!("piondes-cast-import-{}.toml", std::process::id())),
+            isolated_dir("import").join("piondes.toml"),
             events,
         ));
         assert!(manager.import_certs("{}").await.is_err());
@@ -884,14 +1106,9 @@ mod tests {
     #[tokio::test]
     async fn import_certs_accepte_et_masque() {
         let (events, _rx) = broadcast::channel(16);
-        let path = std::env::temp_dir().join(format!(
-            "piondes-cast-write-{}-{}.toml",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        // Répertoire isolé (cf. isolated_dir) : ce test écrit certs.json,
+        // il ne doit pas le faire dans le cast/ partagé de temp_dir().
+        let path = isolated_dir("write").join("piondes.toml");
         let manager = Arc::new(CastManager::new(
             Arc::new(RwLock::new(crate::api::tests::test_config())),
             path,
@@ -922,7 +1139,7 @@ mod tests {
         let (events, _rx) = broadcast::channel(16);
         let manager = CastManager::new(
             Arc::new(RwLock::new(crate::api::tests::test_config())),
-            std::env::temp_dir().join("piondes-cast-stop-test.toml"),
+            isolated_dir("stop").join("piondes.toml"),
             events,
         );
         {
