@@ -1,0 +1,61 @@
+diff --git a/crates/vibecast-apps-youtube/src/lounge.rs b/crates/vibecast-apps-youtube/src/lounge.rs
+index 72f26aa..08d5f1b 100644
+--- a/crates/vibecast-apps-youtube/src/lounge.rs
++++ b/crates/vibecast-apps-youtube/src/lounge.rs
+@@ -342,8 +342,9 @@ impl LoungeConnection {
+         command_tx: &mpsc::Sender<LoungeCommand>,
+     ) -> Result<std::ops::ControlFlow<()>, LoungeError> {
+         // [piondes patch] trace-level protocol debugging: the remote's
+-        // view of the queue depends on what we answer here.
+-        tracing::debug!(incoming = ?incoming, "lounge incoming");
++        // view of the queue depends on what we answer here. Bodies
++        // carry URLs and tokens: trace only.
++        tracing::trace!(incoming = ?incoming, "lounge incoming");
+         let outbound = self.handle_internal(incoming);
+         if !outbound.is_empty() {
+             self.post(&outbound).await?;
+@@ -470,8 +471,8 @@ impl LoungeConnection {
+             &self.discovery_device_id,
+             &self.device_id,
+         );
+-        // [piondes patch] trace-level protocol debugging.
+-        tracing::debug!(body = %body, "lounge POST");
++        // [piondes patch] trace-level protocol debugging (signed URLs).
++        tracing::trace!(body = %body, "lounge POST");
+         self.bound.ofs += batch.len() as u64;
+         self.http
+             .post(url)
+diff --git a/crates/vibecast-cast/src/connection.rs b/crates/vibecast-cast/src/connection.rs
+index a4ad9a3..048827f 100644
+--- a/crates/vibecast-cast/src/connection.rs
++++ b/crates/vibecast-cast/src/connection.rs
+@@ -175,8 +175,12 @@ pub async fn run_connection<S>(
+                 ns::HEARTBEAT,
+                 "{\"type\":\"PING\"}".to_string(),
+             );
+-            if tx.try_send(ping).is_err() {
+-                break;
++            // [piondes patch] a full queue must not silently stop the
++            // heartbeat: keep pushing — the bounded writer reaps the
++            // connection on its next write timeout if the peer is
++            // really gone.
++            if let Err(mpsc::error::TrySendError::Full(_)) = tx.try_send(ping) {
++                tracing::warn!("outbound queue full; heartbeat stalled (writer will reap)");
+             }
+         }
+     }));
+@@ -284,10 +288,10 @@ async fn dispatch(
+             true
+         }
+         _ => {
+-            // [piondes patch] include the payload at trace level for protocol
+-            // debugging (senders of third-party apps put stream URLs in
+-            // unexpected fields).
+-            tracing::debug!(
++            // [piondes patch] payload only at trace level for protocol
++            // debugging: payloads carry stream URLs with signed tokens
++            // (podcast CDNs) — never at info/debug.
++            tracing::trace!(
+                 peer = %handle.peer,
+                 ns = %message.namespace,
+                 src = %message.source_id,

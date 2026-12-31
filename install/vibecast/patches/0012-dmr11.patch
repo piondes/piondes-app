@@ -1,0 +1,1343 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index aa345de..4b59255 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -3270,6 +3270,7 @@ version = "0.2.2"
+ dependencies = [
+  "async-trait",
+  "serde_json",
++ "thiserror",
+  "tracing",
+  "url",
+  "vibecast-sdk",
+diff --git a/crates/vibecast-apps-dmr/Cargo.toml b/crates/vibecast-apps-dmr/Cargo.toml
+index 5d00c64..b2dcef0 100644
+--- a/crates/vibecast-apps-dmr/Cargo.toml
++++ b/crates/vibecast-apps-dmr/Cargo.toml
+@@ -9,6 +9,7 @@ repository.workspace = true
+ publish.workspace = true
+ 
+ [dependencies]
++thiserror = { workspace = true }
+ vibecast-sdk = { path = "../vibecast-sdk" }
+ 
+ async-trait = { workspace = true }
+diff --git a/crates/vibecast-apps-dmr/src/lib.rs b/crates/vibecast-apps-dmr/src/lib.rs
+index 41ac021..63226cb 100644
+--- a/crates/vibecast-apps-dmr/src/lib.rs
++++ b/crates/vibecast-apps-dmr/src/lib.rs
+@@ -24,25 +24,73 @@ use vibecast_sdk::{
+ /// (`CC1AD845`, the framework fallback) plus the known custom receiver ids of
+ /// third-party podcast/audio/radio senders that speak the standard Cast media
+ /// namespace (`com.google.cast.media`), notably Podcast Addict (`7A6D1924`)
+-/// and Radio France (`0A236DD3`).
+-const APP_IDS: &[&str] = &["CC1AD845", "7A6D1924", "0A236DD3"];
++/// and Radio France (`0A236DD3`). Additional ids can be merged at startup
++/// ([`DefaultMediaReceiver::with_extra_app_ids`]) for senders not known here.
++pub const APP_IDS: &[&str] = &["CC1AD845", "7A6D1924", "0A236DD3"];
+ 
+-/// Default Media Receiver app provider.
+-#[derive(Debug, Default)]
+-pub struct DefaultMediaReceiver;
++/// A Cast app id is invalid (must be 8 uppercase hex characters).
++#[derive(Debug, thiserror::Error)]
++#[error("id d'app Cast invalide : {0:?} (8 caractères hexadécimaux majuscules attendus)")]
++pub struct InvalidAppId(String);
++
++/// Default Media Receiver app provider, serving a fixed set of app ids
++/// (built-ins + any extra ids merged at startup).
++#[derive(Debug)]
++pub struct DefaultMediaReceiver {
++    app_ids: &'static [&'static str],
++}
++
++impl Default for DefaultMediaReceiver {
++    fn default() -> Self {
++        Self::new()
++    }
++}
+ 
+ impl DefaultMediaReceiver {
+-    /// Construct the provider.
++    /// Construct the provider with the built-in app ids.
+     #[must_use]
+     pub fn new() -> Self {
+-        Self
++        Self { app_ids: APP_IDS }
++    }
++
++    /// Construct the provider with additional Cast app ids (third-party
++    /// podcast/radio senders not in [`APP_IDS`]). Ids are validated (8
++    /// uppercase hex characters), duplicates are collapsed, order is
++    /// preserved. The id list leaks for the process lifetime: it feeds
++    /// the static [`AppManifest`].
++    pub fn with_extra_app_ids(extra: &[String]) -> Result<Self, InvalidAppId> {
++        let mut ids: Vec<&'static str> = APP_IDS.to_vec();
++        for id in extra {
++            let id = id.trim();
++            if id.len() != 8
++                || !id
++                    .chars()
++                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_lowercase())
++            {
++                return Err(InvalidAppId(id.to_string()));
++            }
++            if !ids.contains(&id) {
++                ids.push(Box::leak(id.to_string().into_boxed_str()));
++            }
++        }
++        Ok(Self {
++            app_ids: Box::leak(ids.into_boxed_slice()),
++        })
++    }
++
++    /// All app ids served (built-ins + extras) — the platform passes
++    /// them to the hub as the media-app set for the longer reconnect
++    /// grace.
++    #[must_use]
++    pub fn app_ids(&self) -> &[&'static str] {
++        self.app_ids
+     }
+ }
+ 
+ #[async_trait]
+ impl AppProvider for DefaultMediaReceiver {
+     fn manifest(&self) -> AppManifest {
+-        AppManifest::without_settings("default_media", APP_IDS, "Default Media Receiver")
++        AppManifest::without_settings("default_media", self.app_ids, "Default Media Receiver")
+     }
+ 
+     async fn launch(
+@@ -90,7 +138,7 @@ impl AppSession for DefaultMediaSession {
+ 
+         tracing::info!(
+             session_id = %ctx.session_id,
+-            url = %content_url,
++            url = %redact_url(content_url),
+             content_type = %content_type,
+             "default media receiver: loading direct url"
+         );
+@@ -144,10 +192,78 @@ fn infer_content_type(url: &str) -> &'static str {
+     "application/octet-stream"
+ }
+ 
++/// Redact a stream URL for logging: keep the scheme, host and path,
++/// drop the userinfo, replace the query with `?…` and cut the
++/// fragment. Signed stream URLs (podcast CDNs, HLS manifests) embed
++/// short-lived tokens in the query — they must not reach the logs.
++#[must_use]
++pub fn redact_url(url: &str) -> String {
++    let Ok(url) = Url::parse(url) else {
++        return String::from("<invalid url>");
++    };
++    let mut redacted = format!("{}://", url.scheme());
++    if let Some(host) = url.host_str() {
++        redacted.push_str(host);
++    } else {
++        redacted.push('?');
++    }
++    if let Some(port) = url.port() {
++        redacted.push_str(&format!(":{port}"));
++    }
++    redacted.push_str(url.path());
++    if url.query().is_some() {
++        redacted.push_str("?…");
++    }
++    redacted
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn extra_app_ids_are_validated_deduped_and_preserved() {
++        let provider =
++            DefaultMediaReceiver::with_extra_app_ids(&["001122AB".to_string()])
++                .expect("id valide");
++        let ids: Vec<&str> = provider.app_ids().to_vec();
++        assert_eq!(&ids[..3], APP_IDS);
++        assert_eq!(ids[3], "001122AB");
++        // Doublon d'un intégré : replié.
++        let provider =
++            DefaultMediaReceiver::with_extra_app_ids(&["CC1AD845".to_string(), "9ABCDEFF".to_string()])
++                .expect("ids valides");
++        assert_eq!(provider.app_ids().len(), APP_IDS.len() + 1);
++        assert_eq!(provider.app_ids().last(), Some(&"9ABCDEFF"));
++        // Id mal formé : refus net.
++        for bad in ["toolong1234", "abc", "abcdefgh", "1234567g"] {
++            assert!(DefaultMediaReceiver::with_extra_app_ids(&[bad.to_string()]).is_err());
++        }
++    }
++
++    #[test]
++    fn redacts_query_userinfo_and_fragment() {
++        // Jeton en query : masqué.
++        assert_eq!(
++            redact_url("https://cdn.example.com/ep42.mp3?token=short-lived-secret&sig=abc"),
++            "https://cdn.example.com/ep42.mp3?…"
++        );
++        // Userinfo : supprimé (jamais de credentials).
++        assert_eq!(
++            redact_url("https://user:pass@example.com/stream"),
++            "https://example.com/stream"
++        );
++        // Fragment : coupé ; port non standard conservé.
++        assert_eq!(
++            redact_url("http://example.com:8080/live.m3u8#frag"),
++            "http://example.com:8080/live.m3u8"
++        );
++        // Sans query : rien d'ajouté.
++        assert_eq!(redact_url("https://example.com/a.mp3"), "https://example.com/a.mp3");
++        // URL invalide : borne.
++        assert_eq!(redact_url("not a url"), "<invalid url>");
++    }
++
+     #[test]
+     fn rejects_non_http_content_id() {
+         assert!(Url::parse("not a url").is_err());
+diff --git a/crates/vibecast-cli/src/main.rs b/crates/vibecast-cli/src/main.rs
+index 9b534aa..483bb6d 100644
+--- a/crates/vibecast-cli/src/main.rs
++++ b/crates/vibecast-cli/src/main.rs
+@@ -44,6 +44,55 @@ struct Args {
+     /// Log level (`trace|debug|info|warn|error`); overrides `RUST_LOG`.
+     #[arg(long, global = true)]
+     log_level: Option<String>,
++
++    /// Reconnect grace (seconds) for a session whose sender vanished
++    /// without a CLOSE. Env: `VIBECAST_SENDER_GRACE_SECS` (default 10).
++    #[arg(long, global = true)]
++    sender_grace_secs: Option<f64>,
++
++    /// Extended reconnect grace (seconds) for media apps — podcast and
++    /// radio players whose phone routinely leaves Wi-Fi mid-episode.
++    /// Env: `VIBECAST_MEDIA_GRACE_SECS` (default 120).
++    #[arg(long, global = true)]
++    media_grace_secs: Option<f64>,
++
++    /// Extra Cast app ids served by the Default Media Receiver
++    /// (comma-separated, 8 uppercase hex characters each).
++    /// Env: `VIBECAST_DMR_APP_IDS`.
++    #[arg(long, global = true, value_delimiter = ',')]
++    dmr_app_ids: Option<Vec<String>>,
++
++    /// Do not advertise the « {name} speaker » alias endpoint.
++    /// Env: `VIBECAST_NO_ALIAS` (any non-empty value).
++    #[arg(long, global = true)]
++    no_alias: bool,
++}
++
++/// Environment override for a numeric option.
++fn env_secs(name: &str) -> Option<f64> {
++    let value = std::env::var(name).ok()?;
++    value
++        .trim()
++        .parse()
++        .map_err(|error| tracing::warn!(%error, env = name, "invalid numeric value, ignored"))
++        .ok()
++}
++
++/// Environment override for a list option (comma-separated).
++fn env_list(name: &str) -> Option<Vec<String>> {
++    let value = std::env::var(name).ok()?;
++    Some(
++        value
++            .split(',')
++            .map(|entry| entry.trim().to_string())
++            .filter(|entry| !entry.is_empty())
++            .collect(),
++    )
++}
++
++/// Environment override for a boolean flag (any non-empty value = true).
++fn env_flag(name: &str) -> bool {
++    std::env::var_os(name).is_some_and(|value| !value.is_empty())
+ }
+ 
+ #[tokio::main]
+@@ -73,6 +122,24 @@ async fn run(args: Args) -> anyhow::Result<()> {
+         config.network.player_port = player_port;
+     }
+ 
++    // Receiver behaviour: CLI flag > environment > config.toml > default.
++    if let Some(secs) = args.sender_grace_secs.or_else(|| env_secs("VIBECAST_SENDER_GRACE_SECS")) {
++        config.receiver.sender_grace_secs = secs;
++    }
++    if let Some(secs) = args.media_grace_secs.or_else(|| env_secs("VIBECAST_MEDIA_GRACE_SECS")) {
++        config.receiver.media_grace_secs = secs;
++    }
++    if let Some(ids) = args
++        .dmr_app_ids
++        .clone()
++        .or_else(|| env_list("VIBECAST_DMR_APP_IDS"))
++    {
++        config.receiver.dmr_app_ids = ids;
++    }
++    if args.no_alias || env_flag("VIBECAST_NO_ALIAS") {
++        config.receiver.alias_enabled = false;
++    }
++
+     let certs_path = resolve_certs_path(&args, &config, &data_dir);
+ 
+     let inputs = PlatformInputs {
+@@ -147,6 +214,32 @@ mod tests {
+         let args = Args::try_parse_from(["vibecast"]).unwrap();
+         assert_eq!(args.certs, None);
+         assert_eq!(args.model, None);
++        assert_eq!(args.sender_grace_secs, None);
++        assert_eq!(args.media_grace_secs, None);
++        assert_eq!(args.dmr_app_ids, None);
++        assert!(!args.no_alias);
++    }
++
++    #[test]
++    fn parses_receiver_options() {
++        let args = Args::try_parse_from([
++            "vibecast",
++            "--sender-grace-secs",
++            "5",
++            "--media-grace-secs",
++            "300",
++            "--dmr-app-ids",
++            "001122AB,9ABCDEFF",
++            "--no-alias",
++        ])
++        .unwrap();
++        assert_eq!(args.sender_grace_secs, Some(5.0));
++        assert_eq!(args.media_grace_secs, Some(300.0));
++        assert_eq!(
++            args.dmr_app_ids,
++            Some(vec!["001122AB".to_string(), "9ABCDEFF".to_string()])
++        );
++        assert!(args.no_alias);
+     }
+ 
+     #[test]
+diff --git a/crates/vibecast-core/src/coordinator.rs b/crates/vibecast-core/src/coordinator.rs
+index 8eaa743..4e29c17 100644
+--- a/crates/vibecast-core/src/coordinator.rs
++++ b/crates/vibecast-core/src/coordinator.rs
+@@ -29,6 +29,11 @@ pub(crate) struct Coordinator {
+     pub queue_position: Option<usize>,
+     /// Queue item id reported in MEDIA_STATUS (1-based positions).
+     pub current_item_id: i64,
++    /// [piondes patch] Repeat mode of the last QUEUE_LOAD, honored by
++    /// the auto-advance (`REPEAT_ALL_AND_SHUFFLE` is treated as
++    /// `REPEAT_ALL`: shuffling a 3-item podcast queue is not worth the
++    /// surprise).
++    pub repeat_mode: RepeatMode,
+ }
+ 
+ impl Coordinator {
+@@ -44,6 +49,7 @@ impl Coordinator {
+             queue: Vec::new(),
+             queue_position: None,
+             current_item_id: 1,
++            repeat_mode: RepeatMode::RepeatOff,
+         }
+     }
+ 
+@@ -65,6 +71,55 @@ impl Coordinator {
+         self.queue_jump_target(jump).is_some()
+     }
+ 
++    /// [piondes patch] Queue item id at `position`: the sender-assigned
++    /// `QueueItem.item_id` when present, else the 1-based position.
++    pub(crate) fn item_id_at(&self, position: usize) -> i64 {
++        self.queue
++            .get(position)
++            .and_then(|item| item.item_id)
++            .unwrap_or(position as i64 + 1)
++    }
++
++    /// [piondes patch] All queue item ids (sender ids, 1-based positions
++    /// as fallback) — `QUEUE_GET_ITEM_IDS`.
++    pub(crate) fn queue_item_ids(&self) -> Vec<i64> {
++        (0..self.queue.len()).map(|position| self.item_id_at(position)).collect()
++    }
++
++    /// [piondes patch] Position of the queue item carrying `item_id`
++    /// (sender-assigned or 1-based fallback), if any.
++    pub(crate) fn queue_position_of_item(&self, item_id: i64) -> Option<usize> {
++        (0..self.queue.len()).find(|&position| self.item_id_at(position) == item_id)
++    }
++
++    /// [piondes patch] Move the queue to `position` and align the
++    /// reported `current_item_id` on the item's sender id.
++    pub(crate) fn set_queue_position(&mut self, position: usize) {
++        self.queue_position = Some(position);
++        self.current_item_id = self.item_id_at(position);
++    }
++
++    /// [piondes patch] Position to advance to when the current item
++    /// finished, honoring the repeat mode: `REPEAT_SINGLE` replays the
++    /// same item, `REPEAT_ALL` (and `REPEAT_ALL_AND_SHUFFLE`, treated
++    /// the same) wraps around, `REPEAT_OFF` stops at the end. None =
++    /// no advance (the session ends naturally).
++    pub(crate) fn queue_advance_target(&self) -> Option<usize> {
++        let position = self.queue_position?;
++        if self.queue.is_empty() {
++            return None;
++        }
++        match self.repeat_mode {
++            RepeatMode::RepeatSingle => Some(position),
++            RepeatMode::RepeatAll | RepeatMode::RepeatAllAndShuffle => {
++                Some((position + 1) % self.queue.len())
++            }
++            RepeatMode::RepeatOff => {
++                (position + 1 < self.queue.len()).then_some(position + 1)
++            }
++        }
++    }
++
+     /// Transition to a terminal IDLE state.
+     pub(crate) fn set_idle(&mut self, idle_reason: Option<vibecast_messages::IdleReason>) {
+         self.player_state = PlayerState::Idle;
+@@ -131,7 +186,7 @@ impl Coordinator {
+             playback_rate: Some(playback_rate),
+             current_item_id: Some(self.current_item_id),
+             repeat_mode: if is_active {
+-                Some(RepeatMode::RepeatOff)
++                Some(self.repeat_mode)
+             } else {
+                 None
+             },
+@@ -156,7 +211,7 @@ impl Coordinator {
+             custom_data: None,
+             playback_rate: Some(1.0),
+             current_item_id: Some(self.current_item_id),
+-            repeat_mode: Some(RepeatMode::RepeatOff),
++            repeat_mode: Some(self.repeat_mode),
+             extended_status: Some(ExtendedStatus {
+                 player_state: LOADING_PLAYER_STATE.to_string(),
+                 media: Some(media.clone()),
+@@ -234,3 +289,80 @@ pub(crate) fn media_info(media: &PlaybackMedia) -> MediaInfo {
+ fn is_non_empty_object(value: &Value) -> bool {
+     !matches!(value, Value::Object(map) if map.is_empty())
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use vibecast_messages::{MediaInfo, QueueItem, StreamType};
++
++    fn item(item_id: Option<i64>, content: &str) -> QueueItem {
++        QueueItem {
++            media: MediaInfo {
++                content_id: content.to_string(),
++                content_type: "audio/mpeg".to_string(),
++                stream_type: StreamType::Buffered,
++                metadata: None,
++                duration: None,
++                custom_data: None,
++                content_url: None,
++                media_category: None,
++                start_absolute_time: None,
++                is_live_media: None,
++            },
++            autoplay: true,
++            preload_time: 0.0,
++            item_id,
++            custom_data: None,
++        }
++    }
++
++    fn coordinator(queue: Vec<QueueItem>, position: usize) -> Coordinator {
++        let mut coordinator = Coordinator::new(Volume::default());
++        coordinator.queue = queue;
++        coordinator.queue_position = Some(position);
++        coordinator.current_item_id = coordinator.item_id_at(position);
++        coordinator
++    }
++
++    #[test]
++    fn item_ids_follow_sender_ids_with_position_fallback() {
++        let queue = vec![
++            item(Some(10), "a"),
++            item(None, "b"),
++            item(Some(30), "c"),
++        ];
++        let mut coordinator = coordinator(queue, 0);
++        assert_eq!(coordinator.queue_item_ids(), vec![10, 2, 30]);
++        // currentItemId aligné sur l'id du sender.
++        coordinator.set_queue_position(1);
++        assert_eq!(coordinator.current_item_id, 2);
++        coordinator.set_queue_position(2);
++        assert_eq!(coordinator.current_item_id, 30);
++        // Résolution inverse (QUEUE_UPDATE currentItemId).
++        assert_eq!(coordinator.queue_position_of_item(10), Some(0));
++        assert_eq!(coordinator.queue_position_of_item(2), Some(1));
++        assert_eq!(coordinator.queue_position_of_item(999), None);
++    }
++
++    #[test]
++    fn advance_target_honors_repeat_mode() {
++        let queue = vec![item(Some(1), "a"), item(Some(2), "b"), item(Some(3), "c")];
++        // REPEAT_OFF : avance jusqu'au bout puis s'arrête.
++        let mut coordinator = coordinator(queue.clone(), 0);
++        assert_eq!(coordinator.queue_advance_target(), Some(1));
++        coordinator.queue_position = Some(2);
++        assert_eq!(coordinator.queue_advance_target(), None);
++        // REPEAT_ALL : boucle.
++        coordinator.repeat_mode = RepeatMode::RepeatAll;
++        assert_eq!(coordinator.queue_advance_target(), Some(0));
++        // REPEAT_ALL_AND_SHUFFLE : traité comme REPEAT_ALL (documenté).
++        coordinator.repeat_mode = RepeatMode::RepeatAllAndShuffle;
++        assert_eq!(coordinator.queue_advance_target(), Some(0));
++        // REPEAT_SINGLE : rejoue le même.
++        coordinator.repeat_mode = RepeatMode::RepeatSingle;
++        assert_eq!(coordinator.queue_advance_target(), Some(2));
++        // Sans file : pas d'avance.
++        coordinator.queue.clear();
++        assert_eq!(coordinator.queue_advance_target(), None);
++    }
++}
+diff --git a/crates/vibecast-core/src/hub.rs b/crates/vibecast-core/src/hub.rs
+index 36d3bd9..ecd86ee 100644
+--- a/crates/vibecast-core/src/hub.rs
++++ b/crates/vibecast-core/src/hub.rs
+@@ -20,6 +20,7 @@ use uuid::Uuid;
+ 
+ use vibecast_cast::{namespace as ns, ConnectionHandle, ServerEvent};
+ use vibecast_messages::{
++    RepeatMode,
+     extract_request_id, ApplicationStatus, CastNamespace, ConnectionMessage, DeviceInfoResponse,
+     GetDeviceInfoRequest, IdleReason, InvalidRequestResponse, LaunchErrorResponse, LaunchRequest,
+     LoadFailedResponse, LoadRequest, MediaInvalidRequestResponse, MediaRequest,
+@@ -269,6 +270,9 @@ struct Session {
+     coordinator: Coordinator,
+     /// Ordered mailbox for this session's app callbacks (run off the hub task).
+     jobs: mpsc::Sender<AppJob>,
++    /// The session's callback task — aborted if its job queue is too
++    /// full to take the final `Stop` (never leak a stuck app).
++    app_task: tokio::task::JoinHandle<()>,
+     /// [piondes patch] Owning sender of the session, as
+     /// `(connection id, sender id)`: the launcher, transferred on every
+     /// sender CONNECT to the transport (a returning phone re-attaches and
+@@ -311,6 +315,14 @@ pub struct HubConfig {
+     /// Reconnect grace for a session whose last sender socket vanished
+     /// without a CLOSE; expiry stops the session. CLOSE is always immediate.
+     pub sender_grace: std::time::Duration,
++    /// Extended reconnect grace for "media" apps (podcast/radio
++    /// players: the phone often leaves Wi-Fi while the stream keeps
++    /// playing); media senders reconnect long after the default
++    /// grace would have expired.
++    pub media_grace: std::time::Duration,
++    /// App ids treated as media apps for [`HubConfig::media_grace`]
++    /// (the Default Media Receiver set, provided by the platform).
++    pub media_app_ids: Vec<String>,
+ }
+ 
+ /// The device hub actor.
+@@ -340,6 +352,8 @@ pub struct DeviceHub {
+     sender_deadlines: HashMap<String, tokio::time::Instant>,
+     /// Configured reconnect grace (see [`HubConfig::sender_grace`]).
+     sender_grace: std::time::Duration,
++    media_grace: std::time::Duration,
++    media_app_ids: Vec<String>,
+     self_tx: mpsc::Sender<HubEvent>,
+     events: Option<mpsc::Receiver<HubEvent>>,
+ }
+@@ -367,6 +381,8 @@ impl DeviceHub {
+             sessions: HashMap::new(),
+             sender_deadlines: HashMap::new(),
+             sender_grace: config.sender_grace,
++            media_grace: config.media_grace,
++            media_app_ids: config.media_app_ids,
+             self_tx: tx,
+             events: Some(rx),
+         }
+@@ -698,7 +714,7 @@ impl DeviceHub {
+         // Per-session callback task: app callbacks run here, in order, so a slow
+         // app never blocks the hub mailbox.
+         let (jobs_tx, jobs_rx) = mpsc::channel(32);
+-        tokio::spawn(run_app_session(app.clone(), jobs_rx));
++        let app_task = tokio::spawn(run_app_session(app.clone(), jobs_rx));
+ 
+         let session = Session {
+             app_id: request.app_id.clone(),
+@@ -711,6 +727,7 @@ impl DeviceHub {
+             ctx,
+             coordinator: Coordinator::new(self.volume.clone()),
+             jobs: jobs_tx,
++            app_task,
+             owner: Some((conn_id, source.to_string())),
+             last_conn: conn_id,
+             last_sender: source.to_string(),
+@@ -741,20 +758,42 @@ impl DeviceHub {
+         // job has drained.
+         let ctx = self.callback_context(&session, None);
+         // [piondes patch] non-blocking: a stalled app task must not wedge
+-        // the hub loop.
++        // the hub loop. The final Stop must not be silently dropped
++        // either: if the queue cannot take it, the task is wedged on a
++        // job — abort it so the app's resources are released.
+         if session.jobs.try_send(AppJob::Stop { ctx }).is_err() {
+-            tracing::warn!("app job queue full; dropping Stop job");
++            tracing::warn!(
++                app_key = %session.app_key,
++                "app job queue full; aborting the app task (Stop could not be delivered)"
++            );
++            session.app_task.abort();
+         }
+         self.subscriptions
+             .retain(|(_, _, transport)| transport != session_id);
+     }
+ 
+-    /// Start (or replace) the ten-second reconnect grace for a session whose
+-    /// last sender socket vanished: the timer wakes the hub once, and a
++    /// Start (or replace) the reconnect grace for a session whose last
++    /// sender socket vanished: the timer wakes the hub once, and a
+     /// sender CONNECTing on the transport before expiry cancels it.
++    /// Media apps (podcast/radio players, cf. [`HubConfig::media_app_ids`])
++    /// get the extended grace: their senders routinely come back long
++    /// after a Wi-Fi blip.
+     fn arm_sender_deadline(&mut self, session_id: String) {
+-        tracing::info!(session_id = %session_id, "last sender socket lost; grace started");
+-        let expiry = tokio::time::Instant::now() + self.sender_grace;
++        let is_media = self
++            .sessions
++            .get(&session_id)
++            .is_some_and(|session| self.media_app_ids.contains(&session.app_id));
++        let grace = if is_media {
++            self.media_grace
++        } else {
++            self.sender_grace
++        };
++        tracing::info!(
++            session_id = %session_id,
++            media = is_media,
++            "last sender socket lost; grace started"
++        );
++        let expiry = tokio::time::Instant::now() + grace;
+         self.sender_deadlines.insert(session_id.clone(), expiry);
+         let tx = self.self_tx.clone();
+         tokio::spawn(async move {
+@@ -825,7 +864,7 @@ impl DeviceHub {
+                     // but never own the session: their CONNECT must not
+                     // cancel the reconnect grace nor steal ownership,
+                     // otherwise the controller's CLOSE would be ignored.
+-                    let strong = request.conn_type.map_or(true, |t| t == 0);
++                    let strong = request.conn_type.is_none_or(|t| t == 0);
+                     if strong {
+                         // A sender re-attached: the reconnect grace (if any)
+                         // is cancelled and ownership transfers to it —
+@@ -992,11 +1031,12 @@ impl DeviceHub {
+                 }
+             }
+             MediaRequest::QueueGetItemIds(r) => {
+-                // [piondes patch] with a queue, expose every position's id
+-                // (1-based); single-item playback keeps the previous behavior.
++                // [piondes patch] with a queue, expose every item's id
++                // (sender-assigned, 1-based positions as fallback);
++                // single-item playback keeps the previous behavior.
+                 let item_ids = match self.sessions.get(transport) {
+                     Some(session) if !session.coordinator.queue.is_empty() => {
+-                        (1..=session.coordinator.queue.len() as i64).collect()
++                        session.coordinator.queue_item_ids()
+                     }
+                     Some(session)
+                         if session.coordinator.current_media.is_some()
+@@ -1020,9 +1060,19 @@ impl DeviceHub {
+                 // navigation (QUEUE_UPDATE jump, auto-advance on FINISHED).
+                 if let Some(session) = self.sessions.get_mut(transport) {
+                     let has_start = start_index < r.items.len();
+-                    session.coordinator.queue_position = has_start.then_some(start_index);
+-                    session.coordinator.current_item_id = start_index as i64 + 1;
+                     session.coordinator.queue = r.items.clone();
++                    session.coordinator.repeat_mode = match r.repeat_mode.as_str() {
++                        "REPEAT_ALL" => RepeatMode::RepeatAll,
++                        "REPEAT_SINGLE" => RepeatMode::RepeatSingle,
++                        "REPEAT_ALL_AND_SHUFFLE" => RepeatMode::RepeatAllAndShuffle,
++                        _ => RepeatMode::RepeatOff,
++                    };
++                    if has_start {
++                        session.coordinator.set_queue_position(start_index);
++                    } else {
++                        session.coordinator.queue_position = None;
++                        session.coordinator.current_item_id = 1;
++                    }
+                 }
+                 match r.items.into_iter().nth(start_index) {
+                     Some(item) => {
+@@ -1068,22 +1118,70 @@ impl DeviceHub {
+             // (senders signal next/previous this way). Other queue edits are
+             // ignored, playback continues; the sender gets a status ack.
+             MediaRequest::QueueUpdate(r) => {
++                // `jump` navigates by positions; `currentItemId` selects by
++                // the sender-assigned item id. Both resolve to a queue
++                // position; an unresolvable id acks the status without
++                // changing anything.
+                 let jump = r.jump.filter(|jump| *jump != 0);
+-                match jump {
+-                    Some(jump) => {
+-                        let item = match self.sessions.get_mut(transport) {
+-                            Some(session) => {
+-                                let coordinator = &mut session.coordinator;
+-                                coordinator
+-                                    .queue_jump_target(jump)
+-                                    .filter(|target| *target < coordinator.queue.len())
+-                                    .map(|target| {
+-                                        coordinator.queue_position = Some(target);
+-                                        coordinator.current_item_id = target as i64 + 1;
+-                                        coordinator.queue[target].clone()
+-                                    })
++                let target = if let Some(jump) = jump {
++                    self.sessions
++                        .get_mut(transport)
++                        .and_then(|session| session.coordinator.queue_jump_target(jump))
++                } else if let Some(item_id) = r.current_item_id {
++                    self.sessions
++                        .get_mut(transport)
++                        .and_then(|session| session.coordinator.queue_position_of_item(item_id))
++                } else {
++                    None
++                };
++                if jump.is_none() && r.current_item_id.is_some() {
++                    let mut resolved = None;
++                    let response = match self.sessions.get_mut(transport) {
++                        Some(session) => {
++                            if let Some(resolved_target) = target {
++                                session.coordinator.set_queue_position(resolved_target);
++                                resolved = Some(session.coordinator.queue[resolved_target].clone());
+                             }
+-                            None => return,
++                            session.coordinator.status_response(r.request_id)
++                        }
++                        None => return,
++                    };
++                    self.send_to(conn_id, transport, source, ns::MEDIA, &response)
++                        .await;
++                    if let Some(item) = resolved {
++                        tracing::debug!(
++                            session_id = %transport,
++                            request_id = r.request_id,
++                            current_item_id = r.current_item_id,
++                            "QUEUE_UPDATE currentItemId: playing target item"
++                        );
++                        self.media_load(
++                            conn_id,
++                            transport,
++                            source,
++                            Box::new(LoadRequest {
++                                request_id: r.request_id,
++                                media: item.media,
++                                autoplay: item.autoplay,
++                                current_time: 0.0,
++                                custom_data: item.custom_data,
++                            }),
++                        )
++                        .await;
++                    }
++                    return;
++                }
++                match jump {
++                    Some(_) => {
++                        let item = match target {
++                            Some(target) => match self.sessions.get_mut(transport) {
++                                Some(session) => {
++                                    session.coordinator.set_queue_position(target);
++                                    Some(session.coordinator.queue[target].clone())
++                                }
++                                None => None,
++                            },
++                            None => None,
+                         };
+                         match item {
+                             Some(item) => {
+@@ -1512,12 +1610,10 @@ impl DeviceHub {
+         let (conn_id, sender, item) = match self.sessions.get_mut(session_id) {
+             Some(session) => {
+                 let coordinator = &mut session.coordinator;
+-                let target = match coordinator.queue_position.map(|p| p + 1) {
+-                    Some(target) if target < coordinator.queue.len() => target,
+-                    _ => return,
++                let Some(target) = coordinator.queue_advance_target() else {
++                    return;
+                 };
+-                coordinator.queue_position = Some(target);
+-                coordinator.current_item_id = target as i64 + 1;
++                coordinator.set_queue_position(target);
+                 (
+                     session.last_conn,
+                     session.last_sender.clone(),
+@@ -1529,7 +1625,7 @@ impl DeviceHub {
+         tracing::debug!(
+             session = %session_id,
+             content_id = %item.media.content_id,
+-            "queue auto-advance to next item"
++            "queue auto-advance to next item (repeat honored)"
+         );
+         self.media_load(
+             conn_id,
+diff --git a/crates/vibecast-core/src/tests.rs b/crates/vibecast-core/src/tests.rs
+index 3bf1eb8..3866706 100644
+--- a/crates/vibecast-core/src/tests.rs
++++ b/crates/vibecast-core/src/tests.rs
+@@ -101,7 +101,8 @@ fn fake_manifest() -> AppManifest {
+         }],
+     )
+     .expect("fake settings schema");
+-    AppManifest::new("fake", &["APP1"], "Fake App", settings)
++    // Also served under a media app id, to exercise the media grace.
++    AppManifest::new("fake", &["APP1", "CC1AD845"], "Fake App", settings)
+         .with_icon_url("https://example.test/fake.png")
+         .with_namespaces(&[FAKE_NS])
+ }
+@@ -285,6 +286,8 @@ async fn setup_with_player_settings(player_settings: PlayerSettings) -> Harness
+         capabilities: PlayerCapabilities::default(),
+         player_settings,
+         sender_grace: std::time::Duration::from_millis(300),
++        media_grace: std::time::Duration::from_millis(600),
++        media_app_ids: vec!["CC1AD845".to_string()],
+     });
+     let hub_handle = hub.handle();
+     {
+@@ -331,6 +334,10 @@ async fn next_json(client: &mut Framed<DuplexStream, CastCodec>) -> Value {
+ }
+ 
+ async fn launch(client: &mut Framed<DuplexStream, CastCodec>) -> String {
++    launch_with_id(client, "APP1").await
++}
++
++async fn launch_with_id(client: &mut Framed<DuplexStream, CastCodec>, app_id: &str) -> String {
+     send(
+         client,
+         ns::CONNECTION,
+@@ -342,13 +349,13 @@ async fn launch(client: &mut Framed<DuplexStream, CastCodec>) -> String {
+         client,
+         ns::RECEIVER,
+         "receiver-0",
+-        r#"{"type":"LAUNCH","requestId":1,"appId":"APP1"}"#,
++        &format!(r#"{{"type":"LAUNCH","requestId":1,"appId":"{app_id}"}}"#),
+     )
+     .await;
+     let status = next_json(client).await;
+     assert_eq!(status["type"], "RECEIVER_STATUS");
+     let app = &status["status"]["applications"][0];
+-    assert_eq!(app["appId"], "APP1");
++    assert_eq!(app["appId"], app_id);
+     assert_eq!(app["displayName"], "Fake App");
+     assert_eq!(app["iconUrl"], "https://example.test/fake.png");
+     assert_eq!(
+@@ -1177,6 +1184,68 @@ async fn socket_loss_stops_session_after_grace() {
+     );
+ }
+ 
++#[tokio::test]
++async fn media_app_gets_the_extended_grace() {
++    let harness = setup().await;
++    let mut owner = harness.client;
++    let transport = launch_with_id(&mut owner, "CC1AD845").await;
++    send(
++        &mut owner,
++        ns::CONNECTION,
++        &transport,
++        r#"{"type":"CONNECT"}"#,
++    )
++    .await;
++    let _ = next_json(&mut owner).await;
++    let mut observer = extra_client(&harness.hub, 2).await;
++    send(
++        &mut observer,
++        ns::CONNECTION,
++        "receiver-0",
++        r#"{"type":"CONNECT"}"#,
++    )
++    .await;
++
++    drop(owner);
++    // sender_grace = 300 ms : passé ce délai, la session doit ENCORE
++    // vivre (la grâce média de 600 ms s'applique). Interrogation
++    // active : aucune diffusion n'a lieu tant que la session vit.
++    tokio::time::sleep(std::time::Duration::from_millis(420)).await;
++    send(
++        &mut observer,
++        ns::RECEIVER,
++        "receiver-0",
++        r#"{"type":"GET_STATUS","requestId":7}"#,
++    )
++    .await;
++    let status = next_json(&mut observer).await;
++    assert_eq!(status["type"], "RECEIVER_STATUS");
++    assert!(
++        status["status"]["applications"]
++            .as_array()
++            .unwrap()
++            .iter()
++            .any(|app| app["transportId"] == transport),
++        "media session must survive past the default grace: {status}"
++    );
++    // media_grace = 600 ms : la session s'arrête ensuite.
++    let status = next_json_where(&mut observer, |v| {
++        v["type"] == "RECEIVER_STATUS"
++            && v["status"]["applications"]
++                .as_array()
++                .is_some_and(|a| a.is_empty())
++    })
++    .await;
++    assert!(
++        !status["status"]["applications"]
++            .as_array()
++            .unwrap()
++            .iter()
++            .any(|app| app["transportId"] == transport),
++        "media session must stop after the media grace: {status}"
++    );
++}
++
+ #[tokio::test]
+ async fn socket_loss_reattach_within_grace_cancels_stop() {
+     let harness = setup().await;
+diff --git a/crates/vibecast-discovery/src/lib.rs b/crates/vibecast-discovery/src/lib.rs
+index c2880b1..0be574b 100644
+--- a/crates/vibecast-discovery/src/lib.rs
++++ b/crates/vibecast-discovery/src/lib.rs
+@@ -20,6 +20,8 @@ mod mdns;
+ pub use error::DiscoveryError;
+ pub use eureka::{cloud_device_id, DeviceCapabilities, EurekaIdentity, EurekaServer};
+ pub use mdns::{alias_device_id, CastAdvertisement, CastServiceTxt, DEFAULT_CAPABILITIES};
++#[cfg(feature = "mdns")]
++pub use mdns::primary_lan_ipv4;
+ 
+ #[cfg(feature = "mdns")]
+ pub use mdns::MdnsResponder;
+diff --git a/crates/vibecast-discovery/src/mdns.rs b/crates/vibecast-discovery/src/mdns.rs
+index 6208e9f..439b266 100644
+--- a/crates/vibecast-discovery/src/mdns.rs
++++ b/crates/vibecast-discovery/src/mdns.rs
+@@ -179,6 +179,7 @@ fn format_uuid(clean_id: &str) -> Option<String> {
+ /// This carries no networking state. On desktop it feeds `MdnsResponder`; on
+ /// platforms with native discovery it feeds the frontend's own registration
+ /// (via [`instance`](Self::instance) and [`txt`](Self::txt)).
++#[derive(Clone)]
+ pub struct CastAdvertisement {
+     instance: String,
+     server: String,
+@@ -278,7 +279,7 @@ fn service_info(advertisement: &CastAdvertisement) -> Result<mdns_sd::ServiceInf
+             SERVICE_TYPE,
+             &advertisement.instance,
+             &advertisement.server,
+-            &ip.to_string(),
++            ip.to_string(),
+             advertisement.port,
+             advertisement.txt.as_map(),
+         )
+@@ -298,8 +299,10 @@ fn service_info(advertisement: &CastAdvertisement) -> Result<mdns_sd::ServiceInf
+ }
+ 
+ /// The host's primary LAN IPv4 address, from the routing table.
++/// Public: the receiver polls it to re-register the advertisements
++/// when the network changes (DHCP renewal, eth ↔ Wi-Fi).
+ #[cfg(feature = "mdns")]
+-fn primary_lan_ipv4() -> Option<std::net::Ipv4Addr> {
++pub fn primary_lan_ipv4() -> Option<std::net::Ipv4Addr> {
+     use std::net::{Ipv4Addr, SocketAddrV4};
+     // TEST-NET-1 (RFC 5737): routed like any public address, never reachable.
+     let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+@@ -362,6 +365,32 @@ impl MdnsResponder {
+         Ok(())
+     }
+ 
++    /// Re-register `advertisement` with the current primary address:
++    /// withdraw the previous registration first so a changed address
++    /// (DHCP renewal, eth ↔ Wi-Fi swap) doesn't leave a stale A record
++    /// behind. Idempotent for an unchanged address — the caller decides
++    /// when to call (polling `primary_lan_ipv4`).
++    pub fn refresh(&mut self, advertisement: &CastAdvertisement) -> Result<(), DiscoveryError> {
++        let Some(daemon) = &self.daemon else {
++            return Err(DiscoveryError::Mdns(
++                "mDNS responder already stopped".into(),
++            ));
++        };
++        if let Err(e) = daemon.unregister(&advertisement.fullname()) {
++            // The daemon rejects unknown names; a failed unregister must
++            // not prevent the fresh registration.
++            tracing::debug!(error = %e, "mDNS unregister: nothing to withdraw");
++        }
++        daemon
++            .register(service_info(advertisement)?)
++            .map_err(|e| DiscoveryError::Mdns(e.to_string()))?;
++        tracing::info!(
++            service = %advertisement.fullname(),
++            "mDNS advertisement refreshed"
++        );
++        Ok(())
++    }
++
+     /// Stop advertising and shut down the responder.
+     ///
+     /// Waits (bounded) for the daemon to send its goodbye packets and exit, so a
+diff --git a/crates/vibecast-ffi/src/lib.rs b/crates/vibecast-ffi/src/lib.rs
+index 4fd01c1..65e002e 100644
+--- a/crates/vibecast-ffi/src/lib.rs
++++ b/crates/vibecast-ffi/src/lib.rs
+@@ -310,7 +310,8 @@ impl From<PlatformError> for ReceiverError {
+             }
+             PlatformError::Registry(_)
+             | PlatformError::SettingsCatalog(_)
+-            | PlatformError::Settings(_) => ReceiverError::Config { reason: message },
++            | PlatformError::Settings(_)
++            | PlatformError::InvalidAppId(_) => ReceiverError::Config { reason: message },
+             PlatformError::Discovery(_)
+             | PlatformError::HttpClient(_)
+             | PlatformError::BridgeStart(_)
+diff --git a/crates/vibecast-messages/src/media.rs b/crates/vibecast-messages/src/media.rs
+index 71c1df8..a4cddd3 100644
+--- a/crates/vibecast-messages/src/media.rs
++++ b/crates/vibecast-messages/src/media.rs
+@@ -157,7 +157,9 @@ pub struct QueueLoadRequest {
+     /// Resume position in seconds for the start item.
+     #[serde(default)]
+     pub current_time: f64,
+-    /// Repeat mode (parsed for logging; playback is single-item).
++    /// Repeat mode (`REPEAT_OFF`, `REPEAT_ALL`, `REPEAT_SINGLE`,
++    /// `REPEAT_ALL_AND_SHUFFLE` — treated as `REPEAT_ALL`, documented).
++    /// Unknown values fall back to `REPEAT_OFF`.
+     #[serde(default)]
+     pub repeat_mode: String,
+ }
+@@ -182,8 +184,10 @@ pub struct QueueItem {
+     pub custom_data: Option<serde_json::Value>,
+ }
+ 
+-/// QUEUE_UPDATE request. Only `jump` is acted on (queue edits are ignored,
+-/// playback continues): senders signal next/previous this way.
++/// QUEUE_UPDATE request. `jump` and `currentItemId` are acted on
++/// (queue edits are ignored, playback continues): senders signal
++/// next/previous with `jump`, or select an item by its sender-assigned
++/// id with `currentItemId`.
+ #[derive(Debug, Clone, Deserialize)]
+ #[serde(rename_all = "camelCase")]
+ pub struct QueueUpdateRequest {
+@@ -195,6 +199,10 @@ pub struct QueueUpdateRequest {
+     /// Positions to jump (negative for previous).
+     #[serde(default)]
+     pub jump: Option<i64>,
++    /// Queue item id (sender-assigned) to jump to, when `jump` is
++    /// absent.
++    #[serde(default)]
++    pub current_item_id: Option<i64>,
+ }
+ 
+ /// QUEUE_GET_ITEM_IDS request.
+diff --git a/crates/vibecast-platform/src/config.rs b/crates/vibecast-platform/src/config.rs
+index 0550420..014f8bf 100644
+--- a/crates/vibecast-platform/src/config.rs
++++ b/crates/vibecast-platform/src/config.rs
+@@ -54,6 +54,38 @@ pub struct Config {
+     pub volume: VolumeConfig,
+     /// Cast firmware identity + streaming-API capabilities.
+     pub cast: CastConfig,
++    /// Receiver behaviour: sender reconnect graces, extra DMR app
++    /// ids, speaker alias.
++    pub receiver: ReceiverConfig,
++}
++
++/// `[receiver]` section.
++#[derive(Debug, Clone, Deserialize)]
++#[serde(default, deny_unknown_fields)]
++pub struct ReceiverConfig {
++    /// Reconnect grace (seconds) for a session whose sender vanished
++    /// without a CLOSE; expiry stops the session. CLOSE is immediate.
++    pub sender_grace_secs: f64,
++    /// Extended reconnect grace (seconds) for media apps (podcast and
++    /// radio players: the phone routinely leaves Wi-Fi mid-episode).
++    pub media_grace_secs: f64,
++    /// Extra Cast app ids served by the Default Media Receiver
++    /// (third-party podcast/radio senders), beyond the built-ins.
++    pub dmr_app_ids: Vec<String>,
++    /// Advertise the « {name} speaker » alias endpoint alongside the
++    /// primary.
++    pub alias_enabled: bool,
++}
++
++impl Default for ReceiverConfig {
++    fn default() -> Self {
++        Self {
++            sender_grace_secs: 10.0,
++            media_grace_secs: 120.0,
++            dmr_app_ids: Vec::new(),
++            alias_enabled: true,
++        }
++    }
+ }
+ 
+ /// `[device]` section.
+diff --git a/crates/vibecast-platform/src/lib.rs b/crates/vibecast-platform/src/lib.rs
+index 9d53b28..2928397 100644
+--- a/crates/vibecast-platform/src/lib.rs
++++ b/crates/vibecast-platform/src/lib.rs
+@@ -91,6 +91,9 @@ pub struct PlatformInputs {
+ /// Errors assembling or starting the receiver.
+ #[derive(Debug, thiserror::Error)]
+ pub enum PlatformError {
++    /// A configured Cast app id is invalid (8 uppercase hex expected).
++    #[error("invalid Cast app id: {0}")]
++    InvalidAppId(#[from] vibecast_apps_dmr::InvalidAppId),
+     /// Reading persistent receiver state failed.
+     #[error("reading receiver state {path}")]
+     StateRead {
+@@ -234,7 +237,13 @@ pub async fn run(
+     let resolver = CertResolver::new(&bundle)?;
+ 
+     // --- apps ---
+-    let registry = AppRegistry::new(build_app_providers())?;
++    // DMR with the configured extra ids — validated early: a malformed id
++    // must fail startup with a clear error, not a silent ignore.
++    let dmr = DefaultMediaReceiver::with_extra_app_ids(&config.receiver.dmr_app_ids)
++        .map_err(PlatformError::InvalidAppId)?;
++    let media_app_ids: Vec<String> =
++        dmr.app_ids().iter().map(|id| id.to_string()).collect();
++    let registry = AppRegistry::new(build_app_providers_with_dmr(dmr))?;
+     tracing::info!(
+         apps = ?registry
+             .all()
+@@ -303,6 +312,10 @@ pub async fn run(
+         advertise_mdns,
+         cert_rotation_poll: config.network.cert_rotation_poll,
+         observer,
++        sender_grace: std::time::Duration::from_secs_f64(config.receiver.sender_grace_secs),
++        media_grace: std::time::Duration::from_secs_f64(config.receiver.media_grace_secs),
++        media_app_ids,
++        alias_enabled: config.receiver.alias_enabled,
+     };
+     let shutdown = CancellationToken::new();
+     let manager = PlayerManager::new(manager_config, bundle);
+@@ -391,7 +404,9 @@ pub fn install_default_crypto_provider() {
+ }
+ 
+ /// The compiled-in app providers.
+-fn build_app_providers() -> Vec<Arc<dyn AppProvider>> {
++/// App providers with the Default Media Receiver built from the
++/// configured extra ids (validated: 8 uppercase hex characters each).
++fn build_app_providers_with_dmr(dmr: DefaultMediaReceiver) -> Vec<Arc<dyn AppProvider>> {
+     vec![
+         Arc::new(SvtPlay::new()),
+         Arc::new(Tv4Play::new()),
+@@ -399,7 +414,7 @@ fn build_app_providers() -> Vec<Arc<dyn AppProvider>> {
+         Arc::new(PrimeVideo::new()),
+         Arc::new(YouTube::new()),
+         Arc::new(Dazn::new()),
+-        Arc::new(DefaultMediaReceiver::new()),
++        Arc::new(dmr),
+     ]
+ }
+ 
+@@ -690,7 +705,7 @@ mod tests {
+ 
+     #[test]
+     fn app_providers_are_registered() {
+-        let providers = build_app_providers();
++        let providers = build_app_providers_with_dmr(DefaultMediaReceiver::new());
+         let keys: Vec<&str> = providers.iter().map(|app| app.manifest().app_key).collect();
+         assert!(keys.contains(&"svtplay"));
+         assert!(keys.contains(&"tv4play"));
+diff --git a/crates/vibecast-platform/src/manager.rs b/crates/vibecast-platform/src/manager.rs
+index 38ffb71..8c67e9e 100644
+--- a/crates/vibecast-platform/src/manager.rs
++++ b/crates/vibecast-platform/src/manager.rs
+@@ -87,6 +87,15 @@ pub(crate) struct ManagerConfig {
+     pub advertise_mdns: bool,
+     pub cert_rotation_poll: f64,
+     pub observer: Option<Arc<dyn PlayerObserver>>,
++    /// Reconnect grace for a vanished sender (default graces live in
++    /// the `[receiver]` config section).
++    pub sender_grace: std::time::Duration,
++    /// Extended reconnect grace for media apps.
++    pub media_grace: std::time::Duration,
++    /// App ids treated as media apps.
++    pub media_app_ids: Vec<String>,
++    /// Advertise the « {name} speaker » alias endpoint.
++    pub alias_enabled: bool,
+ }
+ 
+ /// A live per-player receiver tagged with the epoch of the connection that
+@@ -216,6 +225,10 @@ impl PlayerManager {
+             eureka_http_port,
+             eureka_https_port,
+             advertise_mdns: self.config.advertise_mdns,
++            sender_grace: self.config.sender_grace,
++            media_grace: self.config.media_grace,
++            media_app_ids: self.config.media_app_ids.clone(),
++            alias_enabled: self.config.alias_enabled,
+         };
+ 
+         let receiver = match spawn_receiver(params).await {
+diff --git a/crates/vibecast-receiver/src/lib.rs b/crates/vibecast-receiver/src/lib.rs
+index 94569cf..5b75688 100644
+--- a/crates/vibecast-receiver/src/lib.rs
++++ b/crates/vibecast-receiver/src/lib.rs
+@@ -82,6 +82,17 @@ pub struct ReceiverParams {
+     pub eureka_https_port: u16,
+     /// Advertise over mDNS from Rust (desktop `true`; frontend-owned discovery `false`).
+     pub advertise_mdns: bool,
++    /// Reconnect grace for a session whose sender vanished without a
++    /// CLOSE (default 10 s); media apps use `media_grace` instead.
++    pub sender_grace: std::time::Duration,
++    /// Extended reconnect grace for media apps (podcast/radio players).
++    pub media_grace: std::time::Duration,
++    /// App ids treated as media apps for the extended grace.
++    pub media_app_ids: Vec<String>,
++    /// Advertise the « {name} speaker » alias endpoint alongside the
++    /// primary (apps that filter out speaker-class devices only list
++    /// the alias, cf. CAST_PLAN §18).
++    pub alias_enabled: bool,
+ }
+ 
+ /// Errors composing or starting a receiver.
+@@ -114,6 +125,10 @@ pub enum ReceiverError {
+ struct Advertiser {
+     #[cfg(feature = "mdns")]
+     responder: Option<vibecast_discovery::MdnsResponder>,
++    /// Advertisements served by the responder — re-registered whenever
++    /// the primary LAN address changes.
++    #[cfg(feature = "mdns")]
++    advertisements: Vec<vibecast_discovery::CastAdvertisement>,
+ }
+ 
+ impl Advertiser {
+@@ -124,6 +139,20 @@ impl Advertiser {
+             responder.stop();
+         }
+     }
++
++    /// Re-register every advertisement with the current primary
++    /// address (no-op without a live responder).
++    #[cfg(feature = "mdns")]
++    fn refresh_all(&mut self) {
++        let Some(responder) = &mut self.responder else {
++            return;
++        };
++        for advertisement in self.advertisements.clone() {
++            if let Err(error) = responder.refresh(&advertisement) {
++                tracing::warn!(error = %error, "mDNS refresh failed");
++            }
++        }
++    }
+ }
+ 
+ /// A cheaply-cloneable handle for pushing certificate-rotation updates into a
+@@ -209,6 +238,10 @@ pub async fn spawn(params: ReceiverParams) -> Result<RunningReceiver, ReceiverEr
+         eureka_http_port,
+         eureka_https_port,
+         advertise_mdns,
++        sender_grace,
++        media_grace,
++        media_app_ids,
++        alias_enabled,
+     } = params;
+ 
+     // Advertisement identity strings, captured before `identity` moves into the hub.
+@@ -273,10 +306,12 @@ pub async fn spawn(params: ReceiverParams) -> Result<RunningReceiver, ReceiverEr
+         cast_device_capabilities,
+         capabilities,
+         player_settings,
+-        // Like a real Chromecast: a sender that vanishes without CLOSE gets
+-        // ten seconds to come back (Wi-Fi blip); an explicit CLOSE stops the
+-        // app immediately.
+-        sender_grace: std::time::Duration::from_secs(10),
++        // Like a real Chromecast: a sender that vanishes without CLOSE gets a
++        // bounded window to come back (Wi-Fi blip); an explicit CLOSE stops
++        // the app immediately. Media apps (podcasts) get the extended grace.
++        sender_grace,
++        media_grace,
++        media_app_ids,
+     });
+     let hub_handle = hub.handle();
+ 
+@@ -389,14 +424,16 @@ pub async fn spawn(params: ReceiverParams) -> Result<RunningReceiver, ReceiverEr
+     #[cfg(feature = "mdns")]
+     let responder = if advertise_mdns {
+         let mut responder = vibecast_discovery::MdnsResponder::start(&advertisement)?;
+-        if let Err(error) = responder.register(&alias_advertisement) {
+-            // The alias is additive; a failure must not take the primary
+-            // advertisement down.
+-            tracing::warn!(
+-                %error,
+-                alias = %alias_advertisement.instance(),
+-                "failed to register speaker alias advertisement"
+-            );
++        if alias_enabled {
++            if let Err(error) = responder.register(&alias_advertisement) {
++                // The alias is additive; a failure must not take the primary
++                // advertisement down.
++                tracing::warn!(
++                    %error,
++                    alias = %alias_advertisement.instance(),
++                    "failed to register speaker alias advertisement"
++                );
++            }
+         }
+         Some(responder)
+     } else {
+@@ -412,11 +449,50 @@ pub async fn spawn(params: ReceiverParams) -> Result<RunningReceiver, ReceiverEr
+ 
+     let instance_name = advertisement.instance().to_string();
+     let txt = txt_pairs(&advertisement);
++    #[cfg(feature = "mdns")]
++    let refreshable = {
++        let mut advertisements = vec![advertisement.clone()];
++        if alias_enabled {
++            advertisements.push(alias_advertisement.clone());
++        }
++        advertisements
++    };
+     let advertiser = Arc::new(tokio::sync::Mutex::new(Advertiser {
+         #[cfg(feature = "mdns")]
+         responder,
++        #[cfg(feature = "mdns")]
++        advertisements: refreshable,
+     }));
+ 
++    // [piondes patch] mDNS follows the network: the advertisement is
++    // bound to the primary LAN IPv4 at startup, and a change (DHCP
++    // renewal, eth ↔ Wi-Fi swap) would leave a stale A record. Poll
++    // the routed address; on change, re-register every advertisement.
++    #[cfg(feature = "mdns")]
++    {
++        let advertiser = Arc::clone(&advertiser);
++        let shutdown = shutdown.clone();
++        tasks.spawn(async move {
++            let mut known = vibecast_discovery::primary_lan_ipv4();
++            let mut watch = tokio::time::interval(std::time::Duration::from_secs(30));
++            watch.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
++            loop {
++                tokio::select! {
++                    () = shutdown.cancelled() => break,
++                    _ = watch.tick() => {}
++                }
++                let current = vibecast_discovery::primary_lan_ipv4();
++                if current != known {
++                    tracing::info!(from = ?known, to = ?current, "primary LAN IPv4 changed; refreshing mDNS");
++                    known = current;
++                    if let Ok(mut advertiser) = advertiser.try_lock() {
++                        advertiser.refresh_all();
++                    }
++                }
++            }
++        });
++    }
++
+     Ok(RunningReceiver {
+         shutdown,
+         tasks,
+diff --git a/crates/vibecast-security/src/tls.rs b/crates/vibecast-security/src/tls.rs
+index 6b61e20..96d860e 100644
+--- a/crates/vibecast-security/src/tls.rs
++++ b/crates/vibecast-security/src/tls.rs
+@@ -60,6 +60,13 @@ pub fn server_config(resolver: Arc<dyn ResolvesServerCert>) -> Result<ServerConf
+     // Classic groups interop with every Cast sender, real Chromecasts
+     // included, and the Cast protocol's security does not rest on TLS
+     // key exchange anyway (device auth happens after the handshake).
++    //
++    // NOTE (dmr11 analysis): re-adding the hybrid group LAST would not
++    // make it a fallback. rustls 0.23 selects the key-exchange group by
++    // `NamedGroup::rank()`, not by `kx_groups` list order — hybrid PQ
++    // groups rank BEST (rank 0 vs 2 for classic groups) — so a client
++    // offering both would always be negotiated onto the hybrid.
++    // Classic groups only is the one interop-safe choice.
+     let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+     provider.kx_groups = vec![
+         rustls::crypto::aws_lc_rs::kx_group::X25519,

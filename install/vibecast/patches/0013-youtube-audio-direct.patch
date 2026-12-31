@@ -1,0 +1,225 @@
+diff --git a/crates/vibecast-apps-youtube/src/resolver.rs b/crates/vibecast-apps-youtube/src/resolver.rs
+index 7e18bed..3a93ce0 100644
+--- a/crates/vibecast-apps-youtube/src/resolver.rs
++++ b/crates/vibecast-apps-youtube/src/resolver.rs
+@@ -399,6 +399,30 @@ struct Thumbnail {
+     height: Option<u32>,
+ }
+ 
++/// The video's duration from its metadata, if present.
++fn details_duration(details: Option<&VideoDetails>) -> Option<f64> {
++    details?.length_seconds.as_deref()?.parse::<f64>().ok()
++}
++
++/// The largest thumbnail as the media's artwork, if any.
++fn thumbnail_images(details: Option<&VideoDetails>) -> Vec<MediaImage> {
++    details
++        .and_then(|details| details.thumbnail.as_ref())
++        .and_then(|list| {
++            list.thumbnails
++                .iter()
++                .max_by_key(|thumbnail| thumbnail.width.unwrap_or_default())
++        })
++        .map(|thumbnail| {
++            vec![MediaImage {
++                url: thumbnail.url.clone(),
++                width: thumbnail.width,
++                height: thumbnail.height,
++            }]
++        })
++        .unwrap_or_default()
++}
++
+ fn playback_media(
+     response: PlayerResponse,
+     start_time: f64,
+@@ -419,6 +443,42 @@ fn playback_media(
+         .map(|tracklist| tracklist.caption_tracks)
+         .unwrap_or_default();
+ 
++    // An audio-only player — one that registers an explicitly empty
++    // video-codec list — cannot use the video renditions anyway, and several
++    // widely deployed DASH readers (ffmpeg 7.x dashdec, e.g. Raspberry Pi OS
++    // Trixie) mishandle the escaped ampersands a valid MPD carries in its
++    // BaseURL query strings. Hand it the best direct audio format instead.
++    if capabilities.video_codecs.is_empty() {
++        let rep = formats
++            .iter()
++            .filter_map(AudioRep::from_format)
++            .filter(|rep| {
++                capabilities
++                    .audio_codecs
++                    .iter()
++                    .any(|codec| codec == rep.codec.token())
++            })
++            .max_by_key(|rep| rep.bitrate);
++        let Some(rep) = rep else {
++            return Err(ResolveError::NoCompatibleStream);
++        };
++        return Ok(PlaybackMedia {
++            session_id: String::new(),
++            streams: vec![PlaybackStream::url(rep.url, rep.container)],
++            stream_type: StreamType::Buffered,
++            content_id: details
++                .as_ref()
++                .and_then(|details| details.video_id.clone()),
++            title: details.as_ref().and_then(|details| details.title.clone()),
++            subtitle: details.as_ref().and_then(|details| details.author.clone()),
++            images: thumbnail_images(details.as_ref()),
++            duration: details_duration(details.as_ref()),
++            autoplay: true,
++            start_time: start_time.max(0.0),
++            custom_data: None,
++        });
++    }
++
+     let (manifest, stream_duration) = build_dash_manifest(
+         &formats,
+         &caption_tracks,
+@@ -426,30 +486,8 @@ fn playback_media(
+         preferred_video_codec,
+     )?;
+ 
+-    let duration = stream_duration.or_else(|| {
+-        details
+-            .as_ref()?
+-            .length_seconds
+-            .as_deref()?
+-            .parse::<f64>()
+-            .ok()
+-    });
+-    let images = details
+-        .as_ref()
+-        .and_then(|details| details.thumbnail.as_ref())
+-        .and_then(|list| {
+-            list.thumbnails
+-                .iter()
+-                .max_by_key(|thumbnail| thumbnail.width.unwrap_or_default())
+-        })
+-        .map(|thumbnail| {
+-            vec![MediaImage {
+-                url: thumbnail.url.clone(),
+-                width: thumbnail.width,
+-                height: thumbnail.height,
+-            }]
+-        })
+-        .unwrap_or_default();
++    let duration = stream_duration.or_else(|| details_duration(details.as_ref()));
++    let images = thumbnail_images(details.as_ref());
+ 
+     Ok(PlaybackMedia {
+         session_id: String::new(),
+@@ -1625,6 +1663,50 @@ mod tests {
+         assert!(!mpd.contains("contentType=\"text\""));
+     }
+ 
++    #[tokio::test]
++    async fn resolve_returns_direct_audio_for_audio_only_players() {
++        let server = MockServer::start().await;
++        Mock::given(method("POST"))
++            .and(path("/youtubei/v1/player"))
++            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
++                "playabilityStatus": {"status": "OK"},
++                "streamingData": {"adaptiveFormats": adaptive_formats()},
++                "videoDetails": {
++                    "videoId": "dQw4w9WgXcQ",
++                    "title": "Example",
++                    "author": "Channel",
++                    "lengthSeconds": "147",
++                    "thumbnail": {"thumbnails": [{
++                        "url": "https://img.example/large.jpg", "width": 1280, "height": 720
++                    }]}
++                }
++            })))
++            .mount(&server)
++            .await;
++
++        let resolver = Resolver::with_endpoints(reqwest::Client::new(), &server.uri());
++        // Audio-only player: an explicitly empty video-codec list.
++        let capabilities = caps(&[], &["opus", "aac"], &[], (0, 0));
++        let media = resolver
++            .resolve(
++                "dQw4w9WgXcQ",
++                12.5,
++                &capabilities,
++                PreferredVideoCodec::Auto,
++            )
++            .await
++            .unwrap();
++
++        assert_eq!(media.streams.len(), 1);
++        assert_eq!(media.streams[0].content_type, "audio/webm");
++        let StreamSource::Url(url) = &media.streams[0].source else {
++            panic!("expected a direct URL stream, got a manifest");
++        };
++        assert_eq!(url, "https://media.example/opus");
++        assert_eq!(media.duration, Some(147.0));
++        assert!(!media.images.is_empty());
++    }
++
+     #[tokio::test]
+     async fn resolve_returns_inline_dash_manifest() {
+         let server = MockServer::start().await;
+diff --git a/crates/vibecast-platform/src/manager.rs b/crates/vibecast-platform/src/manager.rs
+index 8c67e9e..2858f8d 100644
+--- a/crates/vibecast-platform/src/manager.rs
++++ b/crates/vibecast-platform/src/manager.rs
+@@ -347,7 +347,12 @@ fn player_capabilities(payload: PlayerCapabilitiesPayload) -> PlayerCapabilities
+                 Some(DrmCapability::new(system, security_level))
+             })
+             .collect(),
+-        video_codecs: non_empty_or(payload.video_codecs, default.video_codecs),
++        // An explicitly empty video-codec list means an audio-only player;
++        // only an absent list falls back to the conservative default.
++        video_codecs: payload
++            .video_codecs
++            .unwrap_or_else(|| default.video_codecs.clone()),
++
+         audio_codecs: non_empty_or(payload.audio_codecs, default.audio_codecs),
+         max_resolution: payload
+             .max_resolution
+@@ -457,4 +462,16 @@ mod tests {
+         assert_eq!(capabilities.max_resolution, Resolution::new(3840, 2160));
+         assert_eq!(capabilities.frame_rates, [24, 25, 30, 50, 60]);
+     }
++
++    #[test]
++    fn empty_video_codec_list_stays_empty_but_absent_defaults() {
++        let audio_only = player_capabilities(PlayerCapabilitiesPayload {
++            video_codecs: Some(Vec::new()),
++            ..PlayerCapabilitiesPayload::default()
++        });
++        assert!(audio_only.video_codecs.is_empty());
++
++        let defaulted = player_capabilities(PlayerCapabilitiesPayload::default());
++        assert_eq!(defaulted.video_codecs, ["h264", "hevc"]);
++    }
+ }
+diff --git a/crates/vibecast-player-api/src/protocol.rs b/crates/vibecast-player-api/src/protocol.rs
+index d0cb0d2..6fb9bf3 100644
+--- a/crates/vibecast-player-api/src/protocol.rs
++++ b/crates/vibecast-player-api/src/protocol.rs
+@@ -240,7 +240,7 @@ pub struct PlayerRegistration {
+ pub struct PlayerCapabilitiesPayload {
+     pub platform: Option<String>,
+     pub drm: Vec<DrmCapabilityPayload>,
+-    pub video_codecs: Vec<String>,
++    pub video_codecs: Option<Vec<String>>,
+     pub audio_codecs: Vec<String>,
+     pub max_resolution: Option<ResolutionPayload>,
+     pub hdr_formats: Vec<String>,
+@@ -530,7 +530,10 @@ mod tests {
+             panic!("expected registration");
+         };
+         assert_eq!(player.player_id, "p1");
+-        assert_eq!(player.capabilities.video_codecs, ["h264"]);
++        assert_eq!(
++            player.capabilities.video_codecs,
++            Some(vec!["h264".to_string()])
++        );
+     }
+ 
+     #[test]
+-- 
+2.53.0
+
