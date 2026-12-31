@@ -264,6 +264,8 @@ const bootHdmi = ref(true)
 const bootBt = ref(true)
 const bootWifi = ref(true)
 const bootLeds = ref(true)
+const bootEthLeds = ref(true)
+const bootEthLedsSupported = ref(false)
 const dacOverlay = ref('none')
 const dacCustom = ref('')
 const bootSaved = ref(false)
@@ -294,6 +296,8 @@ function applyBootToForm(status: BootConfigStatus) {
   bootBt.value = status.bluetooth
   bootWifi.value = status.wifi
   bootLeds.value = status.leds
+  bootEthLeds.value = status.eth_leds
+  bootEthLedsSupported.value = status.eth_leds_supported
   const overlays = status.overlays
   if (overlays.length === 0) {
     dacOverlay.value = 'none'
@@ -333,8 +337,10 @@ const blockPreview = computed(() => {
   if (!bootBt.value) lines.push('dtoverlay=disable-bt')
   if (!bootWifi.value) lines.push('dtoverlay=disable-wifi')
   if (!bootLeds.value) {
-    lines.push('dtparam=act_led_trigger=none', 'dtparam=act_led_activelow=on')
-    lines.push('dtparam=pwr_led_trigger=none', 'dtparam=pwr_led_activelow=off')
+    lines.push('dtparam=act_led_trigger=none', 'dtparam=pwr_led_trigger=none')
+  }
+  if (!bootEthLeds.value && bootEthLedsSupported.value) {
+    lines.push('dtparam=eth_led0=4', 'dtparam=eth_led1=4')
   }
   return lines
 })
@@ -354,6 +360,7 @@ async function saveBoot() {
         bluetooth: bootBt.value,
         wifi: bootWifi.value,
         leds: bootLeds.value,
+        eth_leds: bootEthLeds.value,
       }),
     )
     bootSaved.value = true
@@ -560,6 +567,17 @@ async function save() {
           {{ t('settings.ledsToggle') }}
         </label>
         <p v-if="!bootLeds" class="text-xs text-slate-400">{{ t('settings.ledsHint') }}</p>
+        <label class="flex items-center gap-2 text-sm text-slate-300">
+          <input
+            v-model="bootEthLeds"
+            type="checkbox"
+            class="h-4 w-4 accent-emerald-600"
+            :disabled="!bootEthLedsSupported"
+          />
+          {{ t('settings.ethLedsToggle') }}
+        </label>
+        <p v-if="!bootEthLeds" class="text-xs text-slate-400">{{ t('settings.ethLedsHint') }}</p>
+        <p v-if="!bootEthLedsSupported" class="text-xs text-slate-400">{{ t('settings.ethLedsUnsupported') }}</p>
       </fieldset>
 
       <div class="flex flex-col gap-1">
