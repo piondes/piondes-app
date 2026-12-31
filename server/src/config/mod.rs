@@ -138,6 +138,24 @@ pub struct Config {
     pub vibecast_path: String,
     /// Port du pont joueur de vibecast (WebSocket localhost).
     pub cast_player_port: u16,
+    /// Grâce de reconnexion Cast (secondes) pour un sender disparu
+    /// sans CLOSE ; vibecast arrête la session à l'expiration.
+    #[serde(default = "default_cast_sender_grace_secs")]
+    pub cast_sender_grace_secs: f64,
+    /// Grâce étendue (secondes) pour les apps média (podcasts,
+    /// radios) : le téléphone revient souvent longtemps après.
+    #[serde(default = "default_cast_media_grace_secs")]
+    pub cast_media_grace_secs: f64,
+    /// Ids d'apps Cast supplémentaires servis par le Default Media
+    /// Receiver (8 hex majuscules), pour les senders inconnus de
+    /// vibecast.
+    #[serde(default)]
+    pub cast_dmr_app_ids: Vec<String>,
+    /// Annoncer aussi l'alias « {nom} speaker » (profil complet) en
+    /// plus du profil principal — visible des apps qui filtrent les
+    /// enceintes.
+    #[serde(default = "default_true_fn")]
+    pub cast_alias_enabled: bool,
     /// Égaliseur DSP (module-filter-chain PipeWire, biquads natifs).
     /// Désactivé par défaut : l'activation redémarre la session PipeWire
     /// (~3 s de coupure audio) et route les sources par un sink virtuel.
@@ -229,6 +247,14 @@ fn default_podcast_skip_seconds() -> u32 {
 }
 
 /// Défaut serde booléen vrai.
+fn default_cast_sender_grace_secs() -> f64 {
+    10.0
+}
+
+fn default_cast_media_grace_secs() -> f64 {
+    120.0
+}
+
 fn default_true_fn() -> bool {
     true
 }
@@ -292,6 +318,10 @@ impl Default for Config {
             cast_device_name: String::new(),
             vibecast_path: String::from("vibecast"),
             cast_player_port: 8010,
+            cast_sender_grace_secs: default_cast_sender_grace_secs(),
+            cast_media_grace_secs: default_cast_media_grace_secs(),
+            cast_dmr_app_ids: Vec::new(),
+            cast_alias_enabled: true,
             dsp_enabled: false,
             dsp_preamp: 0.0,
             dsp_bands: Vec::new(),

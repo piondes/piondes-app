@@ -693,3 +693,34 @@ mpv tel quel.
 
 **P11 — réponses d'état.** `seek`/`volume` répondent l'état **observé**
 (PAUSED si mpv est en pause), plus une constante PLAYING.
+
+## §22. Sprint 3 du durcissement — décisions côté patch (31 déc., dmr11)
+
+- **Grâce média 120 s (décision mainteneur)** : les apps DMR (podcasts,
+  radios) reçoivent une grâce de reconnexion étendue, 120 s par défaut,
+  indépendante de la grâce standard (10 s) — le téléphone qui quitte le
+  Wi-Fi n'arrête plus la lecture. Configurable : `[receiver]` du
+  config.toml vibecast, options `--sender-grace-secs`/`--media-grace-secs`,
+  et côté PiOndes `cast_sender_grace_secs`/`cast_media_grace_secs` (IHM
+  Cast, « Réglages avancés »).
+- **Alias (décision mainteneur : conserver + option)** : le nom
+  « {nom} speaker » reste, avec une option de désactivation
+  (`--no-alias`, `cast_alias_enabled`). DEVICE_INFO reste unique —
+  limite documentée §18 inchangée.
+- **TLS (V9, analyse)** : rustls 0.23 choisit son groupe d'échange par
+  `NamedGroup::rank()`, où les groupes hybrides post-quantiques sont
+  TOUJOURS préférés (rang 0 vs 2) — indépendant de l'ordre de
+  `kx_groups`. Le repli « hybride en dernier » du plan S3.9 est donc
+  impossible : groupes classiques conservés, preuve en commentaire
+  dans `vibecast-security/src/tls.rs`.
+- **Série de patchs** : le monolithe est découpé en
+  `install/vibecast/patches/0001..0012` (équivalence vérifiée par
+  `write-tree` identique sur un clone vierge de v0.2.2) ; l'ancien
+  `vibecast-dmr.patch` reste le temps de la validation terrain (S5),
+  puis sera supprimé. 0011 = redaction des payloads en `trace` ;
+  0012 = le lot dmr11 (grâces, ids d'apps extensibles, item_id de la
+  file, repeatMode, mDNS qui suit les changements d'IP, robustesse
+  try_send/Stop).
+- **Volume remonté au sender** : toujours impossible (PlayerReport =
+  State/Error uniquement, cf. §21) — piste future côté patch si un cas
+  d'usage réel apparaît.

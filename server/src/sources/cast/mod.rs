@@ -106,6 +106,14 @@ pub struct CastStatus {
     pub connected: bool,
     /// État du bundle de certificats de device.
     pub certs: CastCertsState,
+    /// Grâce de reconnexion (s) pour un sender disparu sans CLOSE.
+    pub sender_grace_secs: f64,
+    /// Grâce étendue (s) pour les apps média.
+    pub media_grace_secs: f64,
+    /// Ids d'apps DMR supplémentaires.
+    pub dmr_app_ids: Vec<String>,
+    /// L'alias « speaker » est-il annoncé ?
+    pub alias_enabled: bool,
     /// Session en cours (média en lecture ou en pause).
     pub session: Option<CastSession>,
     /// Nom annoncé sur le réseau (configuration ou hostname).
@@ -294,7 +302,16 @@ impl CastManager {
             return;
         }
         let data_dir = self.cast_dir();
-        let port = self.config.read().await.cast_player_port;
+        let (port, sender_grace, media_grace, dmr_ids, alias_enabled) = {
+            let config = self.config.read().await;
+            (
+                config.cast_player_port,
+                config.cast_sender_grace_secs,
+                config.cast_media_grace_secs,
+                config.cast_dmr_app_ids.join(","),
+                config.cast_alias_enabled,
+            )
+        };
         if let Err(err) = ensure_cast_dir(&data_dir) {
             tracing::warn!(error = %err, "Cast : préparation du répertoire de données impossible");
             *self.last_error.write().await = Some(err.to_string());
@@ -309,6 +326,19 @@ impl CastManager {
                     .arg(&data_dir)
                     .arg("--player-port")
                     .arg(port.to_string())
+                    // Réglages du récepteur (patch dmr11) : grâces de
+                    // reconnexion, ids d'apps DMR supplémentaires, alias.
+                    .arg("--sender-grace-secs")
+                    .arg(sender_grace.to_string())
+                    .arg("--media-grace-secs")
+                    .arg(media_grace.to_string());
+                if !dmr_ids.is_empty() {
+                    command.arg("--dmr-app-ids").arg(&dmr_ids);
+                }
+                if !alias_enabled {
+                    command.arg("--no-alias");
+                }
+                command
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null());
                 command
@@ -781,6 +811,10 @@ impl CastManager {
         let config = self.config.read().await;
         let enabled = config.cast_enabled;
         let binary = config.vibecast_path.clone();
+        let sender_grace_secs = config.cast_sender_grace_secs;
+        let media_grace_secs = config.cast_media_grace_secs;
+        let dmr_app_ids = config.cast_dmr_app_ids.clone();
+        let alias_enabled = config.cast_alias_enabled;
         drop(config);
         let available = binary_available(&binary);
         let running = self.daemon.running().await;
@@ -821,6 +855,10 @@ impl CastManager {
             running,
             connected,
             certs,
+            sender_grace_secs,
+            media_grace_secs,
+            dmr_app_ids,
+            alias_enabled,
             session,
             device_name,
             detail,
