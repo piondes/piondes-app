@@ -1,0 +1,248 @@
+diff --git a/crates/vibecast-bridge/src/bridge.rs b/crates/vibecast-bridge/src/bridge.rs
+index 37f4687..7249ae1 100644
+--- a/crates/vibecast-bridge/src/bridge.rs
++++ b/crates/vibecast-bridge/src/bridge.rs
+@@ -87,7 +87,11 @@ impl Player for PlayerSink {
+     async fn send(&self, command: PlayerCommand) {
+         match serde_json::to_string(&ServerMessage::Playback(command)) {
+             Ok(text) => {
+-                let _ = self.out.send(text).await;
++                // [piondes patch] never block the hub on a stalled player
++                // socket: drop the command when its queue is full.
++                if self.out.try_send(text).is_err() {
++                    tracing::warn!("player command queue full; dropping command");
++                }
+             }
+             Err(error) => tracing::error!(%error, "failed to serialize player command"),
+         }
+diff --git a/crates/vibecast-cast/src/connection.rs b/crates/vibecast-cast/src/connection.rs
+index 1484157..a4ad9a3 100644
+--- a/crates/vibecast-cast/src/connection.rs
++++ b/crates/vibecast-cast/src/connection.rs
+@@ -6,6 +6,15 @@
+ //! answered locally; every other message is forwarded as a [`ServerEvent`].
+ 
+ use std::sync::Arc;
++use std::time::Duration;
++
++/// [piondes patch] Maximum time a single write may take before the peer is
++/// considered dead and the connection is dropped.
++const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
++
++/// [piondes patch] Maximum time without any inbound message (Cast senders
++/// PING every ~5 s) before the connection is considered dead.
++const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
+ 
+ use futures_util::{SinkExt, StreamExt};
+ use prost::Message as _;
+diff --git a/crates/vibecast-cast/src/connection.rs b/crates/vibecast-cast/src/connection.rs
+index 1484157..a4ad9a3 100644
+--- a/crates/vibecast-cast/src/connection.rs
++++ b/crates/vibecast-cast/src/connection.rs
+@@ -53,8 +62,20 @@ impl ConnectionHandle {
+     }
+ 
+     /// Send a pre-built message to this sender.
++    ///
++    /// [piondes patch] Never blocks: a sender that stopped reading (phone
++    /// off Wi-Fi, half-open TCP) must not stall the hub. When the outbound
++    /// queue is full the message is dropped and the peer is flagged; the
++    /// writer task reaps the connection on its next write timeout.
+     pub async fn send(&self, message: CastMessage) -> Result<(), CastError> {
+-        self.tx.send(message).await.map_err(|_| CastError::Closed)
++        match self.tx.try_send(message) {
++            Ok(()) => Ok(()),
++            Err(mpsc::error::TrySendError::Closed(_)) => Err(CastError::Closed),
++            Err(mpsc::error::TrySendError::Full(_)) => {
++                tracing::warn!(peer = %self.peer, "outbound queue full; dropping message");
++                Err(CastError::Closed)
++            }
++        }
+     }
+ 
+     /// Send a JSON (STRING) message (compact, no whitespace).
+diff --git a/crates/vibecast-cast/src/connection.rs b/crates/vibecast-cast/src/connection.rs
+index 1484157..a4ad9a3 100644
+--- a/crates/vibecast-cast/src/connection.rs
++++ b/crates/vibecast-cast/src/connection.rs
+@@ -133,14 +154,46 @@ pub async fn run_connection<S>(
+     let handle = ConnectionHandle {
+         id,
+         peer: Arc::clone(&peer),
+-        tx,
++        tx: tx.clone(),
+     };
+ 
++    // [piondes patch] receiver-driven heartbeat, like a real Chromecast:
++    // PING every 5 s doubles as liveness detection — a peer that stopped
++    // ACKing (phone off Wi-Fi, half-open TCP) fails the bounded write and
++    // the connection is reaped, which the hub turns into a disconnect.
++    let _heartbeat = AbortGuard(tokio::spawn(async move {
++        let mut interval = tokio::time::interval_at(
++            tokio::time::Instant::now() + Duration::from_secs(5),
++            Duration::from_secs(5),
++        );
++        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
++        loop {
++            interval.tick().await;
++            let ping = message::build_string(
++                "receiver-0",
++                "*",
++                ns::HEARTBEAT,
++                "{\"type\":\"PING\"}".to_string(),
++            );
++            if tx.try_send(ping).is_err() {
++                break;
++            }
++        }
++    }));
++
+     // Writer task: drains outbound messages onto the wire. Aborted on drop.
++    // [piondes patch] each write is bounded: a peer that stopped ACKing
++    // (half-open TCP after leaving Wi-Fi) is dropped instead of wedging the
++    // outbound queue — and with it the hub — forever.
+     let _writer = AbortGuard(tokio::spawn(async move {
+         while let Some(message) = rx.recv().await {
+-            if sink.send(message).await.is_err() {
+-                break;
++            match tokio::time::timeout(WRITE_TIMEOUT, sink.send(message)).await {
++                Ok(Ok(())) => {}
++                Ok(Err(_)) => break,
++                Err(_) => {
++                    tracing::warn!("write timeout; dropping connection");
++                    break;
++                }
+             }
+         }
+     }));
+diff --git a/crates/vibecast-cast/src/connection.rs b/crates/vibecast-cast/src/connection.rs
+index 1484157..a4ad9a3 100644
+--- a/crates/vibecast-cast/src/connection.rs
++++ b/crates/vibecast-cast/src/connection.rs
+@@ -155,7 +208,17 @@ pub async fn run_connection<S>(
+     }
+ 
+     loop {
+-        match reader.next().await {
++        // [piondes patch] reap connections that go silent (Cast senders
++        // PING every ~5 s); a half-open TCP would otherwise keep its
++        // subscriptions alive forever.
++        let next = match tokio::time::timeout(READ_IDLE_TIMEOUT, reader.next()).await {
++            Ok(next) => next,
++            Err(_) => {
++                tracing::warn!(peer = %peer, "read idle timeout; dropping connection");
++                break;
++            }
++        };
++        match next {
+             Some(Ok(message)) => {
+                 if !dispatch(message, &auth, &handle, &events).await {
+                     break;
+diff --git a/crates/vibecast-core/src/hub.rs b/crates/vibecast-core/src/hub.rs
+index 508c583..36d3bd9 100644
+--- a/crates/vibecast-core/src/hub.rs
++++ b/crates/vibecast-core/src/hub.rs
+@@ -654,9 +740,27 @@ impl DeviceHub {
+         // session's final job; dropping `session` then closes its task once the
+         // job has drained.
+         let ctx = self.callback_context(&session, None);
+-        let _ = session.jobs.send(AppJob::Stop { ctx }).await;
++        // [piondes patch] non-blocking: a stalled app task must not wedge
++        // the hub loop.
++        if session.jobs.try_send(AppJob::Stop { ctx }).is_err() {
++            tracing::warn!("app job queue full; dropping Stop job");
++        }
+         self.subscriptions
+-            .retain(|_, transport| transport != session_id);
++            .retain(|(_, _, transport)| transport != session_id);
++    }
++
++    /// Start (or replace) the ten-second reconnect grace for a session whose
++    /// last sender socket vanished: the timer wakes the hub once, and a
++    /// sender CONNECTing on the transport before expiry cancels it.
++    fn arm_sender_deadline(&mut self, session_id: String) {
++        tracing::info!(session_id = %session_id, "last sender socket lost; grace started");
++        let expiry = tokio::time::Instant::now() + self.sender_grace;
++        self.sender_deadlines.insert(session_id.clone(), expiry);
++        let tx = self.self_tx.clone();
++        tokio::spawn(async move {
++            tokio::time::sleep_until(expiry).await;
++            let _ = tx.send(HubEvent::DeadlineElapsed(session_id)).await;
++        });
+     }
+ 
+     fn receiver_status(&self, request_id: i64) -> ReceiverStatusResponse {
+diff --git a/crates/vibecast-core/src/hub.rs b/crates/vibecast-core/src/hub.rs
+index 508c583..36d3bd9 100644
+--- a/crates/vibecast-core/src/hub.rs
++++ b/crates/vibecast-core/src/hub.rs
+@@ -724,15 +845,39 @@ impl DeviceHub {
+                     };
+                     self.send_to(conn_id, &transport, &source, ns::MEDIA, &response)
+                         .await;
+-                    let _ = jobs
+-                        .send(AppJob::SenderConnected {
++                    // [piondes patch] non-blocking: a stalled app task
++                    // must not wedge the hub loop.
++                    if jobs
++                        .try_send(AppJob::SenderConnected {
+                             ctx,
+                             sender_id: source,
+                         })
+-                        .await;
++                        .is_err()
++                    {
++                        tracing::warn!("app job queue full; dropping SenderConnected job");
++                    }
+                 }
+                 _ => {
+-                    self.subscriptions.remove(&(conn_id, source));
++                    let closing_owner = self
++                        .sessions
++                        .get(&transport)
++                        .is_some_and(|session| session.owner == Some((conn_id, source.clone())));
++                    self.subscriptions
++                        .remove(&(conn_id, source, transport.clone()));
++                    // An explicit CLOSE from the session owner is a
++                    // deliberate disconnect (e.g. the app switching to
++                    // another cast target): the session stops immediately,
++                    // even if observers stay subscribed. Observers closing
++                    // does not affect the session.
++                    if closing_owner {
++                        tracing::info!(
++                            session_id = %transport,
++                            "session owner closed; stopping session"
++                        );
++                        self.stop_session(&transport).await;
++                        let status = self.receiver_status(0);
++                        self.broadcast(RECEIVER_0, ns::RECEIVER, &status).await;
++                    }
+                 }
+             },
+             ns::MEDIA => {
+diff --git a/crates/vibecast-core/src/hub.rs b/crates/vibecast-core/src/hub.rs
+index 508c583..36d3bd9 100644
+--- a/crates/vibecast-core/src/hub.rs
++++ b/crates/vibecast-core/src/hub.rs
+@@ -747,13 +892,18 @@ impl DeviceHub {
+                     ),
+                     None => return,
+                 };
+-                let _ = jobs
+-                    .send(AppJob::Message {
++                // [piondes patch] non-blocking: a stalled app task must
++                // not wedge the hub loop.
++                if jobs
++                    .try_send(AppJob::Message {
+                         ctx,
+                         namespace: other.to_string(),
+                         data: payload,
+                     })
+-                    .await;
++                    .is_err()
++                {
++                    tracing::warn!("app job queue full; dropping app message job");
++                }
+             }
+         }
+     }

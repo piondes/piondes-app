@@ -96,14 +96,19 @@ jobs:
           git clone --branch v${{ inputs.upstream_version || '0.2.2' }} --depth 1 \
             https://github.com/emilsvennesson/vibecast.git /tmp/vibecast
 
-      # Patch PiOndes : app Default Media Receiver (CC1AD845) — le
-      # récepteur de repli des apps tierces (Podcast Addict, Home
-      # Assistant play_media, navigateurs de fichiers…). Porté en
-      # patch (MIT) contre le tag amont, cf. install/vibecast/.
-      - name: Patch DMR (CC1AD845)
+      # Patchs PiOndes : série thématique (cf. install/vibecast/
+      # README.md) — app Default Media Receiver, robustesse, file,
+      # volume, owner/grâce, mDNS, ports, TLS, YouTube, traces.
+      # Appliqués dans l'ordre lexical ; l'arbre final doit rester
+      # équivalent à l'ancien vibecast-dmr.patch (retiré une fois la
+      # série validée sur le terrain).
+      - name: Série de patchs PiOndes
         run: |
-          git -C /tmp/vibecast apply \
-            "${GITHUB_WORKSPACE}/install/vibecast/vibecast-dmr.patch"
+          set -e
+          for patch in "${GITHUB_WORKSPACE}"/install/vibecast/patches/*.patch; do
+            echo "-- $(basename "$patch")"
+            git -C /tmp/vibecast apply "$patch"
+          done
 
       # Le cache de build se restaure APRÈS le clone : la clé hash le
       # Cargo.lock du workspace (présent seulement après le patch), et

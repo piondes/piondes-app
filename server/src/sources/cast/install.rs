@@ -372,6 +372,36 @@ mod tests {
     }
 
     #[test]
+    fn patch_series_is_present_numbered_and_used_by_workflow() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../install/vibecast/patches");
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .expect("dossier install/vibecast/patches")
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".patch"))
+            .collect();
+        names.sort();
+        assert!(
+            names.len() >= 10,
+            "série de patchs vibecast incomplète : {names:?}"
+        );
+        for (index, name) in names.iter().enumerate() {
+            assert!(
+                name.starts_with(&format!("{:04}-", index + 1)),
+                "numérotation de la série : {names:?}"
+            );
+        }
+        // Le workflow applique la série (ordre lexical), pas le patch
+        // monolithique historique.
+        let workflow = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../.github/workflows/vibecast.yml"
+        ))
+        .expect("workflow vibecast.yml lisible");
+        assert!(workflow.contains("patches/*.patch"));
+    }
+
+    #[test]
     fn install_path_is_under_local_bin() {
         let path = install_path();
         assert!(path.to_string_lossy().contains(".local/bin"));

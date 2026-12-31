@@ -1,0 +1,183 @@
+diff --git a/crates/vibecast-apps-viaplay/src/lib.rs b/crates/vibecast-apps-viaplay/src/lib.rs
+index bb46fa5..780b69e 100644
+--- a/crates/vibecast-apps-viaplay/src/lib.rs
++++ b/crates/vibecast-apps-viaplay/src/lib.rs
+@@ -33,7 +33,7 @@ use crate::models::{
+ };
+ 
+ const NS_VIAPLAY: &str = "urn:x-cast:tv.viaplay.chromecast";
+-const APP_IDS: &[&str] = &["6313CF39", "2DB7CC49"];
++const APP_IDS: &[&str] = &["6313CF39"];
+ const ICON_URL: &str = "https://lh3.googleusercontent.com/qXqoFPVkEZBwm7f1Yo8_7Xjv8wVeqbBeI-HfbD_KHjt0aOJf5dP_kbyQKMB1stIc0HIywc__C_Qq2CKjsg";
+ 
+ // ---------------------------------------------------------------------------
+diff --git a/crates/vibecast-apps-youtube/src/lib.rs b/crates/vibecast-apps-youtube/src/lib.rs
+index 62156c8..c3d3eae 100644
+--- a/crates/vibecast-apps-youtube/src/lib.rs
++++ b/crates/vibecast-apps-youtube/src/lib.rs
+@@ -21,7 +21,7 @@ use lounge::{LoungeCommand, LoungeConnection, LoungeIdentity};
+ use resolver::{PreferredVideoCodec, ResolveError, Resolver, PREFERRED_VIDEO_CODEC_KEY};
+ use sponsorblock::SponsorBlock;
+ 
+-const APP_IDS: &[&str] = &["233637DE"];
++const APP_IDS: &[&str] = &["233637DE", "2DB7CC49"];
+ const MDX_NAMESPACE: &str = "urn:x-cast:com.google.youtube.mdx";
+ const CUSTOM_DATA_NAMESPACE: &str = "urn:x-cast:com.google.cast.customdata";
+ const ICON_URL: &str = "https://www.gstatic.com/youtube/img/branding/favicon/favicon_144x144.png";
+diff --git a/crates/vibecast-apps-youtube/src/lib.rs b/crates/vibecast-apps-youtube/src/lib.rs
+index 62156c8..c3d3eae 100644
+--- a/crates/vibecast-apps-youtube/src/lib.rs
++++ b/crates/vibecast-apps-youtube/src/lib.rs
+@@ -153,19 +153,23 @@ impl AppSession for YouTubeSession {
+             return MessageDisposition::Unhandled;
+         }
+         // The sender asks for the Lounge it should join; mirror the YouTube TV
+-        // receiver's c2n replies (`mdxSessionStatus` / `loungeToken`).
+-        let reply: fn(&LoungeIdentity) -> serde_json::Value =
++        // receiver's c2n replies (`mdxSessionStatus` / `loungeToken`). The
++        // request's optional `requestId` is echoed back: senders correlate
++        // the reply with their request and drop unsolicited-style messages
++        // that carry none.
++        let reply: fn(&LoungeIdentity, Option<&serde_json::Value>) -> serde_json::Value =
+             match data.get("type").and_then(serde_json::Value::as_str) {
+                 Some("getMdxSessionStatus") => mdx_session_status,
+                 Some("getLoungeToken") => lounge_token_message,
+                 _ => return MessageDisposition::Unhandled,
+             };
+-        self.reply_with_identity(ctx, reply);
++        let request_id = data.get("requestId").cloned();
++        self.reply_with_identity(ctx, reply, request_id);
+         MessageDisposition::Handled
+     }
+ 
+     async fn on_sender_connected(&self, ctx: &AppContext, _sender_id: &str) {
+-        self.reply_with_identity(ctx, mdx_session_status);
++        self.reply_with_identity(ctx, mdx_session_status, None);
+     }
+ 
+     async fn on_playback_update(&self, _ctx: &AppContext, state: PlaybackState) {
+diff --git a/crates/vibecast-apps-youtube/src/lib.rs b/crates/vibecast-apps-youtube/src/lib.rs
+index 62156c8..c3d3eae 100644
+--- a/crates/vibecast-apps-youtube/src/lib.rs
++++ b/crates/vibecast-apps-youtube/src/lib.rs
+@@ -187,11 +191,13 @@ impl AppSession for YouTubeSession {
+ }
+ 
+ impl YouTubeSession {
+-    /// Sends `reply(identity)` on the MDX namespace once the Lounge is paired.
++    /// Sends `reply(identity, request_id)` on the MDX namespace once the
++    /// Lounge is paired.
+     fn reply_with_identity(
+         &self,
+         ctx: &AppContext,
+-        reply: fn(&LoungeIdentity) -> serde_json::Value,
++        reply: fn(&LoungeIdentity, Option<&serde_json::Value>) -> serde_json::Value,
++        request_id: Option<serde_json::Value>,
+     ) {
+         let ctx = ctx.clone();
+         let mut identity = self.identity.clone();
+diff --git a/crates/vibecast-apps-youtube/src/lib.rs b/crates/vibecast-apps-youtube/src/lib.rs
+index 62156c8..c3d3eae 100644
+--- a/crates/vibecast-apps-youtube/src/lib.rs
++++ b/crates/vibecast-apps-youtube/src/lib.rs
+@@ -200,7 +206,8 @@ impl YouTubeSession {
+             loop {
+                 let current_identity = { identity.borrow().clone() };
+                 if let Some(identity) = current_identity {
+-                    ctx.send_custom(MDX_NAMESPACE, reply(&identity)).await;
++                    ctx.send_custom(MDX_NAMESPACE, reply(&identity, request_id.as_ref()))
++                        .await;
+                     return;
+                 }
+ 
+diff --git a/crates/vibecast-apps-youtube/src/lib.rs b/crates/vibecast-apps-youtube/src/lib.rs
+index 62156c8..c3d3eae 100644
+--- a/crates/vibecast-apps-youtube/src/lib.rs
++++ b/crates/vibecast-apps-youtube/src/lib.rs
+@@ -222,7 +229,10 @@ impl YouTubeSession {
+ }
+ 
+ /// `mdxSessionStatus` as built by the YouTube TV receiver (`_.SIb`).
+-fn mdx_session_status(identity: &LoungeIdentity) -> serde_json::Value {
++fn mdx_session_status(
++    identity: &LoungeIdentity,
++    request_id: Option<&serde_json::Value>,
++) -> serde_json::Value {
+     let mut data = serde_json::json!({
+         "screenId": identity.screen_id,
+         "deviceId": identity.device_id,
+diff --git a/crates/vibecast-apps-youtube/src/lib.rs b/crates/vibecast-apps-youtube/src/lib.rs
+index 62156c8..c3d3eae 100644
+--- a/crates/vibecast-apps-youtube/src/lib.rs
++++ b/crates/vibecast-apps-youtube/src/lib.rs
+@@ -231,16 +241,27 @@ fn mdx_session_status(identity: &LoungeIdentity) -> serde_json::Value {
+     if let Some(interval) = identity.refresh_interval_ms {
+         data["loungeTokenRefreshIntervalMs"] = interval.into();
+     }
+-    serde_json::json!({ "type": "mdxSessionStatus", "data": data })
++    let mut message = serde_json::json!({ "type": "mdxSessionStatus", "data": data });
++    if let Some(request_id) = request_id {
++        message["requestId"] = request_id.clone();
++    }
++    message
+ }
+ 
+ /// `loungeToken` as built by the YouTube TV receiver (`_.RIb`).
+-fn lounge_token_message(identity: &LoungeIdentity) -> serde_json::Value {
++fn lounge_token_message(
++    identity: &LoungeIdentity,
++    request_id: Option<&serde_json::Value>,
++) -> serde_json::Value {
+     let mut data = serde_json::json!({ "loungeToken": identity.lounge_token });
+     if let Some(interval) = identity.refresh_interval_ms {
+         data["loungeTokenRefreshIntervalMs"] = interval.into();
+     }
+-    serde_json::json!({ "type": "loungeToken", "data": data })
++    let mut message = serde_json::json!({ "type": "loungeToken", "data": data });
++    if let Some(request_id) = request_id {
++        message["requestId"] = request_id.clone();
++    }
++    message
+ }
+ 
+ async fn run_lounge(
+diff --git a/crates/vibecast-apps-youtube/src/lib.rs b/crates/vibecast-apps-youtube/src/lib.rs
+index 62156c8..c3d3eae 100644
+--- a/crates/vibecast-apps-youtube/src/lib.rs
++++ b/crates/vibecast-apps-youtube/src/lib.rs
+@@ -600,8 +621,9 @@ mod tests {
+             Arc::new(RecordingSender(sent_tx)),
+         );
+ 
+-        // Requests before pairing are answered once the Lounge identity exists.
+-        let status_request = serde_json::json!({"type": "getMdxSessionStatus"});
++        // Requests before pairing are answered once the Lounge identity exists;
++        // the request's requestId is echoed so senders can correlate.
++        let status_request = serde_json::json!({"type": "getMdxSessionStatus", "requestId": 42});
+         assert_eq!(
+             session
+                 .on_message(&ctx, MDX_NAMESPACE, &status_request)
+diff --git a/crates/vibecast-apps-youtube/src/lib.rs b/crates/vibecast-apps-youtube/src/lib.rs
+index 62156c8..c3d3eae 100644
+--- a/crates/vibecast-apps-youtube/src/lib.rs
++++ b/crates/vibecast-apps-youtube/src/lib.rs
+@@ -620,6 +642,7 @@ mod tests {
+             sent.recv().await.unwrap(),
+             serde_json::json!({
+                 "type": "mdxSessionStatus",
++                "requestId": 42,
+                 "data": {
+                     "screenId": "screen",
+                     "deviceId": "device",
+diff --git a/crates/vibecast-messages/src/media.rs b/crates/vibecast-messages/src/media.rs
+index 7a8e4e6..71c1df8 100644
+--- a/crates/vibecast-messages/src/media.rs
++++ b/crates/vibecast-messages/src/media.rs
+@@ -192,6 +247,7 @@ impl MediaRequest {
+             MediaRequest::Stop(r) => r.request_id,
+             MediaRequest::SetVolume(r) => r.request_id,
+             MediaRequest::QueueLoad(r) => r.request_id,
++            MediaRequest::QueueUpdate(r) => r.request_id,
+             MediaRequest::QueueGetItemIds(r) => r.request_id,
+         }
+     }
