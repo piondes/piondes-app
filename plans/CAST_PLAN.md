@@ -889,3 +889,38 @@ Trois changements (PR #158) :
 Piège test : le faux vibecast des tests compte ses lancements ; la
 sonde `--version` doit répondre la version attendue et sortir sans
 compter, sinon « watch sans certs » voit un spawn fantôme.
+
+## §28. Revue critique : constats F0 (1er janv., 9998eaf)
+
+**R1 confirmé par test d'intégration** (vrai mpv 0.41, ignorable si mpv
+absent du PATH) : `mpv_args` émettait un `--http-header-fields=` par
+en-tête ; or une option-liste mpv répétée **remplace** la précédente et
+la virgule **découpe** la valeur — deux en-têtes + une valeur à virgule
+ne survivaient pas (`["X-Extra: a","b"]` seulement).
+
+**F0.3 — sessionId constant entre deux LOAD.** Lu dans
+`vibecast-core/src/hub.rs` (amont v0.2.2, l.530-547) : le `session_id`
+est un `Uuid::new_v4()` forgé **une fois par LAUNCH** ; un LOAD ultérieur
+du même sender rejoint la session existante (« app already running;
+joining session »). YTM enchaînant deux pistes envoie donc deux LOAD
+avec le **même** sessionId : la garde de la tâche de préchauffage qui ne
+teste que `session_id` ne distingue pas les deux chargements, et le
+booléen `warming` unique laisse une tâche périmée écraser l'état de la
+nouvelle. **Conséquence : compteur de génération obligatoire (F1.3) et
+le correctif doit arrêter l'ancien mpv dès qu'un LOAD le remplace.**
+
+**F1 — correctifs appliqués (R1, R2, R12, R14).** R1 : les en-têtes
+passent par un `--http-header-fields-append=` par en-tête — vérifié
+contre mpv 0.41 : l'option de base répétée **remplace** (seul le
+dernier survit), la virgule y **découpe** les valeurs, et l'échappement
+`%n%` n'y est **pas honoré** ; seul `-append` cumule et préserve les
+virgules. R2 : compteur de génération (`load_generation` +
+`pending_load_generation`) — la garde porte sur la génération (le
+sessionId ne change pas entre LOAD), l'ancien mpv est arrêté dès qu'un
+LOAD le remplace, et pause/seek reçus pendant la fenêtre sont
+mémorisés puis appliqués au lancement (rien n'est perdu). Le
+préchauffage et le lancement vivent dans une tâche dédiée (R14 : la
+boucle du pont n'attend plus la socket IPC de la branche immédiate).
+R12 : `needs_warm_up` teste le nom d'hôte (`googlevideo.com` ou
+sous-domaine direct). Tests F1.4 : pont mocké via deux seams
+(`warm_up_release`, `play_recorder`), aucun réseau ni mpv.
