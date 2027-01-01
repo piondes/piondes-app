@@ -1260,3 +1260,36 @@ champs de `VolumeUpdate` ; le test amont
 retourné en `set_volume_treats_explicit_null_as_omitted`.
 Workspace patché (0001-0021) : 320 tests verts, clippy 0, fmt OK ;
 série vérifiée sur clone vierge.
+## §33. GrayJay : scrub rapide fige le flux — debounce des seeks + watchdog de gel (1er janv.)
+
+**Symptôme** (Cuisine .38, dmr16) : après un scrub rapide dans
+GrayJay, la lecture se fige — position gelée à ~2043/4901, état
+« PLAYING », sans erreur, indéfiniment.
+
+**Preuve** (trace) : le scrub = **une rafale de ~30 SEEK** (un par
+image de drag, 213 s → 2048 s), tous bien transmis (correctif 0020).
+Chaque seek force mpv à re-demander les segments DASH au
+mini-serveur HTTP de GrayJay (`192.168.1.76:40569`) — le proxy de
+l'app sature et ne répond plus ; mpv bufferise à l'infini en
+« PLAYING ». Le sender attend pour toujours.
+
+**Correctifs côté piondes** (le proxy de l'app n'est pas sous notre
+contrôle) :
+- **S-debounce** : les seeks directs (lecture en cours) sont
+  regroupés — seul le dernier part à mpv après 500 ms d'accalmie,
+  gardé par génération (un seek d'une piste remplacée
+  entre-temps ne s'applique pas à la nouvelle). Les seeks pendant
+  un lancement en vol restent mémorisés (le dernier gagne) sans
+  délai.
+- **S-stall (watchdog)** : position figée ≥ 15 s en lecture (mpv
+  vivant, pas en pause, pas eof, pas de lancement en vol) →
+  relance de mpv sur le même flux (URL + en-têtes stockés à
+  chaque `load`) à la position figée ; au plus 3 relances
+  consécutives sans progression, compteur remis à zéro dès que la
+  position avance. Échec de relance silencieux (leçon §31 :
+  jamais d'`error` au sender sur un échec possiblement
+  transitoire).
+
+Tests : rafale de 50 seeks → 1 seul au lecteur ; parking pendant
+fenêtre ; seek périmé non appliqué ; StallTracker pur (échéance,
+budget, remise à zéro, pause). 369 tests verts, clippy 0, fmt OK.
