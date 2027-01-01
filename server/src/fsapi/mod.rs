@@ -5,9 +5,8 @@
 //! `spike/undok-fsapi`, cf. son README) : HTTP GET sur le port 80,
 //! réponses XML au root `<fsapiResponse>`, items de liste à champs
 //! nommés terminés par `<listend/>`, GET_NOTIFIES à réponse immédiate.
-//! Découverte SSDP (urn:...undok:fsapi:1) dans `ssdp`.
-
-pub mod ssdp;
+//! Découverte SSDP (urn:...undok:fsapi:1) dans le service partagé
+//! `crate::ssdp`.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -388,7 +387,7 @@ async fn log_requests(
 /// Assistant, afsapi) découvrent l'URL du FSAPI. UNDOK l'ignore (il
 /// interroge directement /fsapi), mais les vraies radios le servent.
 async fn device(State(state): State<FsapiState>) -> axum::response::Response {
-    let ip = ssdp::detect_lan_ip();
+    let ip = crate::ssdp::detect_lan_ip();
     xml_response(format!(
         "<device><webfsapi>http://{ip}:{}/fsapi</webfsapi></device>",
         state.port
