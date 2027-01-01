@@ -1,6 +1,7 @@
-//! Tests U2 (plans/UPNP_PLAN.md §5) : machine d'états avec faux
+//! Tests U2/U3 (plans/UPNP_PLAN.md §5-6) : machine d'états avec faux
 //! lecteur, régressions G1/G2 transposées, sécurité des URI, routeur
-//! SOAP. Aucun mpv requis (CI sans lecteur installé).
+//! SOAP, eventing GENA (faux control point HTTP local) et métadonnées
+//! ICY. Aucun mpv requis (CI sans lecteur installé).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -26,6 +27,8 @@ pub(crate) struct FakePlayer {
     /// Si posé, `play` attend `true` sur ce canal avant de répondre
     /// (lancement en vol contrôlé par le test).
     pub play_gate: std::sync::Mutex<Option<tokio::sync::watch::Receiver<bool>>>,
+    /// Titre ICY simulé du flux (propriété `metadata`).
+    pub icy_title: std::sync::Mutex<Option<String>>,
 }
 
 impl Default for FakePlayer {
@@ -41,6 +44,7 @@ impl Default for FakePlayer {
             position: std::sync::Mutex::new((None, None)),
             play_error: std::sync::Mutex::new(None),
             play_gate: std::sync::Mutex::new(None),
+            icy_title: std::sync::Mutex::new(None),
         }
     }
 }
@@ -126,6 +130,15 @@ impl UpnpPlayer for FakePlayer {
 
     fn eof<'a>(&'a self) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
         Box::pin(async move { self.eof.load(Ordering::Relaxed) })
+    }
+
+    fn icy_title<'a>(&'a self) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>> {
+        Box::pin(async move {
+            self.icy_title
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+        })
     }
 
     fn running<'a>(&'a self) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
@@ -513,19 +526,22 @@ async fn routeur_soap_de_bout_en_bout() {
     let body = response.into_body().collect().await.unwrap().to_bytes();
     assert!(String::from_utf8_lossy(&body).contains("<errorCode>401</errorCode>"));
 
-    // Eventing : 501 propre en U2.
+    // Eventing GENA (U3) : SUBSCRIBE sans NT/CALLBACK → 400.
     let response = app
         .clone()
         .oneshot(
             axum::http::Request::builder()
                 .method("SUBSCRIBE")
                 .uri("/upnp/avt/event")
+                .extension(axum::extract::ConnectInfo::<std::net::SocketAddr>(
+                    "127.0.0.1:54321".parse().unwrap(),
+                ))
                 .body(axum::body::Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(response.status(), 501);
+    assert_eq!(response.status(), 400);
 
     // Corps > 64 Kio : rejeté (413), jamais parsé.
     let huge = format!("<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body><u:Play xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\"><X>{}</X></u:Play></s:Body></s:Envelope>", "x".repeat(100_000));
@@ -566,4 +582,409 @@ async fn jamais_playing_sans_lecteur_vivant() {
     let body = manager.avt_get_transport_info().await.unwrap();
     assert!(body.contains("STOPPED"), "{body}");
     assert!(body.contains("ERROR_OCCURRED"), "{body}");
+}
+
+// ---------------------------------------------------------------------------
+// U3 : eventing GENA (abonnements, sécurité du callback, regroupement,
+// SEQ) et métadonnées ICY. Un faux control point HTTP local reçoit les
+// NOTIFY (aucun réseau externe).
+
+/// Notifications enregistrées par le récepteur : (SEQ, corps).
+type RecordedNotify = Vec<(Option<u64>, String)>;
+
+/// Récepteur NOTIFY local (faux control point) : sert l'URL de
+/// callback sur un port éphémère et enregistre (SEQ, corps).
+async fn notify_sink() -> (std::net::SocketAddr, Arc<std::sync::Mutex<RecordedNotify>>) {
+    let received: Arc<std::sync::Mutex<RecordedNotify>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let received_for_handler = Arc::clone(&received);
+    let app = axum::Router::new().fallback(move |req: axum::http::Request<axum::body::Body>| {
+        let received = Arc::clone(&received_for_handler);
+        async move {
+            let seq = req
+                .headers()
+                .get("SEQ")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<u64>().ok());
+            let body = req.into_parts().1;
+            let bytes = axum::body::to_bytes(body, 64 * 1024)
+                .await
+                .unwrap_or_default();
+            received
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push((seq, String::from_utf8_lossy(&bytes).to_string()));
+            axum::http::StatusCode::OK
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (addr, received)
+}
+
+/// Attend que le récepteur ait collecté `n` notifications (2 s max).
+async fn attendre_notify(received: &Arc<std::sync::Mutex<RecordedNotify>>, n: usize) {
+    for _ in 0..40 {
+        if received.lock().unwrap_or_else(|p| p.into_inner()).len() >= n {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+/// Requête SUBSCRIBE vers le routeur (l'adresse du pair est
+/// l'extension ConnectInfo — 127.0.0.1 en test).
+async fn subscribe_request(
+    app: &axum::Router,
+    service: &str,
+    callback: &str,
+    extra_headers: &[(&str, &str)],
+) -> axum::http::Response<axum::body::Body> {
+    use tower::util::ServiceExt;
+    let mut builder = axum::http::Request::builder()
+        .method("SUBSCRIBE")
+        .uri(format!("/upnp/{service}/event"))
+        .header("NT", "upnp:event")
+        .header("CALLBACK", format!("<{callback}>"))
+        .header("TIMEOUT", "Second-1800")
+        .extension(axum::extract::ConnectInfo::<std::net::SocketAddr>(
+            "127.0.0.1:54321".parse().unwrap(),
+        ));
+    for (name, value) in extra_headers {
+        builder = builder.header(*name, *value);
+    }
+    app.clone()
+        .oneshot(builder.body(axum::body::Body::empty()).unwrap())
+        .await
+        .unwrap()
+}
+
+/// Abonnement complet : SUBSCRIBE → SID de la réponse.
+async fn souscrire(app: &axum::Router, service: &str, callback: &str) -> String {
+    let response = subscribe_request(app, service, callback, &[]).await;
+    assert_eq!(response.status(), 200, "SUBSCRIBE attendu en 200");
+    let sid = response
+        .headers()
+        .get("SID")
+        .and_then(|v| v.to_str().ok())
+        .map(String::from);
+    let timeout = response
+        .headers()
+        .get("TIMEOUT")
+        .and_then(|v| v.to_str().ok())
+        .map(String::from);
+    assert!(
+        sid.as_deref().is_some_and(|s| s.starts_with("uuid:")),
+        "SID renvoyé"
+    );
+    assert_eq!(timeout.as_deref(), Some("Second-1800"), "TIMEOUT renvoyé");
+    sid.unwrap_or_default()
+}
+
+/// GENA : abonnement AVT, réponse SID + TIMEOUT, événement initial
+/// complet livré **après** la réponse (SEQ 0, `LastChange`).
+#[tokio::test]
+async fn abonnement_gen_a_et_evenement_initial() {
+    let (manager, _) = test_manager(FakePlayer::default());
+    let app = super::router(manager.clone());
+    let (addr, received) = notify_sink().await;
+    let sid = souscrire(&app, "avt", &format!("http://{addr}/cb")).await;
+    assert!(sid.starts_with("uuid:"));
+    attendre_notify(&received, 1).await;
+    let notify = received.lock().unwrap_or_else(|p| p.into_inner())[0].clone();
+    assert_eq!(notify.0, Some(0), "l'événement initial part à SEQ 0");
+    assert!(
+        notify.1.contains("<LastChange>"),
+        "corps NOTIFY : {notify:?}"
+    );
+    assert!(
+        notify.1.contains("NO_MEDIA_PRESENT"),
+        "instantané complet : {notify:?}"
+    );
+    // Statut public : l'abonné est compté.
+    assert_eq!(manager.status().await.subscribers, 1);
+}
+
+/// Sécurité (plan §6) : le callback est refusé s'il n'est pas http ou
+/// si son hôte n'est pas l'adresse du pair (pas de relais de
+/// requêtes). En-têtes incompatibles et NT invalide aussi.
+#[tokio::test]
+async fn abonnement_refuse_les_callbacks_interdits() {
+    let (manager, _) = test_manager(FakePlayer::default());
+    let app = super::router(manager.clone());
+    let (addr, _) = notify_sink().await;
+    // Hôte d'un tiers (le pair est 127.0.0.1).
+    let response = subscribe_request(&app, "avt", "http://192.168.1.99:8192/cb", &[]).await;
+    assert_eq!(response.status(), 400, "callback d'un autre hôte refusé");
+    // https interdit (GENA du renderer : http uniquement).
+    let response = subscribe_request(&app, "avt", &format!("https://{addr}/cb"), &[]).await;
+    assert_eq!(response.status(), 400, "callback https refusé");
+    // CALLBACK absent.
+    use tower::util::ServiceExt;
+    let response = app
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("SUBSCRIBE")
+                .uri("/upnp/avt/event")
+                .header("NT", "upnp:event")
+                .extension(axum::extract::ConnectInfo::<std::net::SocketAddr>(
+                    "127.0.0.1:54321".parse().unwrap(),
+                ))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400, "CALLBACK manquant refusé");
+    // NT invalide (en-tête unique : deux NT cumulés ne sont pas
+    // représentatifs, HeaderMap rend le premier).
+    let response = app
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("SUBSCRIBE")
+                .uri("/upnp/avt/event")
+                .header("NT", "autre")
+                .header("CALLBACK", format!("<http://{addr}/cb>"))
+                .extension(axum::extract::ConnectInfo::<std::net::SocketAddr>(
+                    "127.0.0.1:54321".parse().unwrap(),
+                ))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400, "NT invalide refusé");
+    // Renouvellement avec NT/CALLBACK en plus : incompatibles.
+    let sid = souscrire(&app, "avt", &format!("http://{addr}/cb")).await;
+    let response =
+        subscribe_request(&app, "avt", &format!("http://{addr}/cb"), &[("SID", &sid)]).await;
+    assert_eq!(response.status(), 400, "SID + NT/CALLBACK incompatibles");
+}
+
+/// GENA : renouvellement (SID seul, nouveau bail), désabonnement,
+/// SID inconnu → 412.
+#[tokio::test]
+async fn renouvellement_desabonnement_sid_inconnu() {
+    use tower::util::ServiceExt;
+    let (manager, _) = test_manager(FakePlayer::default());
+    let app = super::router(manager.clone());
+    let (addr, _) = notify_sink().await;
+    let sid = souscrire(&app, "avt", &format!("http://{addr}/cb")).await;
+    attendre_notify_manager(&manager).await;
+
+    // Renouvellement : 200, TIMEOUT renvoyé.
+    let response = app
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("SUBSCRIBE")
+                .uri("/upnp/avt/event")
+                .header("SID", &sid)
+                .header("TIMEOUT", "Second-900")
+                .extension(axum::extract::ConnectInfo::<std::net::SocketAddr>(
+                    "127.0.0.1:54321".parse().unwrap(),
+                ))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200, "renouvellement accepté");
+    assert_eq!(
+        response
+            .headers()
+            .get("TIMEOUT")
+            .and_then(|v| v.to_str().ok()),
+        Some("Second-900")
+    );
+
+    // SID inconnu : 412.
+    let response = app
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("SUBSCRIBE")
+                .uri("/upnp/avt/event")
+                .header("SID", "uuid:inconnu")
+                .extension(axum::extract::ConnectInfo::<std::net::SocketAddr>(
+                    "127.0.0.1:54321".parse().unwrap(),
+                ))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 412, "SID inconnu → 412");
+
+    // Désabonnement : 200 puis l'abonné disparaît du statut.
+    let response = app
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("UNSUBSCRIBE")
+                .uri("/upnp/avt/event")
+                .header("SID", &sid)
+                .extension(axum::extract::ConnectInfo::<std::net::SocketAddr>(
+                    "127.0.0.1:54321".parse().unwrap(),
+                ))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(manager.status().await.subscribers, 0);
+}
+
+/// Laisse filer les notifications en vol (délivrées en tâches
+/// détachées) pour que les comptages suivants soient exacts.
+async fn attendre_notify_manager(_manager: &Arc<UpnpManager>) {
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+}
+
+/// 16 abonnés par service, pas un de plus (503).
+#[tokio::test]
+async fn dix_septieme_abonne_refuse() {
+    let (manager, _) = test_manager(FakePlayer::default());
+    let app = super::router(manager.clone());
+    let (addr, _) = notify_sink().await;
+    for _ in 0..16 {
+        souscrire(&app, "avt", &format!("http://{addr}/cb")).await;
+    }
+    assert_eq!(manager.status().await.subscribers, 16);
+    let response = subscribe_request(&app, "avt", &format!("http://{addr}/cb"), &[]).await;
+    assert_eq!(response.status(), 503, "17ᵉ abonné refusé");
+}
+
+/// Regroupement (fenêtre 200 ms) : un Set+Play dans la même seconde ne
+/// produit **qu'un** événement, avec le dernier état (PLAYING), et le
+/// SEQ croît d'un seul cran par notification.
+#[tokio::test]
+async fn set_plus_play_groupes_en_un_seul_evenement() {
+    let (manager, _) = test_manager(FakePlayer::default());
+    let app = super::router(manager.clone());
+    let (addr, received) = notify_sink().await;
+    souscrire(&app, "avt", &format!("http://{addr}/cb")).await;
+    attendre_notify(&received, 1).await;
+    {
+        let mut sink = received.lock().unwrap_or_else(|p| p.into_inner());
+        sink.clear();
+    }
+    // Set puis Play immédiats (séquence BubbleUPnP d'après le spike).
+    manager
+        .avt_set_uri(&set_uri_args("http://192.168.1.50/radio.aac"))
+        .await
+        .unwrap();
+    manager.avt_play().await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    let sink = received.lock().unwrap_or_else(|p| p.into_inner());
+    assert_eq!(
+        sink.len(),
+        1,
+        "un seul NOTIFY pour Set+Play groupés : {sink:?}"
+    );
+    assert_eq!(sink[0].0, Some(1), "SEQ croît d'un cran par notification");
+    assert!(
+        sink[0].1.contains("PLAYING"),
+        "le dernier état gagne : {sink:?}"
+    );
+    assert!(sink[0].1.contains("Radio test"), "les métadonnées suivent");
+}
+
+/// Volume réglé ailleurs (IHM, FSAPI, slider Cast) : l'abonné du
+/// RenderingControl voit le `LastChange` RCS (volume global, D9).
+#[tokio::test]
+async fn volume_global_publie_lastchange_rc() {
+    let (manager, _) = test_manager(FakePlayer::default());
+    let app = super::router(manager.clone());
+    let (addr, received) = notify_sink().await;
+    souscrire(&app, "rc", &format!("http://{addr}/cb")).await;
+    attendre_notify(&received, 1).await;
+    {
+        let mut sink = received.lock().unwrap_or_else(|p| p.into_inner());
+        assert!(sink[0].1.contains("urn:schemas-upnp-org:metadata-1-0/RCS/"));
+        sink.clear();
+    }
+    // Le bus interne annonce un volume changé ailleurs.
+    manager.config.write().await.volume = 42;
+    manager
+        .on_bus_event(&crate::api::ws::Event::VolumeChanged)
+        .await;
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    {
+        // Garde borné au bloc : le clear ci-dessous re-verrouille —
+        // un std Mutex n'est pas réentrant.
+        let sink = received.lock().unwrap_or_else(|p| p.into_inner());
+        assert_eq!(sink.len(), 1, "un NOTIFY par changement de volume");
+        assert!(
+            sink[0]
+                .1
+                .contains("Volume channel=&quot;Master&quot; val=&quot;42&quot;"),
+            "le nouveau volume est publié : {sink:?}"
+        );
+    }
+    // SetVolume (control point) publie aussi — même chemin.
+    {
+        let mut sink = received.lock().unwrap_or_else(|p| p.into_inner());
+        sink.clear();
+    }
+    let mut args = HashMap::new();
+    args.insert(String::from("Channel"), String::from("Master"));
+    args.insert(String::from("DesiredVolume"), String::from("7"));
+    super::rendering::dispatch(
+        &manager,
+        super::soap::ActionRequest {
+            action: String::from("SetVolume"),
+            args,
+        },
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    let sink = received.lock().unwrap_or_else(|p| p.into_inner());
+    assert!(
+        sink.iter()
+            .any(|(_, body)| body.contains("val=&quot;7&quot;")),
+        "SetVolume publié : {sink:?}"
+    );
+}
+
+/// Titre ICY du flux radio : `refresh_icy` décode « Artiste - Titre »,
+/// met à jour le statut et les `TrackMetaData` de GetPositionInfo.
+#[tokio::test]
+async fn icy_met_a_jour_les_metadonnees() {
+    let player = FakePlayer::default();
+    *player.icy_title.lock().unwrap_or_else(|p| p.into_inner()) =
+        Some(String::from("FIP - Rock en Seine"));
+    let config = Arc::new(tokio::sync::RwLock::new(upnp_test_config()));
+    let (events, _rx) = tokio::sync::broadcast::channel(16);
+    let manager = Arc::new(UpnpManager::with_player(
+        config,
+        std::env::temp_dir().join("piondes-upnp-test.toml"),
+        events,
+        crate::ssdp::spawn(),
+        Box::new(player),
+    ));
+    manager
+        .avt_set_uri(&set_uri_args("http://192.168.1.50/live.aac"))
+        .await
+        .unwrap();
+    manager.avt_play().await.unwrap();
+    manager.refresh_icy().await;
+    let status = manager.status().await;
+    assert_eq!(status.title.as_deref(), Some("Rock en Seine"));
+    assert_eq!(status.artist.as_deref(), Some("FIP"));
+    // GetPositionInfo suit (métadonnées DIDL de réponse).
+    let position = manager.avt_get_position_info().await.unwrap();
+    assert!(position.contains("Rock en Seine"), "{position}");
+    // Un second tour avec le même titre ne republie pas (anti-rafale
+    // du `LastChange`) : le statut est inchangé.
+    manager.refresh_icy().await;
+    let status = manager.status().await;
+    assert_eq!(status.title.as_deref(), Some("Rock en Seine"));
 }

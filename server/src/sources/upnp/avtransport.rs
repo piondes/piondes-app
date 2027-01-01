@@ -64,7 +64,10 @@ impl UpnpManager {
         inner.transport = TransportState::Stopped;
         inner.status = TransportStatus::Ok;
         inner.error = None;
+        inner.last_icy = None;
+        drop(inner);
         let _ = self.events.send(crate::api::ws::Event::SourceChanged);
+        self.publish_avt().await;
         tracing::info!(uri = uri.trim(), "UPnP : URI enregistrée (STOPPED)");
         Ok(String::new())
     }
@@ -81,6 +84,7 @@ impl UpnpManager {
             self.player.read().await.resume().await;
             self.inner.lock().await.transport = TransportState::Playing;
             let _ = self.events.send(crate::api::ws::Event::SourceChanged);
+            self.publish_avt().await;
             return Ok(String::new());
         }
         let uri = {
@@ -127,6 +131,7 @@ impl UpnpManager {
                 }
                 self.notify_streaming_started().await;
                 let _ = self.events.send(crate::api::ws::Event::SourceChanged);
+                self.publish_avt().await;
                 tracing::info!("UPnP : lecture démarrée (PLAYING)");
             }
             Err(err) => {
@@ -136,6 +141,7 @@ impl UpnpManager {
                 inner.error = Some(err.clone());
                 drop(inner);
                 let _ = self.events.send(crate::api::ws::Event::SourceChanged);
+                self.publish_avt().await;
                 tracing::warn!(error = %err, "UPnP : échec du lancement");
                 return Err(SoapError::new(
                     501,
@@ -158,6 +164,7 @@ impl UpnpManager {
         self.player.read().await.pause().await;
         self.inner.lock().await.transport = TransportState::PausedPlayback;
         let _ = self.events.send(crate::api::ws::Event::SourceChanged);
+        self.publish_avt().await;
         Ok(String::new())
     }
 
@@ -170,8 +177,10 @@ impl UpnpManager {
             inner.transport = TransportState::Stopped;
             inner.status = TransportStatus::Ok;
             inner.error = None;
+            inner.last_icy = None;
         }
         let _ = self.events.send(crate::api::ws::Event::SourceChanged);
+        self.publish_avt().await;
         Ok(String::new())
     }
 
@@ -292,8 +301,9 @@ impl UpnpManager {
 }
 
 /// Re-sérialise les métadonnées en DIDL-Lite de réponse (échappé pour
-/// la valeur texte de `TrackMetaData`).
-fn didl_response(meta: &super::TrackMeta) -> String {
+/// la valeur texte de `TrackMetaData` ; le `LastChange` GENA
+/// ré-échappe ce document pour son attribut).
+pub(crate) fn didl_response(meta: &super::TrackMeta) -> String {
     let title = xml_escape(meta.title.as_deref().unwrap_or(""));
     let artist = xml_escape(meta.artist.as_deref().unwrap_or(""));
     let album = xml_escape(meta.album.as_deref().unwrap_or(""));

@@ -64,6 +64,8 @@ async fn rc_set_volume(
         return Err(SoapError::new(402, "volume hors bornes (0-100)"));
     }
     manager.apply_volume(volume).await;
+    let muted = manager.inner.lock().await.muted;
+    manager.publish_rc_with(volume, muted).await;
     Ok(String::new())
 }
 
@@ -93,6 +95,8 @@ async fn rc_set_mute(
         other => return Err(SoapError::new(402, format!("muet illisible « {other} »"))),
     };
     manager.set_muted(muted).await;
+    let volume = manager.config.read().await.volume;
+    manager.publish_rc_with(volume, muted).await;
     Ok(String::new())
 }
 

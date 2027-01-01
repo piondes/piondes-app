@@ -28,10 +28,14 @@ pub(crate) trait UpnpPlayer: Send + Sync {
     fn stop<'a>(&'a self) -> BoxFut<'a, ()>;
     /// (position, durée) observées, secondes.
     fn position<'a>(&'a self) -> BoxFut<'a, (Option<f64>, Option<f64>)>;
-    /// Lecture en pause ? (consommé par l'eventing GENA, U3 : le
-    /// `LastChange` AVTransport publie l'état de pause).
+    /// Lecture en pause ? (réservé aux sémantiques futures du
+    /// `LastChange` — l'état de pause vit dans le transport).
     #[allow(dead_code)]
     fn paused<'a>(&'a self) -> BoxFut<'a, bool>;
+    /// Titre ICY du flux radio (`icy-title`, propriété mpv
+    /// `metadata`) — alimente `CurrentTrackMetaData` en cours de
+    /// lecture (U3).
+    fn icy_title<'a>(&'a self) -> BoxFut<'a, Option<String>>;
     /// Fin de fichier atteinte.
     fn eof<'a>(&'a self) -> BoxFut<'a, bool>;
     /// Le lecteur vit-il ? (un PLAYING sans lecteur vivant est un mensonge.)
@@ -108,7 +112,9 @@ impl UpnpPlayer for MpvPlayer {
             let channel = PlayerChannel::open(&socket_path)
                 .await
                 .map_err(|err| err.to_string())?;
-            channel.observe_properties().await;
+            channel
+                .observe_properties_list(&crate::sources::mpv_ipc::UPNP_OBSERVED)
+                .await;
             *guard = Some(channel);
             Ok(())
         })
@@ -185,6 +191,14 @@ impl UpnpPlayer for MpvPlayer {
                 return false;
             };
             channel.observed(|state| state.paused)
+        })
+    }
+
+    fn icy_title<'a>(&'a self) -> BoxFut<'a, Option<String>> {
+        Box::pin(async move {
+            let guard = self.channel.lock().await;
+            let channel = guard.as_ref()?;
+            channel.observed(|state| state.icy_title.clone())
         })
     }
 

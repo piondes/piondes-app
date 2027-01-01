@@ -23,6 +23,7 @@ mod avtransport;
 mod connmgr;
 mod device;
 mod didl;
+mod eventing;
 mod player;
 mod rendering;
 mod soap;
@@ -99,6 +100,9 @@ struct UpnpInternal {
     /// Muet global (suivi local du dernier SetMute ; le hook main.rs
     /// applique volume ET muet ensemble).
     muted: bool,
+    /// Dernier titre ICY vu du flux (anti-republication à chaque
+    /// tour de surveillance).
+    last_icy: Option<String>,
     /// Le port HTTP du renderer est occupé par autre chose.
     port_busy: bool,
     /// Le serveur HTTP tourne sur ce port.
@@ -123,6 +127,8 @@ pub struct UpnpStatus {
     pub uri: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Abonnés GENA vivants (AVT + RC + CM) — information de statut.
+    pub subscribers: usize,
 }
 
 /// Volume du renderer : volume global PiOndes (décision D9), même
@@ -154,6 +160,9 @@ pub struct UpnpManager {
     streaming_started_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// Volume global PiOndes (SetVolume/SetMute RenderingControl).
     volume_hook: Mutex<Option<VolumeHook>>,
+    /// Eventing GENA (U3) : abonnés, fenêtre de regroupement,
+    /// livraison NOTIFY.
+    eventing: eventing::Eventing,
 }
 
 /// Ids des annonceurs UPnP (un par manager).
@@ -197,6 +206,7 @@ impl UpnpManager {
             listener_shutdown: Mutex::new(None),
             streaming_started_hook: Mutex::new(None),
             volume_hook: Mutex::new(None),
+            eventing: eventing::Eventing::new(),
         }
     }
 
@@ -267,9 +277,16 @@ impl UpnpManager {
                         let manager = Arc::clone(self);
                         tokio::spawn(async move {
                             let router = router(manager.clone());
-                            if let Err(err) = axum::serve(listener, router.into_make_service())
-                                .with_graceful_shutdown(shutdown_signal(shutdown_rx))
-                                .await
+                            // ConnectInfo : l'adresse du pair est
+                            // requise par la sécurité de l'eventing
+                            // GENA (callback = hôte du pair).
+                            if let Err(err) = axum::serve(
+                                listener,
+                                router
+                                    .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+                            )
+                            .with_graceful_shutdown(shutdown_signal(shutdown_rx))
+                            .await
                             {
                                 tracing::warn!(error = %err, "UPnP : serveur arrêté sur erreur");
                             }
@@ -354,21 +371,41 @@ impl UpnpManager {
     pub async fn stop_playback(&self) {
         self.invalidate();
         self.player.read().await.stop().await;
-        let mut inner = self.inner.lock().await;
-        inner.transport = TransportState::Stopped;
-        inner.status = TransportStatus::Ok;
-        inner.error = None;
-        inner.media = None;
+        {
+            let mut inner = self.inner.lock().await;
+            inner.transport = TransportState::Stopped;
+            inner.status = TransportStatus::Ok;
+            inner.error = None;
+            inner.media = None;
+            inner.last_icy = None;
+        }
         let _ = self.events.send(crate::api::ws::Event::SourceChanged);
+        self.publish_avt().await;
     }
 
     /// Boucle de surveillance : fin de fichier ⇒ STOPPED (position =
-    /// durée), lecteur mort en pleine lecture ⇒ STOPPED + erreur.
-    /// Jamais PLAYING sans lecteur vivant.
+    /// durée), lecteur mort en pleine lecture ⇒ STOPPED + erreur,
+    /// titre ICY du flux radio ⇒ métadonnées, volume global (IHM,
+    /// FSAPI, MCP, Cast) ⇒ `LastChange` RenderingControl. Jamais
+    /// PLAYING sans lecteur vivant.
     pub async fn watch(self: &Arc<Self>) {
+        // Bus d'événements interne (pas de nouveau canal, cf. plan
+        // U3) : volume et config touchent le renderer aussi.
+        let mut bus = self.events.subscribe();
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            loop {
+                match bus.try_recv() {
+                    Ok(event) => self.on_bus_event(&event).await,
+                    Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
+                    Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::TryRecvError::Closed) => break,
+                }
+            }
             let transport = self.inner.lock().await.transport;
+            if transport == TransportState::Playing {
+                self.refresh_icy().await;
+            }
             if transport != TransportState::Playing && transport != TransportState::PausedPlayback {
                 continue;
             }
@@ -389,6 +426,7 @@ impl UpnpManager {
                 }
                 drop(inner);
                 let _ = self.events.send(crate::api::ws::Event::SourceChanged);
+                self.publish_avt().await;
                 tracing::info!("UPnP : fin du média");
             } else if !running {
                 // PLAYING sans lecteur vivant : un mensonge d'état —
@@ -401,6 +439,117 @@ impl UpnpManager {
                 inner.error = Some(String::from("lecteur arrêté inopinément"));
                 drop(inner);
                 let _ = self.events.send(crate::api::ws::Event::SourceChanged);
+                self.publish_avt().await;
+            }
+        }
+    }
+
+    /// Événement du bus interne : un volume réglé ailleurs (IHM,
+    /// FSAPI, MCP, slider Cast) intéresse les abonnés GENA du
+    /// RenderingControl (le volume du renderer est global, D9).
+    async fn on_bus_event(&self, event: &crate::api::ws::Event) {
+        use crate::api::ws::Event;
+        if matches!(event, Event::VolumeChanged | Event::ConfigChanged) {
+            self.publish_rc().await;
+        }
+    }
+
+    /// Titre ICY du flux (`StreamTitle`, propriété mpv `metadata`) :
+    /// met à jour les métadonnées du média courant — le control
+    /// point le voit au prochain `GetPositionInfo` **et** par
+    /// événement GENA. Convention « Artiste - Titre » décodée quand
+    /// elle est lisible.
+    async fn refresh_icy(&self) {
+        let Some(icy) = self.player.read().await.icy_title().await else {
+            return;
+        };
+        let mut inner = self.inner.lock().await;
+        if inner.last_icy.as_deref() == Some(icy.as_str()) {
+            return;
+        }
+        inner.last_icy = Some(icy.clone());
+        let Some(media) = inner.media.as_mut() else {
+            return;
+        };
+        match icy.split_once(" - ") {
+            Some((artist, title)) if !title.trim().is_empty() => {
+                media.meta.artist = Some(artist.trim().to_string());
+                media.meta.title = Some(title.trim().to_string());
+            }
+            _ => media.meta.title = Some(icy.clone()),
+        }
+        drop(inner);
+        let _ = self.events.send(crate::api::ws::Event::SourceChanged);
+        self.publish_avt().await;
+    }
+
+    /// Instantané `LastChange` AVTransport (état complet du
+    /// transport : le dernier instantané gagne au regroupement).
+    async fn avt_lastchange(&self) -> String {
+        let inner = self.inner.lock().await;
+        let (uri, didl, duration) = inner
+            .media
+            .as_ref()
+            .map(|media| {
+                (
+                    media.uri.as_str(),
+                    avtransport::didl_response(&media.meta),
+                    media
+                        .meta
+                        .duration_secs
+                        .map(didl::format_duration)
+                        .unwrap_or_else(|| String::from("00:00:00")),
+                )
+            })
+            .unwrap_or(("", String::new(), String::from("00:00:00")));
+        eventing::lastchange_avt(
+            inner.transport.upnp_label(),
+            inner.status.upnp_label(),
+            uri,
+            &didl,
+            &duration,
+        )
+    }
+
+    /// Publie l'état AVTransport aux abonnés GENA (fenêtre 200 ms).
+    async fn publish_avt(&self) {
+        let xml = self.avt_lastchange().await;
+        self.eventing
+            .publish(eventing::Service::AvTransport, xml)
+            .await;
+    }
+
+    /// Publie volume et muet **réglés par le control point** (D9) :
+    /// les valeurs de la commande viennent d'être appliquées par le
+    /// hook — c'est elles que l'abonné doit voir.
+    async fn publish_rc_with(&self, volume: u8, muted: bool) {
+        let xml = eventing::lastchange_rc(volume, muted);
+        self.eventing
+            .publish(eventing::Service::RenderingControl, xml)
+            .await;
+    }
+
+    /// Publie le volume global lu de la config (chemin du bus : le
+    /// volume a pu être réglé par l'IHM, FSAPI, MCP ou le slider
+    /// Cast).
+    async fn publish_rc(&self) {
+        let volume = self.config.read().await.volume;
+        let muted = self.inner.lock().await.muted;
+        self.publish_rc_with(volume, muted).await;
+    }
+
+    /// Corps de l'événement initial GENA du service (instantané
+    /// complet — l'abonné part de l'état réel, pas de zéro).
+    async fn initial_event_body(&self, service: eventing::Service) -> String {
+        match service {
+            eventing::Service::AvTransport => eventing::propertyset(&self.avt_lastchange().await),
+            eventing::Service::RenderingControl => {
+                let volume = self.config.read().await.volume;
+                let muted = self.inner.lock().await.muted;
+                eventing::propertyset(&eventing::lastchange_rc(volume, muted))
+            }
+            eventing::Service::ConnectionManager => {
+                eventing::propertyset_cm(connmgr::SINK_PROTOCOL_INFO)
             }
         }
     }
@@ -472,6 +621,7 @@ impl UpnpManager {
             album,
             uri,
             error: inner.error.clone(),
+            subscribers: self.eventing.subscriber_count().await,
         }
     }
 }
@@ -489,8 +639,7 @@ async fn shutdown_signal(mut shutdown_rx: tokio::sync::watch::Receiver<bool>) {
 }
 
 /// Routeur HTTP du renderer : description, SCPD, contrôle SOAP,
-/// eventing 501 propre en U2 (U3 l'implémente). Corps SOAP borné à
-/// 64 Kio.
+/// eventing GENA (U3). Corps SOAP borné à 64 Kio.
 pub fn router(manager: Arc<UpnpManager>) -> axum::Router {
     use axum::http::StatusCode;
     use axum::routing::get;
@@ -551,23 +700,130 @@ async fn not_found(uri: axum::http::Uri) -> axum::response::Response {
     (axum::http::StatusCode::NOT_FOUND, "inconnu").into_response()
 }
 
-/// Eventing GENA : non implémenté en U2 — 501 propre (U3 l'ajoute).
+/// Eventing GENA (U3) : `SUBSCRIBE` (nouvel abonnement : NT + CALLBACK,
+/// réponse SID + TIMEOUT, événement initial complet **après** la
+/// réponse), renouvellement (SID seul), `UNSUBSCRIBE`. Sécurité : le
+/// callback est http et son hôte est l'adresse du pair (le renderer
+/// n'est pas un relais de requêtes), 16 abonnés par service.
 async fn event_handler(
-    axum::extract::Path(_service): axum::extract::Path<String>,
+    State(manager): State<Arc<UpnpManager>>,
+    axum::extract::Path(service): axum::extract::Path<String>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
     method: axum::http::Method,
+    headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
+    let Some(service) = eventing::service_from_path(&service) else {
+        return (axum::http::StatusCode::NOT_FOUND, "service inconnu").into_response();
+    };
     match method.as_str() {
-        "SUBSCRIBE" | "UNSUBSCRIBE" => (
-            axum::http::StatusCode::NOT_IMPLEMENTED,
-            "eventing non implémenté",
-        )
-            .into_response(),
+        "SUBSCRIBE" => subscribe_handler(manager, service, peer.ip(), headers).await,
+        "UNSUBSCRIBE" => {
+            let sid = headers
+                .get("sid")
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            match sid {
+                Some(sid) => {
+                    manager.eventing.unsubscribe(service, sid).await;
+                    axum::http::StatusCode::OK.into_response()
+                }
+                None => (
+                    axum::http::StatusCode::BAD_REQUEST,
+                    "SID manquant au désabonnement",
+                )
+                    .into_response(),
+            }
+        }
         _ => (
             axum::http::StatusCode::METHOD_NOT_ALLOWED,
             "méthode non autorisée",
         )
             .into_response(),
     }
+}
+
+/// `SUBSCRIBE` : renouvellement (SID seul, NT/CALLBACK en plus =
+/// en-têtes incompatibles) ou nouvel abonnement (NT: upnp:event +
+/// CALLBACK validé). L'événement initial part après la réponse.
+async fn subscribe_handler(
+    manager: Arc<UpnpManager>,
+    service: eventing::Service,
+    peer: std::net::IpAddr,
+    headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    use axum::http::StatusCode;
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+    };
+    let timeout_secs = eventing::parse_timeout(header("timeout"));
+    // Renouvellement : SID seul.
+    if let Some(sid) = header("sid").filter(|s| !s.is_empty()) {
+        if header("nt").is_some() || header("callback").is_some() {
+            return (
+                StatusCode::BAD_REQUEST,
+                "en-têtes incompatibles (SID avec NT/CALLBACK)",
+            )
+                .into_response();
+        }
+        return match manager.eventing.renew(service, sid, timeout_secs).await {
+            Ok(()) => gena_response(None, timeout_secs),
+            Err(err) => (
+                StatusCode::from_u16(err.status).unwrap_or(StatusCode::BAD_REQUEST),
+                err.message,
+            )
+                .into_response(),
+        };
+    }
+    // Nouvel abonnement : NT + CALLBACK.
+    if header("nt") != Some("upnp:event") {
+        return (StatusCode::BAD_REQUEST, "NT doit valoir upnp:event").into_response();
+    }
+    let Some(callback) = header("callback").and_then(eventing::parse_callback) else {
+        return (StatusCode::BAD_REQUEST, "CALLBACK manquant").into_response();
+    };
+    if !eventing::callback_allowed(&callback, peer) {
+        return (
+            StatusCode::BAD_REQUEST,
+            "callback refusé : http uniquement, hôte du pair",
+        )
+            .into_response();
+    }
+    match manager
+        .eventing
+        .subscribe(service, callback, timeout_secs)
+        .await
+    {
+        Ok(sid) => {
+            // L'événement initial (état complet, SEQ 0) part après la
+            // réponse — l'abonné synchronise sur l'état réel.
+            let body = manager.initial_event_body(service).await;
+            manager.eventing.deliver_initial(service, sid.clone(), body);
+            gena_response(Some(&sid), timeout_secs)
+        }
+        Err(err) => (
+            StatusCode::from_u16(err.status).unwrap_or(StatusCode::BAD_REQUEST),
+            err.message,
+        )
+            .into_response(),
+    }
+}
+
+/// Réponse GENA : en-têtes `SID` (nouvel abonnement) et `TIMEOUT`.
+fn gena_response(sid: Option<&str>, timeout_secs: u64) -> axum::response::Response {
+    let mut headers = axum::http::HeaderMap::new();
+    if let Some(sid) = sid {
+        if let Ok(value) = axum::http::HeaderValue::from_str(sid) {
+            headers.insert("SID", value);
+        }
+    }
+    if let Ok(value) = axum::http::HeaderValue::from_str(&format!("Second-{timeout_secs}")) {
+        headers.insert("TIMEOUT", value);
+    }
+    (axum::http::StatusCode::OK, headers, String::new()).into_response()
 }
 
 /// Contrôle SOAP : l'en-tête `SOAPACTION` désigne l'action, le corps

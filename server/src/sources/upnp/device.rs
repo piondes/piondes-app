@@ -108,6 +108,7 @@ const AVT_SCPD: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </argumentList></action>
 </actionList>
 <serviceStateTable>
+<stateVariable sendEvents="yes"><name>LastChange</name><dataType>string</dataType></stateVariable>
 <stateVariable sendEvents="no"><name>TransportState</name><dataType>string</dataType></stateVariable>
 <stateVariable sendEvents="no"><name>TransportStatus</name><dataType>string</dataType></stateVariable>
 <stateVariable sendEvents="no"><name>TransportPlaySpeed</name><dataType>string</dataType></stateVariable>
@@ -157,6 +158,7 @@ const RC_SCPD: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </argumentList></action>
 </actionList>
 <serviceStateTable>
+<stateVariable sendEvents="yes"><name>LastChange</name><dataType>string</dataType></stateVariable>
 <stateVariable sendEvents="no"><name>Volume</name><dataType>ui2</dataType><allowedValueRange><minimum>0</minimum><maximum>100</maximum></allowedValueRange></stateVariable>
 <stateVariable sendEvents="no"><name>Mute</name><dataType>boolean</dataType></stateVariable>
 <stateVariable sendEvents="no"><name>PresetNameList</name><dataType>string</dataType></stateVariable>
