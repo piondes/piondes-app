@@ -254,6 +254,34 @@ fn is_stale_child(argv: &[String], config: &Config, config_dir: &Path) -> bool {
     {
         return true;
     }
+    // mpv de la source Cast (R4/F2.6) : lancé SANS --really-quiet
+    // (les erreurs d'ouverture sont journalisées), donc invisible
+    // pour la règle générique — marqueurs exacts du lecteur Cast :
+    // pas de hook yt-dlp et socket IPC piondes cast-*. Sans eux, un
+    // SIGKILL du serveur laisserait l'audio Cast tourner.
+    if argv0 == &config.media_player_path
+        && argv.iter().any(|arg| arg == "--ytdl=no")
+        && argv
+            .iter()
+            .any(|arg| arg.starts_with("--input-ipc-server=") && arg.contains("cast-"))
+    {
+        return true;
+    }
+    // Daemon Cast vibecast (R4/F2.6) : après un SIGKILL/OOM du
+    // serveur, l'orphelin garde les ports fixes 8009/8008/8443 et le
+    // nouveau daemon ne peut plus s'y lier. Binaire configuré (chemin
+    // exact ou nom nu) ET répertoire de données de PiOndes
+    // (`--data-dir <config_dir>/cast`) — un vibecast d'un autre usage
+    // est épargné.
+    if snap_binary_matches(argv0, &config.vibecast_path)
+        && argv_has_pair(
+            argv,
+            "--data-dir",
+            &config_dir.join("cast").to_string_lossy(),
+        )
+    {
+        return true;
+    }
     // shairport-sync : binaire configuré et sortie PipeWire comme
     // PiOndes la configure toujours.
     if argv0 == &config.airplay_binary && argv_has_pair(argv, "-o", "pipewire") {
@@ -419,6 +447,88 @@ mod tests {
             String::from("film.mkv"),
         ];
         assert!(!is_stale_child(&user_video, &config, Path::new("/tmp")));
+    }
+
+    /// R4/F2.6 : orphelins de la source Cast — vibecast (ports fixes
+    /// 8009/8008/8443) et mpv Cast (sans --really-quiet).
+    #[test]
+    fn matches_vibecast_with_data_dir_marker() {
+        let config = config();
+        // vibecast de PiOndes : répertoire de données dans la config.
+        assert!(is_stale_child(
+            &[
+                String::from("vibecast"),
+                String::from("--data-dir"),
+                String::from("/tmp/cast"),
+                String::from("--player-port"),
+                String::from("8010"),
+            ],
+            &config,
+            Path::new("/tmp")
+        ));
+        // vibecast d'un autre usage (autre répertoire) : épargné.
+        assert!(!is_stale_child(
+            &[
+                String::from("vibecast"),
+                String::from("--data-dir"),
+                String::from("/home/autre/.config/vibecast"),
+            ],
+            &config,
+            Path::new("/tmp")
+        ));
+        // Sans --data-dir du tout : épargné.
+        assert!(!is_stale_child(
+            &[String::from("vibecast"), String::from("--version")],
+            &config,
+            Path::new("/tmp")
+        ));
+    }
+
+    #[test]
+    fn matches_cast_mpv_with_ipc_and_ytdl_markers() {
+        let config = config();
+        // mpv Cast de PiOndes : socket IPC cast-* et --ytdl=no
+        // (lancé sans --really-quiet, invisible à la règle générique).
+        assert!(is_stale_child(
+            &[
+                String::from("mpv"),
+                String::from("--no-video"),
+                String::from("--ytdl=no"),
+                String::from("--input-ipc-server=/run/user/1000/piondes/cast-42.0.sock"),
+                String::from("https://r1.googlevideo.com/v"),
+            ],
+            &config,
+            Path::new("/tmp")
+        ));
+        // Repli temporaire de la socket : reconnu aussi.
+        assert!(is_stale_child(
+            &[
+                String::from("mpv"),
+                String::from("--ytdl=no"),
+                String::from("--input-ipc-server=/tmp/piondes-cast-42.1.sock"),
+            ],
+            &config,
+            Path::new("/tmp")
+        ));
+        // mpv podcast (socket piondes-podcast-*) : pas la règle
+        // cast, mais la règle générique le prend (si --really-quiet).
+        let podcast_mpv = [
+            String::from("mpv"),
+            String::from("--no-video"),
+            String::from("--really-quiet"),
+            String::from("--input-ipc-server=/tmp/piondes-podcast-7.1.sock"),
+        ];
+        assert!(is_stale_child(&podcast_mpv, &config, Path::new("/tmp")));
+        // Un mpv cast sans les marqueurs yt-dlp : épargné (l'utilisateur
+        // a pu lancer mpv --ytdl=no à la main).
+        assert!(!is_stale_child(
+            &[
+                String::from("mpv"),
+                String::from("--input-ipc-server=/tmp/piondes-cast-42.1.sock"),
+            ],
+            &config,
+            Path::new("/tmp")
+        ));
     }
 
     #[test]

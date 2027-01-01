@@ -924,3 +924,27 @@ boucle du pont n'attend plus la socket IPC de la branche immédiate).
 R12 : `needs_warm_up` teste le nom d'hôte (`googlevideo.com` ou
 sous-domaine direct). Tests F1.4 : pont mocké via deux seams
 (`warm_up_release`, `play_recorder`), aucun réseau ni mpv.
+
+**F2 — installation/cycle de vie (R3, R15, R4).** R3 :
+l'auto-update ne touche que le binaire installé par PiOndes
+(`~/.local/bin/vibecast`, comparaison canonique) — un chemin
+personnalisé n'est ni remplacé ni réécrit ; jamais de rétrogradation
+(`is_outdated` : strictement plus ancien seulement, illisible =
+obsolète) ; client HTTP borné (connexion 10 s, total 120 s) et sonde
+`--version` bornée (5 s) ; la tâche est **détachée** — le daemon
+démarre immédiatement sur l'ancien binaire, l'installation réussie
+l'arrête et la boucle de surveillance le relance sur le nouveau ;
+une seule tentative par démarrage, et si la release publiée
+n'annonce pas `VIBECAST_VERSION`, l'écart va dans `last_error` au
+lieu de re-télécharger en boucle. R15 : les réglages du récepteur
+(grâces, ids DMR, alias) ne sont passés qu'au-dessus de
+`0.2.2-dmr11` (`VIBECAST_SETTINGS_MIN_VERSION`) ; sinon le daemon
+démarre sur ses défauts et le statut expose `cast_daemon_old`
+(i18n fr/en). Mort-né < 2 s : la première ligne du stderr du daemon
+(capturée par le superviseur, bornée à 300 caractères) remonte dans
+`last_error`. R4 : `stale.rs` reconnaît et tue l'orphelin vibecast
+(`--data-dir <config>/cast`, ports fixes 8009/8008/8443) et le mpv
+Cast (`--ytdl=no` + IPC `cast-*`, lancé sans `--really-quiet` donc
+invisible à la règle générique). Décision mainteneur : PDEATHSIG
+refusé — seul le nettoyage `stale.rs` (moindre risque pour les
+autres sources supervisées).

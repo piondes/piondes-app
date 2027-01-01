@@ -25,6 +25,11 @@ use std::path::{Path, PathBuf};
 /// install/vibecast/vibecast-dmr.patch) du tag amont.
 pub const VIBECAST_VERSION: &str = "0.2.2-dmr14";
 
+/// Version minimale qui accepte les réglages du récepteur (grâces,
+/// ids DMR, alias — options CLI du patch dmr11). Un binaire plus
+/// ancien les refuse et meurt aussitôt lancé.
+pub const VIBECAST_SETTINGS_MIN_VERSION: &str = "0.2.2-dmr11";
+
 /// Racine des téléchargements de releases du dépôt piondes.
 const RELEASE_BASE: &str = "https://github.com/piondes/piondes-app/releases/download";
 
@@ -284,6 +289,47 @@ pub async fn installed_version(binary: &str) -> Option<String> {
     parse_version_line(&String::from_utf8_lossy(&output.stdout))
 }
 
+/// Clé de comparaison d'une version vibecast (`0.2.2-dmrN`) :
+/// composantes numériques de la base, puis numéro du suffixe `dmrN`
+/// (absent = 0). `None` si la chaîne ne se parse pas.
+fn version_key(version: &str) -> Option<(Vec<u64>, u64)> {
+    let (base, suffix) = match version.split_once('-') {
+        Some((base, suffix)) => (base, suffix),
+        None => (version, ""),
+    };
+    let mut key = Vec::new();
+    for part in base.split('.') {
+        key.push(part.parse::<u64>().ok()?);
+    }
+    let dmr = if suffix.is_empty() {
+        0
+    } else {
+        suffix.strip_prefix("dmr")?.parse::<u64>().ok()?
+    };
+    Some((key, dmr))
+}
+
+/// La version installée est-elle **strictement plus ancienne** que la
+/// version attendue ? F2.3/R3b : jamais de rétrogradation — une
+/// version plus récente (build locale, test) est laissée en place ;
+/// une version illisible est traitée comme obsolète (la release
+/// épinglée la remplace) ; `None` (binaire sans `--version` = build
+/// ancienne) est obsolète.
+pub fn is_outdated(installed: Option<&str>, expected: &str) -> bool {
+    let Some(installed) = installed else {
+        return true;
+    };
+    let Some(installed_key) = version_key(installed) else {
+        return true;
+    };
+    let Some(expected_key) = version_key(expected) else {
+        // Attendu illisible : ne rien télécharger qu'on ne saurait
+        // pas comparer — traiter l'installé comme à jour.
+        return false;
+    };
+    installed_key < expected_key
+}
+
 /// Télécharge et installe vibecast pour l'architecture courante.
 pub async fn install(http: &reqwest::Client) -> Result<PathBuf, VibecastInstallError> {
     let url = archive_url_for(std::env::consts::ARCH)?;
@@ -293,6 +339,29 @@ pub async fn install(http: &reqwest::Client) -> Result<PathBuf, VibecastInstallE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// F2.3 : la comparaison ne rétrograde jamais et traite
+    /// l'illisible comme obsolète.
+    #[test]
+    fn is_outdated_compare_sans_retrograder() {
+        let expected = "0.2.2-dmr14";
+        // Plus ancien.
+        assert!(is_outdated(Some("0.2.2-dmr9"), expected));
+        assert!(is_outdated(Some("0.2.2"), expected));
+        assert!(is_outdated(Some("0.2.1-dmr20"), expected));
+        // Identique : rien à faire.
+        assert!(!is_outdated(Some("0.2.2-dmr14"), expected));
+        // Plus récent : jamais de rétrogradation.
+        assert!(!is_outdated(Some("0.2.2-dmr15"), expected));
+        assert!(!is_outdated(Some("0.3.0-dmr1"), expected));
+        // Binaire sans --version (build ancienne) ou chaîne
+        // illisible : remplacement par la release épinglée.
+        assert!(is_outdated(None, expected));
+        assert!(is_outdated(Some("n'importe quoi"), expected));
+        assert!(is_outdated(Some("0.2.2-dmr14c"), expected));
+        // Attendu illisible : ne rien tenter.
+        assert!(!is_outdated(Some("0.2.2-dmr14"), "lisible-pas"));
+    }
 
     #[test]
     fn parse_version_line_extrait_la_version() {

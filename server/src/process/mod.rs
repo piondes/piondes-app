@@ -80,6 +80,9 @@ pub struct Exit {
 struct Inner {
     child: Option<Child>,
     pid: Option<u32>,
+    /// Première ligne écrite sur stderr par le processus courant
+    /// (bornée) : la cause d'un mort-né, exposée au statut.
+    first_stderr: Option<String>,
     /// Génération du processus courant : incrémentée à chaque action
     /// intentionnelle (spawn, stop) — le « faucheur » de relance
     /// s'arrête dès que sa génération n'est plus la courante.
@@ -162,6 +165,7 @@ impl ProcessSupervisor {
             .ok_or_else(|| SpawnError(format!("{label} : pas de PID")))?;
         if self.stderr_trace {
             if let Some(stderr) = spawned.stderr.take() {
+                let inner = Arc::clone(&self.inner);
                 tokio::spawn(async move {
                     use tokio::io::AsyncReadExt;
                     let mut reader = tokio::io::BufReader::new(stderr);
@@ -178,6 +182,17 @@ impl ProcessSupervisor {
                             Ok(_) => {
                                 let line = String::from_utf8_lossy(&buf);
                                 tracing::debug!(target: "piondes::process", stderr = %line.trim_end(), "{label}");
+                                // Première ligne seulement, bornée :
+                                // la cause d'un mort-né tiendra dans
+                                // le statut de la source.
+                                let mut inner = inner.lock().await;
+                                if inner.first_stderr.is_none() {
+                                    let mut line = line.trim_end().to_string();
+                                    if line.len() > 300 {
+                                        line.truncate(300);
+                                    }
+                                    inner.first_stderr = Some(line);
+                                }
                             }
                         }
                     }
@@ -195,6 +210,7 @@ impl ProcessSupervisor {
             inner.builder = Some(builder);
             inner.restarts = 0;
             inner.exit = None;
+            inner.first_stderr = None;
         }
         if let RestartPolicy::OnCrash { .. } = &self.policy {
             let inner = Arc::clone(&self.inner);
@@ -296,6 +312,12 @@ impl ProcessSupervisor {
     /// Dernière sortie enregistrée (arrêt demandé ou crash).
     pub async fn last_exit(&self) -> Option<Exit> {
         self.inner.lock().await.exit.clone()
+    }
+
+    /// Première ligne écrite sur stderr par le processus courant
+    /// (bornée) — typiquement la raison d'un mort-né.
+    pub async fn first_stderr_line(&self) -> Option<String> {
+        self.inner.lock().await.first_stderr.clone()
     }
 }
 
