@@ -990,3 +990,35 @@ d'ordre consignées dans le README de la branche : 0015 (lounge
 volume) ne peut pas fusionner dans 0009 (son contexte exige les
 traces ET les hunks hub du lot dmr11). CAST_HARDENING_PLAN : cases
 cochées (S0-S4, S5.1-S5.3, S5.5), S2.8 écarté et S5.4 qualifié.
+
+## §29. Validation terrain F4 (1er janv., Salon .180 + Cuisine .38, build 95c2b69)
+
+Automatisé, validé depuis le poste de dev :
+
+- **Déploiement** : build aarch64 (`cross`), installé sur les deux Pi,
+  service actif, pont vibecast connecté, vibecast 0.2.2-dmr14
+  (= expected), bundle de certificats couvert jusqu'à fin 2030.
+- **R4 (orphelins)** : `kill -9` du serveur sur le Salon — systemd a
+  redémarré le service et le nettoyage `stale.rs` a fait son office :
+  exactement **un** vibecast après redémarrage, daemon vivant, pont
+  connecté (sans le correctif, l'orphelin gardait 8009/8008/8443 et le
+  nouveau daemon crash-loopait — `connected` serait resté faux).
+  NB : pas de journal utilisateur persistant sur le Pi, la preuve est
+  fonctionnelle (bind + pont), pas la ligne de log.
+- **R3 (chemin personnalisé)** : `vibecast_path` pointé sur
+  `/tmp/vibecast-custom` puis redémarrage — le chemin **n'a pas été
+  réécrit**, le binaire est intact, le daemon tourne dessus
+  (`connected: true`) ; config restaurée ensuite.
+
+Reste à la main du mainteneur (téléphone requis) :
+
+| Scénario | Attendu |
+|---|---|
+| YTM : enchaînement de 3 pistes | pas d'ancienne piste qui ressort (R2/génération), pas de saut |
+| YTM : pause pendant le chargement d'une piste | pause appliquée dès le lancement (parking F1.3) |
+| Radio France via l'alias | découverte + lecture |
+| Podcast Addict : épisode + file | navigation, pas de blocage |
+| Volume slider YTM sur les 2 profils | pas de retour à zéro, persistance ≤ 1 écriture / 2 s (R11) |
+| Coupure réseau pendant une mise à jour | le daemon démarre quand même (F2.1 détaché) |
+
+F4.3/F4.4 (release) : non déclenchées — accord du mainteneur requis.
