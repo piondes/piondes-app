@@ -70,55 +70,49 @@ pub(crate) async fn cast_settings(
     State(state): State<AppState>,
     Json(request): Json<CastSettingsRequest>,
 ) -> Result<Json<CastStatus>, ApiError> {
-    // Validation avant toute écriture : valeurs bornées, ids
-    // strictement formés (8 hex majuscules — refusés aussi par vibecast
-    // au démarrage).
-    for (label, value) in [
-        ("sender_grace_secs", request.sender_grace_secs),
-        ("media_grace_secs", request.media_grace_secs),
-    ] {
-        if let Some(value) = value {
-            if !value.is_finite() || !(0.0..=3600.0).contains(&value) {
-                return Err(ApiError::Invalid(format!(
-                    "{label} doit être entre 0 et 3600 secondes"
-                )));
-            }
-        }
+    // Validation unique (R5/F3.1) : les réglages Cast sont validés
+    // par `Config::validate_cast_settings` — la même règle que
+    // `validate()` (donc que `PUT /api/cast`/`/api/config`), plus de
+    // duplication : valeurs bornées, ids strictement formés (8 hex
+    // majuscules — refusés aussi par vibecast au démarrage).
+    // Le tout est appliqué à une copie candidate : rien n'écrit
+    // tant que la copie complète n'est pas saine.
+    let mut candidate = {
+        let config = state.config.read().await;
+        config.clone()
+    };
+    if let Some(enabled) = request.enabled {
+        candidate.cast_enabled = enabled;
+    }
+    if let Some(name) = request.device_name.as_deref() {
+        candidate.cast_device_name = name.trim().to_string();
+    }
+    if let Some(secs) = request.sender_grace_secs {
+        candidate.cast_sender_grace_secs = secs;
+    }
+    if let Some(secs) = request.media_grace_secs {
+        candidate.cast_media_grace_secs = secs;
     }
     if let Some(ids) = &request.dmr_app_ids {
-        for id in ids {
-            let id = id.trim();
-            if id.len() != 8
-                || !id
-                    .chars()
-                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_lowercase())
-            {
-                return Err(ApiError::Invalid(format!(
-                    "id d'app Cast invalide : {id:?} (8 caractères hexadécimaux majuscules attendus)"
-                )));
-            }
-        }
+        candidate.cast_dmr_app_ids = ids.iter().map(|id| id.trim().to_string()).collect();
     }
+    if let Some(alias_enabled) = request.alias_enabled {
+        candidate.cast_alias_enabled = alias_enabled;
+    }
+    // Grâces en entiers (R13/F3.4) : vibecast attend des secondes
+    // entières, l'UI affiche sans perte.
+    candidate.normalize_cast_graces();
+    candidate
+        .validate_cast_settings()
+        .map_err(ApiError::Invalid)?;
     {
         let mut config = state.config.write().await;
-        if let Some(enabled) = request.enabled {
-            config.cast_enabled = enabled;
-        }
-        if let Some(name) = request.device_name.as_deref() {
-            config.cast_device_name = name.trim().to_string();
-        }
-        if let Some(secs) = request.sender_grace_secs {
-            config.cast_sender_grace_secs = secs;
-        }
-        if let Some(secs) = request.media_grace_secs {
-            config.cast_media_grace_secs = secs;
-        }
-        if let Some(ids) = &request.dmr_app_ids {
-            config.cast_dmr_app_ids = ids.iter().map(|id| id.trim().to_string()).collect();
-        }
-        if let Some(alias_enabled) = request.alias_enabled {
-            config.cast_alias_enabled = alias_enabled;
-        }
+        config.cast_enabled = candidate.cast_enabled;
+        config.cast_device_name = candidate.cast_device_name.clone();
+        config.cast_sender_grace_secs = candidate.cast_sender_grace_secs;
+        config.cast_media_grace_secs = candidate.cast_media_grace_secs;
+        config.cast_dmr_app_ids = candidate.cast_dmr_app_ids.clone();
+        config.cast_alias_enabled = candidate.cast_alias_enabled;
         config
             .save(&state.config_path)
             .map_err(|err| ApiError::Persist(err.to_string()))?;

@@ -948,3 +948,23 @@ Cast (`--ytdl=no` + IPC `cast-*`, lancé sans `--really-quiet` donc
 invisible à la règle générique). Décision mainteneur : PDEATHSIG
 refusé — seul le nettoyage `stale.rs` (moindre risque pour les
 autres sources supervisées).
+
+**F3 — config/API/interface (R5, R11, R13, R9).** R5 : validation
+Cast centralisée dans `Config::validate_cast_settings` (grâces finies
+0–3600, ids 8 hex majuscules, pas de doublon, ≤ 16, port non nul),
+appelée par `validate()` (donc `PUT /api/config`) et par
+`PUT /api/cast` (plus de duplication, application à une copie
+candidate : rien n'écrit tant que la copie n'est pas saine). À la
+**lecture** d'une config existante, `sanitize_cast_settings` corrige
+en avertissant au lieu d'empêcher le démarrage. R11 : le volume Cast
+passe par `debounced_volume_worker` (audio) — un seul worker
+séquentiel (ordre des applications garanti, plus de spawn par valeur)
+et persistance regroupée 2 s après la dernière valeur d'une rafale
+(décision mainteneur : debounce 2 s). R13 : grâces normalisées en
+**entiers** côté API (`normalize_cast_graces`) — vibecast attend des
+secondes entières, l'UI affiche sans perte (`step="1"`). R9 : boucle
+d'attente du DAC extraite (`wait_camilla_target_with`, résolution
+injectable, testée à l'horloge virtuelle) et rattrapage borné au
+démarrage (5 essais / 30 s, arrêté si la config change, `detail`
+expose l'échec) — l'IHM ne croit plus camillaDSP activé quand le DAC
+n'est pas apparu.

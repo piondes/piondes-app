@@ -397,7 +397,12 @@ impl Config {
     /// détruire la seule copie récupérable.
     pub fn load_or_default(path: &Path) -> Self {
         match Self::load(path) {
-            Ok(config) => config,
+            Ok(mut config) => {
+                // R5 : une config existante invalide ne doit pas
+                // empêcher le démarrage — corriger en avertissant.
+                config.sanitize_cast_settings();
+                config
+            }
             Err(err) => {
                 if path.exists() {
                     let backup = Self::backup_path(path);
@@ -428,6 +433,109 @@ impl Config {
                 }
                 Self::default()
             }
+        }
+    }
+
+    /// Validation des réglages Cast (R5/F3.1) : grâces finies dans
+    /// [0, 3600], ids d'apps DMR strictement formés (8 hex
+    /// majuscules), sans doublon, au plus 16, port joueur non nul.
+    /// Refusée par `validate()` (écriture via l'API) et par
+    /// `POST /api/cast/settings` ; à la **lecture** d'un fichier
+    /// existant, `sanitize_cast_settings` corrige en silence au
+    /// lieu d'empêcher le démarrage.
+    pub fn validate_cast_settings(&self) -> Result<(), String> {
+        for (label, value) in [
+            ("cast_sender_grace_secs", self.cast_sender_grace_secs),
+            ("cast_media_grace_secs", self.cast_media_grace_secs),
+        ] {
+            if !value.is_finite() || !(0.0..=3600.0).contains(&value) {
+                return Err(format!("{label} doit être entre 0 et 3600 secondes"));
+            }
+        }
+        if self.cast_player_port == 0 {
+            return Err(String::from("cast_player_port doit être différent de zéro"));
+        }
+        if self.cast_dmr_app_ids.len() > 16 {
+            return Err(String::from(
+                "cast_dmr_app_ids ne peut pas dépasser 16 identifiants",
+            ));
+        }
+        for id in &self.cast_dmr_app_ids {
+            let id = id.trim();
+            if id.len() != 8
+                || !id
+                    .chars()
+                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_lowercase())
+            {
+                return Err(format!(
+                    "id d'app Cast invalide : {id:?} (8 caractères hexadécimaux majuscules attendus)"
+                ));
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        for id in &self.cast_dmr_app_ids {
+            if !seen.insert(id.trim()) {
+                return Err(format!("id d'app Cast en double : {id:?}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Normalise les grâces Cast en **entiers** (R13/F3.4) : les
+    /// options CLI de vibecast sont des secondes entières, une
+    /// décimale ferait échouer son lancement. L'API arrondit, l'UI
+    /// affiche donc sans perte (plus de `Math.round` silencieux qui
+    /// modifiait la valeur enregistrée).
+    pub fn normalize_cast_graces(&mut self) {
+        self.cast_sender_grace_secs = self.cast_sender_grace_secs.round();
+        self.cast_media_grace_secs = self.cast_media_grace_secs.round();
+    }
+
+    /// Correction à la lecture (R5/F3.1) : une config existante
+    /// invalide ne doit pas empêcher le démarrage — les valeurs
+    /// hors bornes repartent sur leurs défauts, les ids mal formés
+    /// sont filtrés (dédupliqués), avec un avertissement par
+    /// correction. Seule l'écriture via l'API refuse.
+    pub fn sanitize_cast_settings(&mut self) {
+        for (label, value, default) in [
+            (
+                "cast_sender_grace_secs",
+                &mut self.cast_sender_grace_secs,
+                default_cast_sender_grace_secs(),
+            ),
+            (
+                "cast_media_grace_secs",
+                &mut self.cast_media_grace_secs,
+                default_cast_media_grace_secs(),
+            ),
+        ] {
+            if !value.is_finite() || !(0.0..=3600.0).contains(value) {
+                tracing::warn!(value = %value, "config : {label} hors bornes — valeur par défaut restaurée à la lecture");
+                *value = default;
+            }
+        }
+        if self.cast_player_port == 0 {
+            tracing::warn!("config : cast_player_port nul — défaut restauré à la lecture");
+            self.cast_player_port = 8010;
+        }
+        let before = self.cast_dmr_app_ids.len();
+        let mut seen = std::collections::HashSet::new();
+        self.cast_dmr_app_ids.retain(|id| {
+            let id = id.trim();
+            seen.insert(id.to_string())
+                && id.len() == 8
+                && id
+                    .chars()
+                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_lowercase())
+        });
+        if self.cast_dmr_app_ids.len() > 16 {
+            tracing::warn!("config : cast_dmr_app_ids tronqué à 16 identifiants à la lecture");
+            self.cast_dmr_app_ids.truncate(16);
+        }
+        if self.cast_dmr_app_ids.len() != before {
+            tracing::warn!(
+                "config : cast_dmr_app_ids contient des identifiants invalides — filtrés à la lecture"
+            );
         }
     }
 
@@ -525,6 +633,7 @@ impl Config {
 
     /// Validation métier avant application d'une configuration soumise par l'API.
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_cast_settings()?;
         if self.http_port == 0 {
             return Err(String::from("http_port doit être différent de zéro"));
         }

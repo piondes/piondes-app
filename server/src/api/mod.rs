@@ -301,8 +301,12 @@ pub(crate) async fn put_config(
             }
         }
 
-        let new_config: Config = serde_json::from_value(serde_json::Value::Object(merged.clone()))
-            .map_err(|err| ApiError::Invalid(err.to_string()))?;
+        let mut new_config: Config =
+            serde_json::from_value(serde_json::Value::Object(merged.clone()))
+                .map_err(|err| ApiError::Invalid(err.to_string()))?;
+        // Grâces Cast en entiers (R13/F3.4) : vibecast attend des
+        // secondes entières.
+        new_config.normalize_cast_graces();
         new_config.validate().map_err(ApiError::Invalid)?;
 
         *config = new_config;
@@ -819,6 +823,108 @@ pub mod tests {
             .oneshot_put_json("/api/config", &serde_json::json!([1, 2]))
             .await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    /// R5/F3.2 : la validation des réglages Cast est centrale — la
+    /// route dédiée ET la fusion générique refusent les mêmes
+    /// valeurs invalides.
+    #[tokio::test]
+    async fn cast_settings_refuse_les_valeurs_invalides() {
+        let state = test_state();
+        let app = router(state.clone());
+        // Id en minuscules, id trop court, grâce négative, grâce au
+        // delà de la borne : chaque requête est refusée sans rien
+        // écrire.
+        for payload in [
+            serde_json::json!({"dmr_app_ids": ["0a236dd3"]}),
+            serde_json::json!({"dmr_app_ids": ["0A236DD"]}),
+            serde_json::json!({"sender_grace_secs": -1.0}),
+            serde_json::json!({"media_grace_secs": 3601.0}),
+            serde_json::json!({"dmr_app_ids": ["0A236DD3", "0A236DD3"]}),
+        ] {
+            let response = app.clone().oneshot_put_json("/api/cast", &payload).await;
+            assert_eq!(
+                response.status(),
+                StatusCode::BAD_REQUEST,
+                "attendu 400 pour {payload}"
+            );
+        }
+        // Rien n'a été écrit : la config garde ses valeurs.
+        let config = state.config.read().await;
+        assert!(config.cast_dmr_app_ids.is_empty());
+        assert_eq!(config.cast_sender_grace_secs, 10.0);
+        drop(config);
+        let _ = std::fs::remove_file(&state.config_path);
+    }
+
+    #[tokio::test]
+    async fn cast_settings_persiste_les_valeurs_valides() {
+        let state = test_state();
+        let app = router(state.clone());
+        let response = app
+            .oneshot_put_json(
+                "/api/cast",
+                &serde_json::json!({
+                    "dmr_app_ids": ["0A236DD3", "7A6D1924"],
+                    "sender_grace_secs": 12.5,
+                    "media_grace_secs": 130.0,
+                }),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let config = state.config.read().await;
+        assert_eq!(
+            config.cast_dmr_app_ids,
+            vec!["0A236DD3".to_string(), "7A6D1924".to_string()]
+        );
+        // R13 : arrondi à l'entier (12.5 → 13), sans perte côté UI.
+        assert_eq!(config.cast_sender_grace_secs, 13.0);
+        assert_eq!(config.cast_media_grace_secs, 130.0);
+        drop(config);
+        // Persisté sur disque.
+        let reloaded = Config::load(&state.config_path).expect("rechargement du fichier");
+        assert_eq!(reloaded.cast_sender_grace_secs, 13.0);
+        let _ = std::fs::remove_file(&state.config_path);
+    }
+
+    /// R5/F3.2 : `PUT /api/config` (fusion générique) refuse aussi un
+    /// réglage Cast invalide — l'ancienne garantie ne portait que sur
+    /// la route dédiée.
+    #[tokio::test]
+    async fn put_config_refuse_les_reglages_cast_invalides() {
+        let state = test_state();
+        let app = router(state.clone());
+        let response = app
+            .clone()
+            .oneshot_put_json(
+                "/api/config",
+                &serde_json::json!({
+                    "cast_dmr_app_ids": ["0a236dd3"]
+                }),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let response = app
+            .clone()
+            .oneshot_put_json(
+                "/api/config",
+                &serde_json::json!({
+                    "cast_sender_grace_secs": 9999.0
+                }),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        // Valide : accepté et persisté.
+        let response = app
+            .oneshot_put_json(
+                "/api/config",
+                &serde_json::json!({
+                    "cast_dmr_app_ids": ["0A236DD3"]
+                }),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let _ = std::fs::remove_file(&state.config_path);
     }
 
     #[tokio::test]
