@@ -104,6 +104,26 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         config_path.clone(),
         event_tx.clone(),
     ));
+    // Service SSDP partagé (U1.1, socket unique 1900) : créé si le FSAPI
+    // ou le renderer UPnP en a besoin ; les annonceurs s'y enregistrent.
+    let mut ssdp_handle: Option<ssdp::SsdpHandle> = None;
+    {
+        let (fsapi_enabled, upnp_enabled) = {
+            let config = config.read().await;
+            (config.fsapi_enabled, config.upnp_enabled)
+        };
+        if fsapi_enabled || upnp_enabled {
+            ssdp_handle = Some(ssdp::spawn());
+        }
+    }
+    // Source UPnP/DLNA (renderer MediaRenderer:1) : serveur HTTP + SOAP
+    // + mpv, découvrable par les control points du LAN.
+    let upnp = sources::upnp::UpnpManager::new(
+        config.clone(),
+        config_path.clone(),
+        event_tx.clone(),
+        ssdp_handle.clone().unwrap_or_else(ssdp::spawn),
+    );
     let camilla = Arc::new(dsp::camilla::CamillaManager::new(
         config.clone(),
         config_path
@@ -168,6 +188,7 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         multiroom.clone(),
         podcasts.clone(),
         cast.clone(),
+        upnp.clone(),
         event_tx.clone(),
     );
     let alarm = Arc::new(alarm::AlarmManager::new(
@@ -219,6 +240,7 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         discovery: std::sync::Arc::new(discovery::DiscoveryCache::new()),
         airplay,
         cast,
+        upnp,
         alarm,
         coordinator,
         podcasts,
@@ -256,6 +278,29 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         tokio::spawn(async move {
             cast.watch().await;
         });
+    }
+
+    // UPnP : application des réglages (serveur HTTP + annonce SSDP) et
+    // boucle de surveillance (fin de fichier => STOPPED, jamais
+    // PLAYING sans lecteur vivant).
+    {
+        let upnp = state.upnp.clone();
+        upnp.apply().await;
+        tokio::spawn(async move {
+            upnp.watch().await;
+        });
+    }
+
+    // Exclusivité des sources, côté UPnP : quand un control point lance
+    // la lecture, les autres sources sont coupées — via le coordinateur.
+    {
+        let coordinator = state.coordinator.clone();
+        state
+            .upnp
+            .set_streaming_started_hook(Arc::new(move || {
+                coordinator.notify_active(SourceKind::Upnp);
+            }))
+            .await;
     }
 
     // Réveils et sleep timer : l'ordonnanceur dort jusqu'à la prochaine
@@ -333,6 +378,9 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         // `tokio::spawn` par valeur écrivait config.toml + .bak
         // jusqu'à 10×/s pendant un glissement, sans garantie d'ordre.
         let (volume_tx, volume_rx) = tokio::sync::mpsc::unbounded_channel::<(u8, bool)>();
+        // Clone pour le hook UPnP (le sender est clonable, le worker
+        // est unique : même file, même persistance différée).
+        let volume_tx_upnp = volume_tx.clone();
         {
             let config = config.clone();
             let config_path = config_path.clone();
@@ -402,6 +450,16 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 let _ = volume_tx.send((percent, muted));
             }))
             .await;
+        // Volume UPnP (SetVolume/SetMute du RenderingControl, décision
+        // D9) : même worker que le volume Cast — volume global, cible
+        // DAC, persistance différée. Le slider de BubbleUPnP pilote le
+        // même volume que l'IHM et FSAPI.
+        state
+            .upnp
+            .set_volume_hook(Arc::new(move |percent, muted| {
+                let _ = volume_tx_upnp.send((percent, muted));
+            }))
+            .await;
     }
 
     // Exclusivité des sources, côté Spotify : quand Soloist passe en lecture
@@ -443,11 +501,9 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     // serveur ne doit pas tomber si le port est indisponible (ex. le
     // sysctl d'install.sh pas encore appliqué) : l'UI web reste active.
     //
-    // Poignée du service SSDP partagé (socket unique sur 1900) : gardée
-    // vivante jusqu'à la fin de `main`, sinon le service s'arrêterait
-    // (byebye général) dès la sortie du bloc FSAPI. Le renderer UPnP
-    // (U2 de `plans/UPNP_PLAN.md`) enregistrera son annonceur ici.
-    let mut ssdp_handle: Option<ssdp::SsdpHandle> = None;
+    // Poignée du service SSDP partagé (socket unique sur 1900) : créée
+    // avant les managers si nécessaire (FSAPI ou UPnP activé) — le bloc
+    // FSAPI réutilise la même poignée.
     {
         let (fsapi_enabled, fsapi_port, room, web_port) = {
             let config = state.config.read().await;

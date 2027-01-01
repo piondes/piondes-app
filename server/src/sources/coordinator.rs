@@ -47,7 +47,7 @@ use crate::api::ws::Event;
 use crate::sources::{
     airplay::AirplayManager, bluetooth::BluetoothManager, cast::CastManager, dab::DabManager,
     fm::FmManager, podcast::PodcastManager, radio::RadioManager, snapcast::MultiroomManager,
-    spotify::SpotifyManager, SourceKind,
+    spotify::SpotifyManager, upnp::UpnpManager, SourceKind,
 };
 
 use super::dab::DabError;
@@ -287,6 +287,7 @@ struct Managers {
     multiroom: Arc<MultiroomManager>,
     podcast: Arc<PodcastManager>,
     cast: Arc<CastManager>,
+    upnp: Arc<UpnpManager>,
 }
 
 /// Orchestrateur : bout d'envoi vers l'acteur + état partagé en lecture.
@@ -308,6 +309,7 @@ impl SourceCoordinator {
         multiroom: Arc<MultiroomManager>,
         podcast: Arc<PodcastManager>,
         cast: Arc<CastManager>,
+        upnp: Arc<UpnpManager>,
         events: tokio::sync::broadcast::Sender<Event>,
     ) -> Arc<Self> {
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -322,6 +324,7 @@ impl SourceCoordinator {
             multiroom,
             podcast,
             cast,
+            upnp,
         };
         tokio::spawn({
             let shared = Arc::clone(&shared);
@@ -407,6 +410,9 @@ async fn stop_others(managers: &Managers, active: SourceKind) {
     }
     if active != SourceKind::Cast {
         managers.cast.stop_playback().await;
+    }
+    if active != SourceKind::Upnp {
+        managers.upnp.stop_playback().await;
     }
     if active != SourceKind::Podcast {
         managers.podcast.stop_playback().await;
@@ -497,6 +503,13 @@ async fn execute_op(managers: &Managers, op: &SourceOp) -> Result<SourceResult, 
             managers.cast.stop_playback().await;
             Ok(SourceResult::Ack)
         }
+        SourceOp::Stop(SourceKind::Upnp) => {
+            // Le lecteur meurt mais le renderer RESTE découvrable
+            // (serveur HTTP + annonce SSDP — différence assumée avec
+            // AirPlay qui redémarre son processus).
+            managers.upnp.stop_playback().await;
+            Ok(SourceResult::Ack)
+        }
         SourceOp::Standby => {
             // Mise en veille : tout est coupé, Spotify en pause
             // (reprenable), multiroom stoppé — sémantique identique à
@@ -509,6 +522,7 @@ async fn execute_op(managers: &Managers, op: &SourceOp) -> Result<SourceResult, 
             managers.airplay.stop_playback().await;
             managers.podcast.stop_playback().await;
             managers.cast.stop_playback().await;
+            managers.upnp.stop_playback().await;
             managers.multiroom.stop().await;
             Ok(SourceResult::Ack)
         }
@@ -707,6 +721,16 @@ async fn actual_state(managers: &Managers, kind: SourceKind) -> Actual {
                 Actual::Idle
             }
         }
+        SourceKind::Upnp => {
+            if matches!(
+                managers.upnp.status().await.transport.as_str(),
+                "PLAYING" | "PAUSED_PLAYBACK" | "TRANSITIONING"
+            ) {
+                Actual::Playing
+            } else {
+                Actual::Idle
+            }
+        }
     }
 }
 
@@ -849,12 +873,19 @@ mod tests {
             events.clone(),
         ));
         let podcast = Arc::new(crate::sources::podcast::PodcastManager::new(
-            config,
+            config.clone(),
             path("podcast"),
             events.clone(),
         ));
+        let upnp = Arc::new(crate::sources::upnp::UpnpManager::with_player(
+            config,
+            path("upnp"),
+            events.clone(),
+            crate::ssdp::spawn(),
+            Box::new(crate::sources::upnp::tests::FakePlayer::default()),
+        ));
         let coordinator = SourceCoordinator::new(
-            dab, fm, spotify, radio, bluetooth, airplay, multiroom, podcast, cast, events,
+            dab, fm, spotify, radio, bluetooth, airplay, multiroom, podcast, cast, upnp, events,
         );
         (coordinator, rx)
     }

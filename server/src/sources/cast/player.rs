@@ -11,7 +11,7 @@
 //! réponses corrélées par `request_id`, chaque commande bornée par une
 //! échéance) — comportement inchangé, cf. plans/UPNP_PLAN.md.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use tokio::sync::Mutex;
 
@@ -93,7 +93,7 @@ impl CastPlayer {
         self.stop().await;
         // Socket IPC hors /tmp : $XDG_RUNTIME_DIR (0700, par utilisateur),
         // repli temporaire si indisponible ou non créable.
-        let socket_path = match ipc_socket_dir() {
+        let socket_path = match crate::sources::mpv_ipc::socket_dir() {
             Ok(dir) => dir.join(format!(
                 "cast-{}.{}.sock",
                 std::process::id(),
@@ -207,45 +207,6 @@ impl CastPlayer {
         };
         channel.observed(|state| state.eof_reached)
     }
-}
-
-/// Répertoire des sockets IPC de Cast : `$XDG_RUNTIME_DIR/piondes`,
-/// créé en 0700 (le repli est la racine du répertoire temporaire,
-/// renvoyée en `Err` pour rester contrôlé par l'appelant).
-fn ipc_socket_dir() -> Result<PathBuf, PathBuf> {
-    let base = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    let dir = base.join("piondes");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-        let create = std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir);
-        let create = if create.is_err() && dir.is_dir() {
-            Ok(())
-        } else {
-            create
-        };
-        if create.is_ok() {
-            let mode = std::fs::metadata(&dir)
-                .map(|meta| meta.permissions().mode())
-                .unwrap_or(0o700);
-            if mode & 0o777 != 0o700 {
-                let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-            }
-            return Ok(dir);
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        if std::fs::create_dir_all(&dir).is_ok() {
-            return Ok(dir);
-        }
-    }
-    Err(std::env::temp_dir())
 }
 
 /// Nombre maximum d'en-têtes HTTP transmis à mpv, et taille maximale
@@ -378,6 +339,7 @@ static PLAY_COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicU
 mod tests {
     use super::*;
     use crate::sources::mpv_ipc::test_support::temp_socket;
+    use std::path::PathBuf;
     use std::time::Duration;
 
     #[test]
