@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 /// nouvelle version publiée). Le suffixe « -dmrN » distingue la build
 /// piondes (patch Default Media Receiver + apps tierces + file, cf.
 /// install/vibecast/vibecast-dmr.patch) du tag amont.
-pub const VIBECAST_VERSION: &str = "0.2.2-dmr15";
+pub const VIBECAST_VERSION: &str = "0.2.2-dmr16";
 
 /// Version minimale qui accepte les réglages du récepteur (grâces,
 /// ids DMR, alias — options CLI du patch dmr11). Un binaire plus
@@ -48,15 +48,15 @@ const RELEASE_BASE: &str = "https://github.com/piondes/piondes-app/releases/down
 pub const VIBECAST_SHA256: &[(&str, &str)] = &[
     (
         "aarch64",
-        "d67c5e4364eb446510ac729e63a1b7ae7d8fcf6ee36185714f1e85666a571fcd",
+        "efc8cb24f635a12acc0cc6ccb6fcacdf501791bea0a082cbb76fdd4b9dcbefca",
     ),
     (
         "armv7",
-        "e2942f4ae5304f212a69c83dab2353f825c09d1f7e494c0566123ad7add84b16",
+        "71da826164ee5a97e7bbe6ef727a87fdfbc309b5d25c32cdcf35dfc58bb55c4c",
     ),
     (
         "x86_64",
-        "1933e964af953e558ceedd9239b9a3469a5e7667d93995ff3f09f6c82e1a0583",
+        "088ab75bef698a2f5bd80c129789ac2a3d93f65138406ecf34d89b858399a83b",
     ),
 ];
 

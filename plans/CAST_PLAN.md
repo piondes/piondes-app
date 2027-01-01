@@ -1166,3 +1166,130 @@ Tests : `update_decision_couvre_tous_les_cas`,
 - **F6.3.6** : `plans/CAST_REVIEW_FIXES_PLAN.md` — cases F0-F5
   cochées, F2.7 « refusé (décision mainteneur) », F5.5 « en attente
   d'accord », renvoi vers `plans/CAST_F6_PLAN.md` et cette section.
+
+## §31. Régression 0.7.22 : LOAD_FAILED (F6.1.6) — constat, A/B, correctif (1er janv.)
+
+**Symptôme** (mainteneur, YTM uniquement, « parfois ») : la piste va
+directement à sa fin puis s'arrête ; rechargement de la même piste
+sans son ; piste suivante manuelle OK. Pas reproduit avec Radio
+France/podcasts. Impression (non confirmée) d'une corrélation avec
+le profil choisi (« speaker » vs primaire) — impossible côté
+piondes/vibecast : l'alias publie le même device id, mêmes
+capacités, même certificat (patch 0017) ; si l'effet existe, il
+est côté app.
+
+**Diff comportemental exact 0.7.21 → 0.7.22** (chemin de lecture,
+hors tests) : (1) verrou de lancement dans `CastPlayer::play`
+(F6.1.3) ; (2) re-test de génération post-`play()` avec retour
+anticipé (F6.1.3) ; (3) rapport `error LOAD_FAILED` au sender sur
+échec de lancement (F6.1.6). Les branches IDLE/eof de
+`report_tick`, le parking pause/seek et le stop-au-préchauffage
+sont identiques entre les deux versions.
+
+**A/B terrain** (vibecast 0.2.2-dmr15 partout) :
+- Cuisine .38 : 0.7.21 → aucun problème ; 0.7.22 → bug.
+- Salon (moodesalon) : build 0.7.22 **sans F6.1.6** (branche
+  `diag/cast-no-loadfailed`, sha256 3d3080fba0144445…) → « tout se
+  passe bien » (mainteneur).
+- Verdict : F6.1.6 est la cause.
+
+**Mécanisme** : tout échec de `play()` — même transitoire (socket
+IPC > 5 s, URL googlevideo refusée) — partait en LOAD_FAILED ; YTM
+marque la piste finie et l'expérience casse. Avant F6, l'échec
+était silencieux (clear_session seule) et le sender gardait son
+état.
+
+**Correctif** (PR « retirer le rapport LOAD_FAILED ») : retour au
+comportement silencieux — échec journalisé en WARN, session
+libérée, rien d'envoyé au sender. G3 (PLAYING éternel si mpv ne
+démarre pas) redevient une limite assumée ; toute reprise doit
+éviter d'émettre un `error` sur un échec possiblement transitoire.
+
+**Leçon** : les correctifs d'un plan de revue peuvent créer des
+régressions de protocole invisibles aux tests (le pont mocké ne
+voit pas comment un sender réel réagit à un message légal) —
+valider sur le terrain avant release, et privilégier le silence
+sur les erreurs dont la permanence n'est pas prouvée.
+
+## §32. Grayjay : pause/stop ignorés — `mediaSessionId` en chaîne (1er janv., dmr15)
+
+**Symptôme** (Cuisine .38, 0.7.21, vibecast dmr15) : cast depuis
+GrayJay — le son marche (load OK), mais pause/play/stop/seek sans
+effet. YTM, Podcast Addict et Radio France fonctionnent.
+
+**Preuve** (trace RUST_LOG=trace, payloads Cast journalisés) :
+GrayJay envoie sur `urn:x-cast:com.google.cast.media` :
+- `{"type":"PAUSE","mediaSessionId":"2","requestId":37}` — id en **chaîne** ;
+- `{"type":"STOP","mediaSessionId":"4",...}` — id en chaîne ;
+- `{"type":"GET_STATUS","mediaSessionId":2,...}` — id en **nombre**.
+
+vibecast (`hub.rs::handle_media`) désérialise via
+`serde_json::from_value::<MediaRequest>` ; les requêtes de
+transport (`Play/Pause/Seek/MediaStop/MediaSetVolume/QueueUpdate`)
+déclarent `media_session_id: i64` — l'échec produit une réponse
+« Invalid media request » et **jette la commande**. GrayJay ignore
+cette réponse : rien ne se passe. Le LOAD n'a pas de
+`mediaSessionId` → il passe ; d'où « son OK, transport KO ».
+
+**Correctif** : patch `0020-dmr-mediasession-string` (série v2) —
+désérialiseurs `string_or_i64` / `string_or_opt_i64` sur les 7
+champs `media_session_id` des requêtes entrantes (nombre, chaîne
+numérique, null) ; chaîne non numérique toujours refusée. Tests :
+transport en chaîne/nombre, optionnels chaîne/null, refus « abc ».
+Série 0001→0020 vérifiée sur clone vierge du tag v0.2.2 ;
+`cargo test --workspace` : 318 tests verts.
+
+Déploiement : release vibecast `0.2.2-dmr16` (accord mainteneur
+requis), puis bump `VIBECAST_VERSION` + empreintes côté piondes.
+Candidat évident à une remontée amont — tolérance générique et
+sans risque pour les senders conformes.
+
+**Volume (suite du §32, même session de test)** : après le
+correctif 0020 (pause/stop OK), le curseur de volume GrayJay
+restait sans effet. Trace : SET_VOLUME sur le namespace receiver —
+`{"volume":{"level":0.472,"muted":null},"requestId":45}` — puis
+**rien** : ni forward au pont, ni RECEIVER_STATUS. Cause :
+`Patch<T>` (vibecast) rejette le `null` explicite par conception
+(« an explicit JSON null is rejected »), et GrayJay sérialise
+`muted` à `null`. Toute la `SetVolumeRequest` échouait — receiver
+**et** média (même `VolumeUpdate`). Correctif : patch
+`0021-dmr-volume-null-tolerant` — helper `patch::nullable` (null →
+`Missing`, valeur du mauvais type toujours refusée) sur les 4
+champs de `VolumeUpdate` ; le test amont
+`set_volume_rejects_explicit_null_for_non_nullable_field` est
+retourné en `set_volume_treats_explicit_null_as_omitted`.
+Workspace patché (0001-0021) : 320 tests verts, clippy 0, fmt OK ;
+série vérifiée sur clone vierge.
+## §33. GrayJay : scrub rapide fige le flux — debounce des seeks + watchdog de gel (1er janv.)
+
+**Symptôme** (Cuisine .38, dmr16) : après un scrub rapide dans
+GrayJay, la lecture se fige — position gelée à ~2043/4901, état
+« PLAYING », sans erreur, indéfiniment.
+
+**Preuve** (trace) : le scrub = **une rafale de ~30 SEEK** (un par
+image de drag, 213 s → 2048 s), tous bien transmis (correctif 0020).
+Chaque seek force mpv à re-demander les segments DASH au
+mini-serveur HTTP de GrayJay (`192.168.1.76:40569`) — le proxy de
+l'app sature et ne répond plus ; mpv bufferise à l'infini en
+« PLAYING ». Le sender attend pour toujours.
+
+**Correctifs côté piondes** (le proxy de l'app n'est pas sous notre
+contrôle) :
+- **S-debounce** : les seeks directs (lecture en cours) sont
+  regroupés — seul le dernier part à mpv après 500 ms d'accalmie,
+  gardé par génération (un seek d'une piste remplacée
+  entre-temps ne s'applique pas à la nouvelle). Les seeks pendant
+  un lancement en vol restent mémorisés (le dernier gagne) sans
+  délai.
+- **S-stall (watchdog)** : position figée ≥ 15 s en lecture (mpv
+  vivant, pas en pause, pas eof, pas de lancement en vol) →
+  relance de mpv sur le même flux (URL + en-têtes stockés à
+  chaque `load`) à la position figée ; au plus 3 relances
+  consécutives sans progression, compteur remis à zéro dès que la
+  position avance. Échec de relance silencieux (leçon §31 :
+  jamais d'`error` au sender sur un échec possiblement
+  transitoire).
+
+Tests : rafale de 50 seeks → 1 seul au lecteur ; parking pendant
+fenêtre ; seek périmé non appliqué ; StallTracker pur (échéance,
+budget, remise à zéro, pause). 369 tests verts, clippy 0, fmt OK.
