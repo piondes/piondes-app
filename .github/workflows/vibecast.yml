@@ -33,7 +33,7 @@ on:
       version:
         description: "Version de la release (ex. 0.2.2-dmrN)"
         required: true
-        default: "0.2.2-dmr14"
+        default: "0.2.2-dmr15"
       upstream_version:
         description: "Tag amont vibecast à compiler (ex. 0.2.2)"
         required: true
