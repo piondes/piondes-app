@@ -216,6 +216,8 @@ export interface CastStatus {
   media_grace_secs: number
   dmr_app_ids: string[]
   alias_enabled: boolean
+  installed_version: string | null
+  expected_version: string
   detail: string | null
 }
 

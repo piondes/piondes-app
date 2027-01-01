@@ -106,6 +106,33 @@ export default {
     certsExpired: 'The device certificate expired: apps will reject the device. Renew the bundle.',
     announcedAs: 'Announced on the network as',
     stop: 'Stop',
+    disabled: 'Cast source disabled.',
+    devices: {
+      title: 'Devices announced on the network',
+      detail:
+        'PiOndes shows up under two profiles: both point at the same receiver, only the device class differs (some apps filter on it). "{name}" below is the machine name when none is configured.',
+      host: 'machine name',
+      primary: '"{name}" — audio speaker profile: YouTube Music, Podcast Addict, Chrome tab casting.',
+      alias:
+        '"{name} speaker" — full profile: apps that ignore audio-only speakers (Radio France) list this one.',
+    },
+    advanced: {
+      title: 'Advanced settings',
+      hint: 'Receiver settings (reconnection graces, DMR apps, alias). The daemon may restart to apply them.',
+      alias: 'Also announce the "speaker" profile',
+      aliasHint:
+        'Full (video) profile published alongside the primary one: required by apps that filter out audio-only speaker devices (Radio France).',
+      senderGrace: 'Sender grace (s)',
+      mediaGrace: 'Media apps grace (s)',
+      dmrIds: 'Extra DMR app ids (8-char hex, comma separated)',
+      dmrIdsPlaceholder: '(e.g. 0A236DD3, 7A6D1924)',
+      idError: 'Invalid ids: each must be eight uppercase hex characters.',
+    },
+    version: {
+      current: 'vibecast {version} — up to date',
+      outdated: 'vibecast {installed} installed — {expected} expected',
+      hint: 'The update applies automatically at the next server start; the install button below applies it immediately.',
+    },
     certs: {
       title: 'Device certificates',
       missing: 'No certs.json imported — Google Cast authentication requires one (see CAST_CERTS.md in the repository).',
