@@ -24,6 +24,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/cast/install", post(cast_install))
         .route("/api/cast/stop", post(cast_stop))
         .route("/api/cast/certs", post(cast_certs_import))
+        .route("/api/cast/manifest/{name}", get(cast_manifest))
         .layer(DefaultBodyLimit::max(MAX_CERTS_BYTES))
 }
 
@@ -35,6 +36,24 @@ pub fn routes() -> Router<AppState> {
 )]
 pub(crate) async fn cast_status(State(state): State<AppState>) -> Json<CastStatus> {
     Json(state.cast.status().await)
+}
+
+/// Manifest DASH réécrit audio seul (§34/§35) : mpv joue cette URL à
+/// la place de celle du pont vibecast. Route interne — pas de
+/// documentation OpenAPI (le jeton change à chaque flux) ; 404 dès
+/// que le flux courant change ou que la session cesse.
+pub(crate) async fn cast_manifest(
+    State(state): State<AppState>,
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> axum::response::Response {
+    use axum::http::{header, StatusCode};
+    use axum::response::IntoResponse;
+    match state.cast.rewritten_manifest(&name).await {
+        Some(content) => {
+            ([(header::CONTENT_TYPE, "application/dash+xml")], content).into_response()
+        }
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 #[derive(Deserialize, ToSchema)]
