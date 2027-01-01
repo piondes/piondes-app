@@ -121,6 +121,7 @@ fn root_folders(kind: SourceKind) -> &'static [&'static str] {
     match kind {
         SourceKind::Dab => &["Favoris", "Tous les services"],
         SourceKind::Radio => &["Favoris", "Toutes les stations"],
+        SourceKind::Fm => &["Favoris"],
         _ => &[],
     }
 }
@@ -137,6 +138,11 @@ enum NavPlayable {
         name: String,
         channel: String,
         sid: String,
+    },
+    /// Preset FM : l'accord EST la lecture.
+    Frequency {
+        name: String,
+        freq_mhz: f64,
     },
 }
 
@@ -215,6 +221,21 @@ async fn nav_items(state: &FsapiState) -> Vec<NavEntry> {
                     .collect(),
             }
         }
+        // FM : un seul niveau, les presets (l'accord EST la lecture,
+        // pas de liste de services intermédiaire comme en DAB+).
+        SourceKind::Fm => state
+            .app
+            .fm
+            .presets()
+            .await
+            .into_iter()
+            .map(|preset| {
+                NavEntry::Playable(NavPlayable::Frequency {
+                    name: preset.name,
+                    freq_mhz: preset.freq_mhz,
+                })
+            })
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -224,6 +245,7 @@ impl NavPlayable {
         match self {
             Self::Station { name, .. } => name,
             Self::Service { name, .. } => name,
+            Self::Frequency { name, .. } => name,
         }
     }
 }
@@ -774,11 +796,13 @@ fn mode_key(kind: SourceKind) -> u32 {
     match kind {
         SourceKind::Radio => 0,
         SourceKind::Spotify => 1,
-        // La FM est portée par le mode DAB d'UNDOK (même récepteur
-        // RTL-SDR) : l'état de lecture et les infos RDS restent
-        // justes ; la navigation dédiée (presets FM) viendra plus tard.
-        SourceKind::Dab | SourceKind::Fm => 2,
+        SourceKind::Dab => 2,
         SourceKind::Bluetooth | SourceKind::Multiroom => 3,
+        // Mode maison « FM » (comme AirPlay : UNDOK affiche les modes
+        // que nous annonçons) : la FM a ses favoris dans le menu
+        // Parcourir et son preset — le dongle RTL-SDR partagé avec le
+        // DAB+ reste géré par le coordinateur (exclusivité).
+        SourceKind::Fm => 5,
         // Cast est porté par le mode MP, comme AirPlay : UNDOK n'a pas
         // de mode Cast dédié, mais le statut de lecture et le titre
         // restent justes via `MP`.
@@ -793,6 +817,7 @@ fn mode_kind(key: u32) -> Option<SourceKind> {
         2 => Some(SourceKind::Dab),
         3 => Some(SourceKind::Bluetooth),
         4 => Some(SourceKind::Airplay),
+        5 => Some(SourceKind::Fm),
         _ => None,
     }
 }
@@ -1313,6 +1338,19 @@ async fn select_preset(state: &FsapiState, key: &str) {
                 }
             }
         }
+        SourceKind::Fm => {
+            let preset = state.app.fm.presets().await.get(key).cloned();
+            if let Some(preset) = preset {
+                let op = SourceOp::FmStart {
+                    freq_mhz: Some(preset.freq_mhz),
+                };
+                if let Err(err) = state.app.coordinator.transition(op).await {
+                    tracing::warn!(error = %err, "FSAPI : preset FM non joué");
+                } else {
+                    tracing::info!(name = %preset.name, "FSAPI : preset FM joué");
+                }
+            }
+        }
         SourceKind::Radio => {
             let station = {
                 let config = state.app.config.read().await;
@@ -1381,6 +1419,16 @@ async fn select_nav_item(state: &FsapiState, value: &str) {
                 tracing::warn!(error = %err, "FSAPI : service DAB non joué");
             } else {
                 tracing::info!(name = %name, "FSAPI : service DAB joué (navigation)");
+            }
+        }
+        NavPlayable::Frequency { name, freq_mhz } => {
+            let op = SourceOp::FmStart {
+                freq_mhz: Some(*freq_mhz),
+            };
+            if let Err(err) = state.app.coordinator.transition(op).await {
+                tracing::warn!(error = %err, "FSAPI : preset FM non joué");
+            } else {
+                tracing::info!(name = %name, "FSAPI : preset FM joué (navigation)");
             }
         }
     }
@@ -1455,6 +1503,19 @@ async fn list_items(state: &FsapiState, node: &str) -> Option<Vec<String>> {
                     ("id", NodeValue::C8(String::from("AirPlay"))),
                     ("selectable", NodeValue::U8(1)),
                     ("label", NodeValue::C8(String::from("AirPlay"))),
+                    ("streamable", NodeValue::U8(1)),
+                    ("modetype", NodeValue::U8(1)),
+                ],
+            ),
+            item(
+                5,
+                &[
+                    // FM : mode maison (même mécanique qu'AirPlay) —
+                    // la FM a ses favoris dans Parcourir et ses
+                    // presets ; le mode DAB+ reste distinct.
+                    ("id", NodeValue::C8(String::from("FM"))),
+                    ("selectable", NodeValue::U8(1)),
+                    ("label", NodeValue::C8(String::from("FM"))),
                     ("streamable", NodeValue::U8(1)),
                     ("modetype", NodeValue::U8(1)),
                 ],
@@ -1567,6 +1628,7 @@ mod tests {
             SourceKind::Dab,
             SourceKind::Bluetooth,
             SourceKind::Airplay,
+            SourceKind::Fm,
         ] {
             let key = mode_key(kind);
             assert_eq!(mode_kind(key), Some(kind));
@@ -1789,6 +1851,55 @@ mod tests {
             node_value(&state, "netRemote.nav.numItems").await,
             Some(NodeValue::I32(2))
         );
+    }
+
+    /// Mode FM dédié (mode maison, clé 5) : racine « Favoris »,
+    /// presets exposés, sélection = accord-lecture (`FmStart`).
+    #[tokio::test]
+    async fn navigation_fm() {
+        let app = crate::api::tests::test_state();
+        {
+            let mut config = app.config.write().await;
+            config.active_source = SourceKind::Fm;
+            config.fm_presets = vec![
+                crate::sources::fm::FmPreset {
+                    name: String::from("FIP"),
+                    freq_mhz: 105.7,
+                },
+                crate::sources::fm::FmPreset {
+                    name: String::from("France Musique"),
+                    freq_mhz: 91.7,
+                },
+            ];
+        }
+        let state = FsapiState {
+            app: app.clone(),
+            shared: Arc::new(FsapiShared::default()),
+            port: 80,
+        };
+        // Le mode de la FM est dédié (plus porté par DAB+).
+        assert_eq!(mode_key(SourceKind::Fm), 5);
+        assert_eq!(mode_kind(5), Some(SourceKind::Fm));
+        // La liste des modes exposée contient l'entrée FM.
+        let modes = list_items(&state, "netRemote.sys.caps.validModes")
+            .await
+            .unwrap();
+        assert_eq!(modes.len(), 6, "cinq modes + FM : {modes:?}");
+        assert!(
+            modes.iter().any(|m| m.contains(">FM<")),
+            "l'entrée FM est annoncée : {modes:?}"
+        );
+        set_node(&state, "netRemote.nav.state", Some("1")).await;
+        // Racine : un seul dossier, les favoris FM.
+        let root = list_items(&state, "netRemote.nav.list").await.unwrap();
+        assert_eq!(root.len(), 1);
+        assert!(root[0].contains("Favoris"));
+        // Favoris : les deux presets persistés.
+        set_node(&state, "netRemote.nav.action.navigate", Some("0")).await;
+        let favorites = list_items(&state, "netRemote.nav.list").await.unwrap();
+        assert_eq!(favorites.len(), 2);
+        assert!(favorites[0].contains("FIP"));
+        assert!(favorites[1].contains("France Musique"));
     }
 
     #[tokio::test]
