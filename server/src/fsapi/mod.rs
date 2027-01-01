@@ -782,7 +782,7 @@ fn mode_key(kind: SourceKind) -> u32 {
         // Cast est porté par le mode MP, comme AirPlay : UNDOK n'a pas
         // de mode Cast dédié, mais le statut de lecture et le titre
         // restent justes via `MP`.
-        SourceKind::Airplay | SourceKind::Podcast | SourceKind::Cast => 4,
+        SourceKind::Airplay | SourceKind::Podcast | SourceKind::Cast | SourceKind::Upnp => 4,
     }
 }
 
@@ -823,6 +823,15 @@ async fn play_status(state: &FsapiState) -> u8 {
         }
         SourceKind::Multiroom => u8::from(state.app.multiroom.status().await.receiving) * 2,
         SourceKind::Airplay => u8::from(state.app.airplay.status().await.streaming) * 2,
+        SourceKind::Upnp => {
+            let status = state.app.upnp.status().await;
+            match status.transport.as_str() {
+                "PLAYING" => 2,
+                "PAUSED_PLAYBACK" => 3,
+                "TRANSITIONING" => 1,
+                _ => 0,
+            }
+        }
         SourceKind::Cast => {
             let status = state.app.cast.status().await;
             match status
@@ -1004,6 +1013,7 @@ async fn node_value(state: &FsapiState, node: &str) -> Option<NodeValue> {
                     .await
                     .episode
                     .map(|episode| episode.episode.title),
+                SourceKind::Upnp => state.app.upnp.status().await.title,
                 SourceKind::Cast => state
                     .app
                     .cast

@@ -14,6 +14,7 @@ pub mod radio;
 pub mod spotify;
 pub mod system;
 pub mod update;
+pub mod upnp;
 pub mod ws;
 
 use std::{path::PathBuf, sync::Arc};
@@ -57,6 +58,8 @@ pub struct AppState {
     pub airplay: Arc<sources::airplay::AirplayManager>,
     /// Source Cast (vibecast : récepteur Google Cast audio).
     pub cast: Arc<sources::cast::CastManager>,
+    /// Source UPnP/DLNA (renderer MediaRenderer:1).
+    pub upnp: Arc<sources::upnp::UpnpManager>,
     /// Réveils programmés et minuterie d'endormissement.
     pub alarm: Arc<crate::alarm::AlarmManager>,
     /// Orchestration sérialisée des changements de source.
@@ -79,6 +82,7 @@ pub fn router(state: AppState) -> Router {
         .merge(podcasts::routes())
         .merge(airplay::routes())
         .merge(cast::routes())
+        .merge(upnp::routes())
         .merge(bluetooth::routes())
         .merge(boot::routes())
         .merge(system::routes())
@@ -366,6 +370,7 @@ pub(crate) async fn list_sources(
         &state.airplay,
         &state.podcasts,
         &state.cast,
+        &state.upnp,
     )
     .await;
     // Phase orchestrée par le coordinateur : ce que le système fait
@@ -550,6 +555,13 @@ pub mod tests {
             config_path.clone(),
             events.clone(),
         ));
+        let upnp = std::sync::Arc::new(sources::upnp::UpnpManager::with_player(
+            config.clone(),
+            config_path.clone(),
+            events.clone(),
+            crate::ssdp::spawn(),
+            Box::new(sources::upnp::tests::FakePlayer::default()),
+        ));
         let coordinator = sources::coordinator::SourceCoordinator::new(
             dab.clone(),
             fm.clone(),
@@ -560,6 +572,7 @@ pub mod tests {
             multiroom.clone(),
             podcasts.clone(),
             cast.clone(),
+            upnp.clone(),
             events.clone(),
         );
         let alarm = Arc::new(crate::alarm::AlarmManager::new(
@@ -587,6 +600,7 @@ pub mod tests {
             discovery: Arc::new(crate::discovery::DiscoveryCache::new()),
             airplay,
             cast,
+            upnp,
             alarm,
             coordinator,
             podcasts,
@@ -758,7 +772,7 @@ pub mod tests {
             .await
             .expect("corps de réponse");
         let statuses: serde_json::Value = serde_json::from_slice(&body).expect("JSON valide");
-        assert_eq!(statuses.as_array().map(Vec::len), Some(9));
+        assert_eq!(statuses.as_array().map(Vec::len), Some(10));
         // Chaque source expose un code d'état stable pour l'i18n du front
         // (la page d'accueil traduit le détail via ce code).
         for status in statuses.as_array().expect("liste de statuts") {

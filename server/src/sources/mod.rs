@@ -14,6 +14,7 @@ pub mod podcast;
 pub mod radio;
 pub mod snapcast;
 pub mod spotify;
+pub mod upnp;
 
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +26,7 @@ use fm::FmManager;
 use radio::RadioManager;
 use snapcast::MultiroomManager;
 use spotify::SpotifyManager;
+use upnp::UpnpManager;
 
 /// Le binaire existe-t-il et est-il exécutable ?
 ///
@@ -70,6 +72,7 @@ pub enum SourceKind {
     Airplay,
     Podcast,
     Cast,
+    Upnp,
 }
 
 impl SourceKind {}
@@ -135,6 +138,7 @@ pub async fn all_statuses(
     airplay: &AirplayManager,
     podcasts: &podcast::PodcastManager,
     cast: &CastManager,
+    upnp: &UpnpManager,
 ) -> Vec<SourceStatus> {
     vec![
         dab.source_status().await,
@@ -146,8 +150,13 @@ pub async fn all_statuses(
         airplay.source_status().await,
         podcasts.source_status().await,
         cast.source_status().await,
+        upnp.source_status().await,
     ]
 }
+
+/// Faux lecteur UPnP (tests d'énumération des sources, sans mpv).
+#[cfg(test)]
+pub(crate) use upnp::tests::FakePlayer as FakeUpnpPlayer;
 
 #[cfg(test)]
 mod tests {
@@ -174,6 +183,7 @@ mod tests {
             SourceKind::Airplay,
             SourceKind::Podcast,
             SourceKind::Cast,
+            SourceKind::Upnp,
         ];
         for kind in kinds {
             let json = serde_json::to_string(&kind).expect("sérialisation");
@@ -194,6 +204,7 @@ mod tests {
             SourceKind::Airplay,
             SourceKind::Podcast,
             SourceKind::Cast,
+            SourceKind::Upnp,
         ];
         let (events, _rx) = tokio::sync::broadcast::channel(16);
         let dab = DabManager::new(
@@ -241,8 +252,15 @@ mod tests {
             std::env::temp_dir().join("piondes-cast-sources-test.toml"),
             events.clone(),
         );
+        let upnp = UpnpManager::with_player(
+            std::sync::Arc::new(tokio::sync::RwLock::new(crate::config::Config::default())),
+            std::env::temp_dir().join("piondes-upnp-sources-test.toml"),
+            events.clone(),
+            crate::ssdp::spawn(),
+            Box::new(FakeUpnpPlayer::default()),
+        );
         let statuses = all_statuses(
-            &dab, &fm, &spotify, &bluetooth, &multiroom, &radio, &airplay, &podcasts, &cast,
+            &dab, &fm, &spotify, &bluetooth, &multiroom, &radio, &airplay, &podcasts, &cast, &upnp,
         )
         .await;
         assert_eq!(statuses.len(), kinds.len());

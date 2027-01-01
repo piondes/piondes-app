@@ -262,6 +262,46 @@ fn warn_ipc_timeout(socket: &Path) {
     }
 }
 
+/// Répertoire des sockets IPC mpv : `$XDG_RUNTIME_DIR/piondes`, créé
+/// en 0700 (le repli est la racine du répertoire temporaire, renvoyée
+/// en `Err` pour rester contrôlé par l'appelant). Déplacé du lecteur
+/// Cast (U2) : le lecteur UPnP l'utilise aussi.
+pub(crate) fn socket_dir() -> Result<PathBuf, PathBuf> {
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join("piondes");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let create = std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir);
+        let create = if create.is_err() && dir.is_dir() {
+            Ok(())
+        } else {
+            create
+        };
+        if create.is_ok() {
+            let mode = std::fs::metadata(&dir)
+                .map(|meta| meta.permissions().mode())
+                .unwrap_or(0o700);
+            if mode & 0o777 != 0o700 {
+                let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+            }
+            return Ok(dir);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if std::fs::create_dir_all(&dir).is_ok() {
+            return Ok(dir);
+        }
+    }
+    Err(std::env::temp_dir())
+}
+
 #[cfg(test)]
 pub(crate) mod test_support {
     use std::path::PathBuf;

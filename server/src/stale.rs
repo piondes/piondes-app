@@ -267,6 +267,17 @@ fn is_stale_child(argv: &[String], config: &Config, config_dir: &Path) -> bool {
     {
         return true;
     }
+    // mpv du renderer UPnP (U2) : mêmes marqueurs exacts que le lecteur
+    // Cast, avec la socket IPC upnp-* — l'orphelin d'un SIGKILL du
+    // serveur continuerait à jouer l'URL du control point.
+    if argv0 == &config.media_player_path
+        && argv.iter().any(|arg| arg == "--ytdl=no")
+        && argv
+            .iter()
+            .any(|arg| arg.starts_with("--input-ipc-server=") && arg.contains("upnp-"))
+    {
+        return true;
+    }
     // Daemon Cast vibecast (R4/F2.6) : après un SIGKILL/OOM du
     // serveur, l'orphelin garde les ports fixes 8009/8008/8443 et le
     // nouveau daemon ne peut plus s'y lier. Binaire configuré (chemin
@@ -479,6 +490,49 @@ mod tests {
         // Sans --data-dir du tout : épargné.
         assert!(!is_stale_child(
             &[String::from("vibecast"), String::from("--version")],
+            &config,
+            Path::new("/tmp")
+        ));
+    }
+
+    /// U2 : l'orphelin du renderer UPnP est reconnu (socket upnp-* +
+    /// --ytdl=no) — et les mpv podcast/Cast restent hors de cette règle.
+    #[test]
+    fn matches_upnp_mpv_with_ipc_and_ytdl_markers() {
+        let config = config();
+        assert!(is_stale_child(
+            &[
+                String::from("mpv"),
+                String::from("--no-video"),
+                String::from("--ytdl=no"),
+                String::from("--input-ipc-server=/run/user/1000/piondes/upnp-42.0.sock"),
+                String::from("http://192.168.1.50/radio.aac"),
+            ],
+            &config,
+            Path::new("/tmp")
+        ));
+        // Un mpv podcast (socket piondes-podcast-*, jamais --ytdl=no) :
+        // ni la règle upnp, ni la cast ne l'attrapent.
+        assert!(!is_stale_child(
+            &[
+                String::from("mpv"),
+                String::from("--no-video"),
+                String::from("--input-ipc-server=/tmp/piondes-podcast-7.1.sock"),
+                String::from("https://exemple.fr/ep.mp3"),
+            ],
+            &config,
+            Path::new("/tmp")
+        ));
+        // Un mpv Cast reste reconnu — par SA règle (socket cast-*),
+        // pas par la règle upnp : le couple --ytdl=no + upnp- ne
+        // suffit pas à attraper une socket cast-*.
+        assert!(is_stale_child(
+            &[
+                String::from("mpv"),
+                String::from("--ytdl=no"),
+                String::from("--input-ipc-server=/run/user/1000/piondes/cast-42.0.sock"),
+                String::from("https://r1.googlevideo.com/v"),
+            ],
             &config,
             Path::new("/tmp")
         ));

@@ -1,0 +1,269 @@
+//! Lecteur UPnP : mpv piloté par le canal IPC partagé (`mpv_ipc`),
+//! avec un **trait injectable** pour les tests (faux lecteur sans
+//! mpv — la CI n'en a pas, cf. règles du dépôt).
+
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+
+use crate::process::ProcessSupervisor;
+use crate::sources::mpv_ipc::{PlayerChannel, IPC_SOCKET_TIMEOUT};
+
+/// Future boxée des méthodes du lecteur, liée à l'emprunt du lecteur
+/// (trait objet sans async_trait, pas de nouvelle dépendance).
+type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Lecteur d'un renderer UPnP : un média à la fois, borné par
+/// échéances IPC (un mpv bloqué ne fige jamais le handler SOAP).
+pub(crate) trait UpnpPlayer: Send + Sync {
+    /// Lance la lecture d'une URI (http/https validée en amont) à une
+    /// position donnée (reprise). Tuer le média précédent est à la
+    /// charge du lecteur (comme `CastPlayer::play`).
+    fn play<'a>(&'a self, uri: String, start_at: f64) -> BoxFut<'a, Result<(), String>>;
+    fn pause<'a>(&'a self) -> BoxFut<'a, ()>;
+    fn resume<'a>(&'a self) -> BoxFut<'a, ()>;
+    /// Seek absolu en secondes.
+    fn seek<'a>(&'a self, position: f64) -> BoxFut<'a, Result<(), String>>;
+    /// Arrêt du lecteur (le renderer reste découvrable).
+    fn stop<'a>(&'a self) -> BoxFut<'a, ()>;
+    /// (position, durée) observées, secondes.
+    fn position<'a>(&'a self) -> BoxFut<'a, (Option<f64>, Option<f64>)>;
+    /// Lecture en pause ? (consommé par l'eventing GENA, U3 : le
+    /// `LastChange` AVTransport publie l'état de pause).
+    #[allow(dead_code)]
+    fn paused<'a>(&'a self) -> BoxFut<'a, bool>;
+    /// Fin de fichier atteinte.
+    fn eof<'a>(&'a self) -> BoxFut<'a, bool>;
+    /// Le lecteur vit-il ? (un PLAYING sans lecteur vivant est un mensonge.)
+    fn running<'a>(&'a self) -> BoxFut<'a, bool>;
+}
+
+/// Lecteur réel : superviseur mpv + canal IPC persistant renouvelé à
+/// chaque lecture. Le flag `--keep-open=always` garde mpv en vie à la
+/// fin du média : `eof_reached` est observable (même raisonnement que
+/// le lecteur Cast, cf. CAST_HARDENING R4).
+pub(crate) struct MpvPlayer {
+    supervisor: ProcessSupervisor,
+    channel: tokio::sync::Mutex<Option<PlayerChannel>>,
+    counter: std::sync::atomic::AtomicUsize,
+}
+
+impl MpvPlayer {
+    pub(crate) fn new() -> Self {
+        Self {
+            supervisor: ProcessSupervisor::new("upnp-mpv").with_stderr_trace(),
+            channel: tokio::sync::Mutex::new(None),
+            counter: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    /// Chemin de socket IPC unique pour cette lecture : préfixe
+    /// `upnp-` (règle du tueur d'orphelins, `stale.rs`).
+    fn socket_path(&self) -> PathBuf {
+        let n = self
+            .counter
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        crate::sources::mpv_ipc::socket_dir()
+            .unwrap_or_else(|dir| dir)
+            .join(format!("upnp-{}.{}.sock", std::process::id(), n))
+    }
+}
+
+impl UpnpPlayer for MpvPlayer {
+    fn play<'a>(&'a self, uri: String, start_at: f64) -> BoxFut<'a, Result<(), String>> {
+        Box::pin(async move {
+            // Un lancement à la fois : le superviseur ne porte qu'un
+            // mpv (relancer tuerait le précédent en cours d'appel).
+            let mut guard = self.channel.lock().await;
+            self.supervisor.stop().await;
+            if let Some(channel) = guard.take() {
+                let _ = std::fs::remove_file(channel.socket_path());
+            }
+            let socket_path = self.socket_path();
+            let args = mpv_args(&socket_path, &uri, start_at);
+            let supervisor = &self.supervisor;
+            supervisor
+                .spawn(move || {
+                    let mut command = tokio::process::Command::new("mpv");
+                    for arg in args.clone() {
+                        command.arg(arg);
+                    }
+                    command
+                })
+                .await
+                .map_err(|err| err.to_string())?;
+            let deadline = tokio::time::Instant::now() + IPC_SOCKET_TIMEOUT;
+            loop {
+                if !supervisor.running().await {
+                    return Err("mpv s'est arrêté immédiatement".into());
+                }
+                if socket_path.exists() {
+                    break;
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    return Err("socket IPC non créée".into());
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            let channel = PlayerChannel::open(&socket_path)
+                .await
+                .map_err(|err| err.to_string())?;
+            channel.observe_properties().await;
+            *guard = Some(channel);
+            Ok(())
+        })
+    }
+
+    fn pause<'a>(&'a self) -> BoxFut<'a, ()> {
+        Box::pin(async move {
+            if let Some(channel) = self.channel.lock().await.as_ref() {
+                let _ = channel
+                    .command(vec![
+                        "set_property".into(),
+                        "pause".into(),
+                        serde_json::Value::Bool(true),
+                    ])
+                    .await;
+            }
+        })
+    }
+
+    fn resume<'a>(&'a self) -> BoxFut<'a, ()> {
+        Box::pin(async move {
+            if let Some(channel) = self.channel.lock().await.as_ref() {
+                let _ = channel
+                    .command(vec![
+                        "set_property".into(),
+                        "pause".into(),
+                        serde_json::Value::Bool(false),
+                    ])
+                    .await;
+            }
+        })
+    }
+
+    fn seek<'a>(&'a self, position: f64) -> BoxFut<'a, Result<(), String>> {
+        Box::pin(async move {
+            let guard = self.channel.lock().await;
+            let Some(channel) = guard.as_ref() else {
+                return Err("aucune lecture en cours".into());
+            };
+            channel
+                .command(vec!["seek".into(), position.into(), "absolute".into()])
+                .await
+                .map(|_| ())
+                .map_err(|err| err.to_string())
+        })
+    }
+
+    fn stop<'a>(&'a self) -> BoxFut<'a, ()> {
+        Box::pin(async move {
+            self.supervisor.stop().await;
+            if let Some(channel) = self.channel.lock().await.take() {
+                let _ = std::fs::remove_file(channel.socket_path());
+            }
+        })
+    }
+
+    fn position<'a>(&'a self) -> BoxFut<'a, (Option<f64>, Option<f64>)> {
+        Box::pin(async move {
+            let guard = self.channel.lock().await;
+            let Some(channel) = guard.as_ref() else {
+                return (None, None);
+            };
+            (
+                channel.observed(|state| state.position),
+                channel.observed(|state| state.duration),
+            )
+        })
+    }
+
+    fn paused<'a>(&'a self) -> BoxFut<'a, bool> {
+        Box::pin(async move {
+            let guard = self.channel.lock().await;
+            let Some(channel) = guard.as_ref() else {
+                return false;
+            };
+            channel.observed(|state| state.paused)
+        })
+    }
+
+    fn eof<'a>(&'a self) -> BoxFut<'a, bool> {
+        Box::pin(async move {
+            let guard = self.channel.lock().await;
+            let Some(channel) = guard.as_ref() else {
+                return false;
+            };
+            channel.observed(|state| state.eof_reached)
+        })
+    }
+
+    fn running<'a>(&'a self) -> BoxFut<'a, bool> {
+        Box::pin(async move { self.supervisor.running().await })
+    }
+}
+
+/// Ligne de commande mpv d'une lecture UPnP (fonction pure, testée) :
+/// l'URI est validée en amont (http/https, pas de loopback — le
+/// renderer n'est pas un relais vers l'API locale) et passe **en
+/// dernier argument** : jamais interprétée comme une option. Pas de
+/// hook yt-dlp ni de config utilisateur, audio seul, ouverture réseau
+/// bornée, scripts désactivés.
+pub(crate) fn mpv_args(socket_path: &Path, uri: &str, start_at: f64) -> Vec<String> {
+    let mut args: Vec<String> = vec![
+        "--no-video".into(),
+        "--msg-level=all=error".into(),
+        "--no-terminal".into(),
+        // mpv survit à la fin du média : `eof-reached` est observable
+        // (la boucle de surveillance mène la machine d'états à STOPPED
+        // avec position = durée).
+        "--keep-open=always".into(),
+        "--ytdl=no".into(),
+        "--no-config".into(),
+        "--load-scripts=no".into(),
+        "--audio-display=no".into(),
+        "--network-timeout=15".into(),
+        "--user-agent=PiOndes".into(),
+    ];
+    if start_at > 0.0 {
+        args.push(format!("--start={start_at}"));
+    }
+    args.push(format!("--input-ipc-server={}", socket_path.display()));
+    args.push(uri.to_string());
+    args
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mpv_args_durcis_et_uri_derniere() {
+        let args = mpv_args(
+            Path::new("/run/upnp-1.0.sock"),
+            "http://192.168.1.50/a.mp3",
+            12.5,
+        );
+        for flag in [
+            "--no-video",
+            "--ytdl=no",
+            "--no-config",
+            "--load-scripts=no",
+            "--user-agent=PiOndes",
+            "--keep-open=always",
+            "--network-timeout=15",
+        ] {
+            assert!(args.contains(&flag.to_string()), "{flag} absent");
+        }
+        assert!(args
+            .iter()
+            .any(|arg| arg.starts_with("--input-ipc-server=") && arg.contains("upnp-")));
+        assert!(args.contains(&"--start=12.5".to_string()));
+        // L'URI en dernier : un `--` ne serait pas de trop, mais
+        // jamais d'option interprétable (l'URI est validée en amont).
+        assert_eq!(args.last().unwrap(), "http://192.168.1.50/a.mp3");
+        // Position nulle : pas de --start.
+        let args = mpv_args(Path::new("/s"), "http://x/a", 0.0);
+        assert!(!args.iter().any(|arg| arg.starts_with("--start=")));
+    }
+}
