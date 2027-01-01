@@ -253,14 +253,19 @@ impl StallTracker {
         max_relaunches: u32,
         epsilon: f64,
     ) -> Option<f64> {
+        // Aucune position : le lecteur démarre (relance du watchdog,
+        // ouverture du flux). Ne ni mettre à jour l'état ni remettre le
+        // budget à zéro — sinon chaque relance repart avec un budget
+        // neuf et le watchdog boucle à l'infini sur un flux que le
+        // sender ne peut pas servir (§34).
+        let position = position?;
         let frozen = playing
-            && matches!((position, self.last_position), (Some(p), Some(l))
-                if (p - l).abs() < epsilon);
+            && matches!(self.last_position, Some(last) if (position - last).abs() < epsilon);
         if !frozen {
-            if self.last_position != position {
+            if self.last_position != Some(position) {
                 self.relaunches = 0;
             }
-            self.last_position = position;
+            self.last_position = Some(position);
             self.frozen_since = None;
             return None;
         }
@@ -268,7 +273,7 @@ impl StallTracker {
         if now.duration_since(*since) >= after && self.relaunches < max_relaunches {
             self.relaunches += 1;
             *since = now;
-            position
+            Some(position)
         } else {
             None
         }
@@ -2332,6 +2337,78 @@ mod tests {
                 t0 + Duration::from_secs(82)
             ),
             None
+        );
+    }
+
+    /// La fenêtre de redémarrage de mpv (position `None` pendant que le
+    /// lecteur démarre après une relance) ne doit pas remettre le budget
+    /// de relances à zéro : sinon le watchdog boucle à l'infini sur un
+    /// flux que le sender ne peut pas servir (constat §34, Salon).
+    #[test]
+    fn stall_tracker_budget_survit_au_redemarrage_du_lecteur() {
+        let mut tracker = StallTracker::default();
+        let t0 = Instant::now();
+        let after = Duration::from_secs(15);
+        let observe =
+            |tracker: &mut StallTracker, playing: bool, position: Option<f64>, t: Instant| {
+                tracker.observe(playing, position, t, after, 1, 0.25)
+            };
+        // Gel qui s'installe puis première relance (budget 1 consommé).
+        assert_eq!(observe(&mut tracker, true, Some(100.0), t0), None);
+        assert_eq!(
+            observe(&mut tracker, true, Some(100.0), t0 + after),
+            None,
+            "gel constaté, échéance armée"
+        );
+        assert_eq!(
+            observe(&mut tracker, true, Some(100.0), t0 + 2 * after),
+            Some(100.0)
+        );
+        assert_eq!(tracker.relaunches, 1);
+        // Fenêtre de redémarrage : mpv boote, aucune position encore.
+        assert_eq!(
+            observe(
+                &mut tracker,
+                true,
+                None,
+                t0 + 2 * after + Duration::from_secs(2)
+            ),
+            None
+        );
+        // mpv revient, toujours gelé à la même position : le budget,
+        // déjà consommé, ne doit pas repartir de zéro.
+        let t2 = t0 + 2 * after + Duration::from_secs(3);
+        assert_eq!(observe(&mut tracker, true, Some(100.0), t2), None);
+        let t3 = t2 + after;
+        assert_eq!(
+            observe(&mut tracker, true, Some(100.0), t3),
+            None,
+            "budget épuisé : la fenêtre de démarrage ne doit pas l'annuler"
+        );
+        // Une progression réelle remet le budget à zéro, comme avant.
+        assert_eq!(
+            observe(&mut tracker, true, Some(105.0), t3 + Duration::from_secs(1)),
+            None
+        );
+        assert_eq!(
+            observe(&mut tracker, true, Some(105.5), t3 + Duration::from_secs(2)),
+            None
+        );
+        assert_eq!(tracker.relaunches, 0);
+        // Et un nouveau gel peut relancer à nouveau.
+        assert_eq!(
+            observe(&mut tracker, true, Some(105.5), t3 + Duration::from_secs(3)),
+            None,
+            "nouveau gel, échéance armée"
+        );
+        assert_eq!(
+            observe(
+                &mut tracker,
+                true,
+                Some(105.5),
+                t3 + after + Duration::from_secs(3)
+            ),
+            Some(105.5)
         );
     }
 

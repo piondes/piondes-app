@@ -1293,3 +1293,47 @@ contrôle) :
 Tests : rafale de 50 seeks → 1 seul au lecteur ; parking pendant
 fenêtre ; seek périmé non appliqué ; StallTracker pur (échéance,
 budget, remise à zéro, pause). 369 tests verts, clippy 0, fmt OK.
+
+## §34. Salon : seek qui gèle + watchdog en boucle — diagnostic et correctif budget (1er janv., 0.7.23)
+
+**Symptôme** (Salon .180, 0.7.23, vibecast dmr16) : après un seek GrayJay
+(YTM audio, « Ben Mazué — Seul en scène », 81 min), la lecture se fige à
+la position cible (1562 s) en « PLAYING » — et mpv est relancé sans fin
+(compteur de sockets .8 → .14 en ~10 min, une relance toutes les ~20 s).
+
+**Chaîne complète établie sur le terrain** :
+- vibecast sert à mpv un MPD **statique** (proxy de manifest du runtime)
+  dont les `BaseURL` pointent **directement** vers le mini-serveur HTTP
+  du téléphone GrayJay (`192.168.1.76:40569`) : fichier audio + fichier
+  vidéo (adaptation sets audio **et** vidéo, mpv 0.40 via le demuxer
+  `dash` de FFmpeg 7.1).
+- le proxy du téléphone sert **vite** les plages d'octets déjà en cache
+  (tests `Range` bornés : 206 en 0,3 s), mais **au compte-gouttes**
+  (~32 Ko/s) les plages non cachées (`Range` ouvert : 475 Ko en 15 s) et
+  renvoie parfois des **502** et des fichiers tronqués (« partial
+  file ») — comportement **identique depuis les deux Pi** (mesuré).
+- après un seek loin de la zone écoutée, mpv doit tirer l'audio **et**
+  la vidéo (~1-2 Mbps) à la nouvelle position : le compte-gouttes ne
+  remplit jamais le demuxer vidéo → `core-idle=true`, position figée,
+  aucun log. Ce n'est **pas spécifique au Salon** : la validation du
+  .38 portait sur des seeks dans la zone déjà en cache du proxy.
+
+**Bug piondes (le nôtre)** : `StallTracker::observe` remettait
+`relaunches` à zéro dès que `last_position != position` — y compris
+quand la position passe à `None` pendant que mpv redémarre ( IPC pas
+encore connecté). Chaque relance offrait donc un budget neuf → **boucle
+infinie** de kill/relance toutes les ~20 s, au lieu de 3 essais.
+
+**Correctif** : une position `None` ne touche plus l'état du tracker
+(retour immédiat, ni `last_position` ni budget modifiés). Le budget ne
+se remet à zéro que sur une progression réelle (position `Some`
+différente). Test `stall_tracker_budget_survit_au_redemarrage_du_lecteur`
+(échoue avant, passe après).
+
+**Limites assumées** : quand le proxy du sender ne peut pas servir la
+zone du seek, aucune relance côté Pi n'y change rien — le watchdog
+essaie 3 fois puis s'arrête (silence au sender, leçon §31). Piste
+d'amélioration possible (décision mainteneur) : réécrire le MPD pour
+n'exposer que l'adaptation set audio (PiOndes ne diffuse jamais la
+vidéo) — l'audio seul (~50-100 kbps) tient dans le débit du
+compte-gouttes et le seek redeviendrait jouable.
