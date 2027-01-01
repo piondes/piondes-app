@@ -256,6 +256,60 @@ mod tests {
         assert_eq!(parse_sink_volume(""), None);
     }
 
+    /// G7/F6.2.5 : chaque valeur est appliquée (et rendue visible :
+    /// config en mémoire + ConfigChanged) **immédiatement** ; seule
+    /// la persistance est différée. La boucle de réapplication au
+    /// boot et l'IHM voient donc la valeur courante pendant la
+    /// fenêtre de debounce.
+    #[tokio::test]
+    async fn volume_applique_immediatement_persiste_plus_tard() {
+        use super::debounced_volume_worker;
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<(u8, bool)>();
+        let applied = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let persisted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let applied_hook = std::sync::Arc::clone(&applied);
+        let persist_hook = std::sync::Arc::clone(&persisted);
+        tokio::spawn(debounced_volume_worker(
+            rx,
+            std::time::Duration::from_millis(150),
+            move |percent, _muted| {
+                let hook = std::sync::Arc::clone(&applied_hook);
+                async move {
+                    hook.lock().unwrap_or_else(|e| e.into_inner()).push(percent);
+                }
+            },
+            move |_percent| {
+                let hook = std::sync::Arc::clone(&persist_hook);
+                async move {
+                    hook.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            },
+        ));
+        for percent in [10u8, 20, 30] {
+            tx.send((percent, false)).expect("canal ouvert");
+        }
+        // Pendant la fenêtre de debounce : tout est appliqué (donc
+        // visible en mémoire), rien n'est persisté.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(
+            *applied.lock().unwrap_or_else(|e| e.into_inner()),
+            vec![10, 20, 30],
+            "G7 : valeurs visibles pendant la fenêtre"
+        );
+        assert_eq!(
+            persisted.load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "aucune écriture pendant la fenêtre"
+        );
+        // Après le debounce : une seule écriture.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(
+            persisted.load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "une seule écriture à la fin de la rafale"
+        );
+    }
+
     /// R11/F3.3 : une rafale de 50 valeurs → toutes appliquées dans
     /// l'ordre, au plus 2 écritures de config, la dernière valeur
     /// persistée.
