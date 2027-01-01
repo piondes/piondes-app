@@ -27,6 +27,7 @@ use crate::sources::SourceKind;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NodeValue {
     U8(u8),
+    U16(u16),
     U32(u32),
     I32(i32),
     C8(String),
@@ -36,6 +37,7 @@ impl NodeValue {
     fn xml(&self) -> String {
         match self {
             Self::U8(v) => format!("<u8>{v}</u8>"),
+            Self::U16(v) => format!("<u16>{v}</u16>"),
             Self::U32(v) => format!("<u32>{v}</u32>"),
             Self::I32(v) => format!("<s32>{v}</s32>"),
             Self::C8(v) => format!("<c8_array>{}</c8_array>", xml_escape(v)),
@@ -121,6 +123,7 @@ fn root_folders(kind: SourceKind) -> &'static [&'static str] {
     match kind {
         SourceKind::Dab => &["Favoris", "Tous les services"],
         SourceKind::Radio => &["Favoris", "Toutes les stations"],
+        SourceKind::Fm => &["Favoris"],
         _ => &[],
     }
 }
@@ -137,6 +140,11 @@ enum NavPlayable {
         name: String,
         channel: String,
         sid: String,
+    },
+    /// Preset FM : l'accord EST la lecture.
+    Frequency {
+        name: String,
+        freq_mhz: f64,
     },
 }
 
@@ -215,6 +223,21 @@ async fn nav_items(state: &FsapiState) -> Vec<NavEntry> {
                     .collect(),
             }
         }
+        // FM : un seul niveau, les presets (l'accord EST la lecture,
+        // pas de liste de services intermédiaire comme en DAB+).
+        SourceKind::Fm => state
+            .app
+            .fm
+            .presets()
+            .await
+            .into_iter()
+            .map(|preset| {
+                NavEntry::Playable(NavPlayable::Frequency {
+                    name: preset.name,
+                    freq_mhz: preset.freq_mhz,
+                })
+            })
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -224,6 +247,7 @@ impl NavPlayable {
         match self {
             Self::Station { name, .. } => name,
             Self::Service { name, .. } => name,
+            Self::Frequency { name, .. } => name,
         }
     }
 }
@@ -767,21 +791,25 @@ async fn not_found(uri: axum::http::Uri) -> axum::response::Response {
 ///
 /// `MP` (music player) porte ici le Bluetooth : UNDOK affiche le libellé
 /// « Bluetooth » et le mode reste sélectionnable/streamable. Le multiroom
-/// n'est pas un mode UNDOK (c'est du groupage) : il est ignoré. AirPlay
-/// n'existe pas non plus dans les modes Frontier : il est porté par `MP`
-/// (le statut de lecture et les infos piste restent corrects).
+/// n'est pas un mode UNDOK (c'est du groupage) : il est ignoré. Le mode
+/// maison « Streaming » regroupe AirPlay, podcasts, Cast et UPnP (aucun
+/// n'existe dans les modes Frontier) : le statut de lecture et les infos
+/// piste restent corrects.
 fn mode_key(kind: SourceKind) -> u32 {
     match kind {
         SourceKind::Radio => 0,
         SourceKind::Spotify => 1,
-        // La FM est portée par le mode DAB d'UNDOK (même récepteur
-        // RTL-SDR) : l'état de lecture et les infos RDS restent
-        // justes ; la navigation dédiée (presets FM) viendra plus tard.
-        SourceKind::Dab | SourceKind::Fm => 2,
+        SourceKind::Dab => 2,
         SourceKind::Bluetooth | SourceKind::Multiroom => 3,
-        // Cast est porté par le mode MP, comme AirPlay : UNDOK n'a pas
-        // de mode Cast dédié, mais le statut de lecture et le titre
-        // restent justes via `MP`.
+        // Mode maison « FM » (comme « Streaming » : UNDOK affiche les
+        // modes que nous annonçons) : la FM a ses favoris dans le menu
+        // Parcourir et son preset — le dongle RTL-SDR partagé avec le
+        // DAB+ reste géré par le coordinateur (exclusivité).
+        SourceKind::Fm => 5,
+        // Mode maison « Streaming » : regroupe AirPlay, podcasts, Cast
+        // et UPnP (aucun n'existe dans les modes Frontier). Sélectionner
+        // le mode active AirPlay ; le statut de lecture et le titre de
+        // la piste Cast/UPnP restent corrects sur ce mode.
         SourceKind::Airplay | SourceKind::Podcast | SourceKind::Cast | SourceKind::Upnp => 4,
     }
 }
@@ -793,6 +821,7 @@ fn mode_kind(key: u32) -> Option<SourceKind> {
         2 => Some(SourceKind::Dab),
         3 => Some(SourceKind::Bluetooth),
         4 => Some(SourceKind::Airplay),
+        5 => Some(SourceKind::Fm),
         _ => None,
     }
 }
@@ -890,6 +919,15 @@ async fn node_value(state: &FsapiState, node: &str) -> Option<NodeValue> {
         "netRemote.multiroom.caps.protocolVersion" => return Some(NodeValue::U32(2)),
         "netRemote.multiroom.caps.maxClients" => return Some(NodeValue::U8(0)),
         "netRemote.sys.caps.fsdca" => return Some(NodeValue::U32(0)),
+        // Tuner FM (mode maison) : bornes de bande et pas d'accord en
+        // kHz (87500 = 87,5 MHz, pas de 50 kHz, cf. FSAPI.md).
+        "netRemote.sys.caps.fmFreqRange.lower" => {
+            return Some(NodeValue::U32((config.fm_min_freq_mhz * 1000.0) as u32));
+        }
+        "netRemote.sys.caps.fmFreqRange.upper" => {
+            return Some(NodeValue::U32((config.fm_max_freq_mhz * 1000.0) as u32));
+        }
+        "netRemote.sys.caps.fmFreqRange.stepSize" => return Some(NodeValue::U32(50)),
         "netRemote.avs.hastoken" => return Some(NodeValue::U8(0)),
         "netRemote.cast.appName" => return Some(NodeValue::C8(String::new())),
         "netRemote.cast.tos" => return Some(NodeValue::U8(0)),
@@ -942,6 +980,24 @@ async fn node_value(state: &FsapiState, node: &str) -> Option<NodeValue> {
         // Nombre d'entrées du niveau courant du Parcourir (s32, cf.
         // FSAPI.md) : dossiers à la racine, éléments jouables ensuite.
         "netRemote.nav.numItems" => Some(NodeValue::I32(nav_items(state).await.len() as i32)),
+        // Tuner FM : fréquence accordée en kHz (96700 = 96,70 MHz,
+        // cf. FSAPI.md) et identifiants de service — PI RDS en u16
+        // (hexadécimal « 0xD3C2 » côté redsea), ECC non applicable.
+        "netRemote.play.frequency" => {
+            let status = state.app.fm.status().await;
+            Some(NodeValue::U32((status.freq_mhz * 1000.0).round() as u32))
+        }
+        "netRemote.play.serviceIds.fmRdsPi" => {
+            let status = state.app.fm.status().await;
+            let pi = status
+                .rds
+                .pi
+                .as_deref()
+                .and_then(|pi| u16::from_str_radix(pi.trim_start_matches("0x"), 16).ok())
+                .unwrap_or(0);
+            Some(NodeValue::U16(pi))
+        }
+        "netRemote.play.serviceIds.ecc" => Some(NodeValue::U8(0)),
         // Lecture courante : statut et métadonnées de la source active.
         "netRemote.play.status" => Some(NodeValue::U8(play_status(state).await)),
         "netRemote.play.info.name" | "netRemote.play.info.text" => {
@@ -1270,6 +1326,30 @@ async fn set_node(state: &FsapiState, node: &str, value: Option<&str>) -> SetRes
         "netRemote.nav.action.selectItem" => {
             select_nav_item(state, value).await;
         }
+        // Tuner FM : l'app envoie la fréquence cible en kHz
+        // (106400 = 106,4 MHz, cf. FSAPI.md) ; l'accord EST la
+        // lecture, comme pour un preset.
+        "netRemote.play.frequency" => {
+            if let Ok(khz) = value.parse::<u32>() {
+                let freq_mhz = f64::from(khz) / 1000.0;
+                let op = SourceOp::FmStart {
+                    freq_mhz: Some(freq_mhz),
+                };
+                match state.app.coordinator.transition(op).await {
+                    Ok(_) => {
+                        tracing::info!(freq_mhz, "FSAPI : accord FM (tuner)");
+                        state.shared.push_notifications();
+                        let _ = state.app.events.send(crate::api::ws::Event::SourceChanged);
+                    }
+                    // Hors bande (ex. 0 envoyé avec un cadran vide) :
+                    // sans effet, l'app relit la fréquence au prochain
+                    // GET.
+                    Err(err) => {
+                        tracing::warn!(error = %err, freq_mhz, "FSAPI : accord FM refusé");
+                    }
+                }
+            }
+        }
         // Nœuds de configuration que l'app écrit à la connexion : acceptés
         // sans effet (le nom du contrôleur est journalisé).
         "netRemote.sys.info.controllerName" => {
@@ -1310,6 +1390,19 @@ async fn select_preset(state: &FsapiState, key: &str) {
                     tracing::warn!(error = %err, "FSAPI : preset DAB non joué");
                 } else {
                     tracing::info!(label = %favorite.label, "FSAPI : preset DAB joué");
+                }
+            }
+        }
+        SourceKind::Fm => {
+            let preset = state.app.fm.presets().await.get(key).cloned();
+            if let Some(preset) = preset {
+                let op = SourceOp::FmStart {
+                    freq_mhz: Some(preset.freq_mhz),
+                };
+                if let Err(err) = state.app.coordinator.transition(op).await {
+                    tracing::warn!(error = %err, "FSAPI : preset FM non joué");
+                } else {
+                    tracing::info!(name = %preset.name, "FSAPI : preset FM joué");
                 }
             }
         }
@@ -1383,6 +1476,16 @@ async fn select_nav_item(state: &FsapiState, value: &str) {
                 tracing::info!(name = %name, "FSAPI : service DAB joué (navigation)");
             }
         }
+        NavPlayable::Frequency { name, freq_mhz } => {
+            let op = SourceOp::FmStart {
+                freq_mhz: Some(*freq_mhz),
+            };
+            if let Err(err) = state.app.coordinator.transition(op).await {
+                tracing::warn!(error = %err, "FSAPI : preset FM non joué");
+            } else {
+                tracing::info!(name = %name, "FSAPI : preset FM joué (navigation)");
+            }
+        }
     }
     state.shared.push_notifications();
     let _ = state.app.events.send(crate::api::ws::Event::SourceChanged);
@@ -1449,12 +1552,28 @@ async fn list_items(state: &FsapiState, node: &str) -> Option<Vec<String>> {
             item(
                 4,
                 &[
-                    // AirPlay : piondes annonce son propre mode (les
-                    // radios Frontier n'en ont pas) — le libellé vient
-                    // de nous, UNDOK l'affiche tel quel.
-                    ("id", NodeValue::C8(String::from("AirPlay"))),
+                    // Mode maison « Streaming » : piondes annonce son
+                    // propre mode (les radios Frontier n'en ont pas)
+                    // — il regroupe AirPlay, podcasts, Cast et UPnP ;
+                    // le libellé vient de nous, UNDOK l'affiche tel
+                    // quel.
+                    ("id", NodeValue::C8(String::from("Streaming"))),
                     ("selectable", NodeValue::U8(1)),
-                    ("label", NodeValue::C8(String::from("AirPlay"))),
+                    ("label", NodeValue::C8(String::from("Streaming"))),
+                    ("streamable", NodeValue::U8(1)),
+                    ("modetype", NodeValue::U8(1)),
+                ],
+            ),
+            item(
+                5,
+                &[
+                    // FM : mode maison (même mécanique que
+                    // « Streaming ») — la FM a ses favoris dans
+                    // Parcourir et ses presets ; le mode DAB+ reste
+                    // distinct.
+                    ("id", NodeValue::C8(String::from("FM"))),
+                    ("selectable", NodeValue::U8(1)),
+                    ("label", NodeValue::C8(String::from("FM"))),
                     ("streamable", NodeValue::U8(1)),
                     ("modetype", NodeValue::U8(1)),
                 ],
@@ -1495,6 +1614,17 @@ async fn list_items(state: &FsapiState, node: &str) -> Option<Vec<String>> {
                         .map(|station| station.name.clone())
                         .collect()
                 }
+                // Vue tuner du mode FM d'UNDOK : l'app liste les presets
+                // via `nav.presets` (pas le menu Parcourir) et les joue
+                // via `nav.action.selectPreset`.
+                SourceKind::Fm => state
+                    .app
+                    .fm
+                    .presets()
+                    .await
+                    .iter()
+                    .map(|preset| preset.name.clone())
+                    .collect(),
                 _ => Vec::new(),
             };
             Some(
@@ -1567,6 +1697,7 @@ mod tests {
             SourceKind::Dab,
             SourceKind::Bluetooth,
             SourceKind::Airplay,
+            SourceKind::Fm,
         ] {
             let key = mode_key(kind);
             assert_eq!(mode_kind(key), Some(kind));
@@ -1789,6 +1920,80 @@ mod tests {
             node_value(&state, "netRemote.nav.numItems").await,
             Some(NodeValue::I32(2))
         );
+    }
+
+    /// Mode FM dédié (mode maison, clé 5) : racine « Favoris »,
+    /// presets exposés, sélection = accord-lecture (`FmStart`).
+    #[tokio::test]
+    async fn navigation_fm() {
+        let app = crate::api::tests::test_state();
+        {
+            let mut config = app.config.write().await;
+            config.active_source = SourceKind::Fm;
+            config.fm_presets = vec![
+                crate::sources::fm::FmPreset {
+                    name: String::from("FIP"),
+                    freq_mhz: 105.7,
+                },
+                crate::sources::fm::FmPreset {
+                    name: String::from("France Musique"),
+                    freq_mhz: 91.7,
+                },
+            ];
+        }
+        let state = FsapiState {
+            app: app.clone(),
+            shared: Arc::new(FsapiShared::default()),
+            port: 80,
+        };
+        // Le mode de la FM est dédié (plus porté par DAB+).
+        assert_eq!(mode_key(SourceKind::Fm), 5);
+        assert_eq!(mode_kind(5), Some(SourceKind::Fm));
+        // La liste des modes exposée contient l'entrée FM.
+        let modes = list_items(&state, "netRemote.sys.caps.validModes")
+            .await
+            .unwrap();
+        assert_eq!(modes.len(), 6, "cinq modes + FM : {modes:?}");
+        assert!(
+            modes.iter().any(|m| m.contains(">FM<")),
+            "l'entrée FM est annoncée : {modes:?}"
+        );
+        set_node(&state, "netRemote.nav.state", Some("1")).await;
+        // Racine : un seul dossier, les favoris FM.
+        let root = list_items(&state, "netRemote.nav.list").await.unwrap();
+        assert_eq!(root.len(), 1);
+        assert!(root[0].contains("Favoris"));
+        // Favoris : les deux presets persistés.
+        set_node(&state, "netRemote.nav.action.navigate", Some("0")).await;
+        let favorites = list_items(&state, "netRemote.nav.list").await.unwrap();
+        assert_eq!(favorites.len(), 2);
+        assert!(favorites[0].contains("FIP"));
+        assert!(favorites[1].contains("France Musique"));
+        // Vue tuner d'UNDOK : le mode FM liste les presets via
+        // `nav.presets` (liste vide = rien à jouer dans l'app).
+        let presets = list_items(&state, "netRemote.nav.presets").await.unwrap();
+        assert_eq!(presets.len(), 2, "presets FM exposés : {presets:?}");
+        assert!(presets[0].contains("FIP"));
+        assert!(presets[1].contains("France Musique"));
+        // Tuner du mode FM : bornes de bande, pas d'accord et fréquence
+        // courante en kHz, puis accord via SET play.frequency.
+        assert_eq!(
+            node_value(&state, "netRemote.sys.caps.fmFreqRange.lower").await,
+            Some(NodeValue::U32(87500))
+        );
+        assert_eq!(
+            node_value(&state, "netRemote.sys.caps.fmFreqRange.upper").await,
+            Some(NodeValue::U32(108000))
+        );
+        assert_eq!(
+            node_value(&state, "netRemote.sys.caps.fmFreqRange.stepSize").await,
+            Some(NodeValue::U32(50))
+        );
+        // Fréquence courante (config par défaut du state de test).
+        let current = node_value(&state, "netRemote.play.frequency").await;
+        assert!(matches!(current, Some(NodeValue::U32(_))));
+        // Accord : valeur en kHz acceptée sans erreur.
+        set_node(&state, "netRemote.play.frequency", Some("105700")).await;
     }
 
     #[tokio::test]
