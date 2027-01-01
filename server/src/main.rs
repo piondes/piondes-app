@@ -8,6 +8,7 @@ mod dsp;
 mod fsapi;
 mod process;
 mod sources;
+mod ssdp;
 mod stale;
 
 use std::{
@@ -441,6 +442,12 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     // permet de configurer que l'IP) et découverte SSDP. Le reste du
     // serveur ne doit pas tomber si le port est indisponible (ex. le
     // sysctl d'install.sh pas encore appliqué) : l'UI web reste active.
+    //
+    // Poignée du service SSDP partagé (socket unique sur 1900) : gardée
+    // vivante jusqu'à la fin de `main`, sinon le service s'arrêterait
+    // (byebye général) dès la sortie du bloc FSAPI. Le renderer UPnP
+    // (U2 de `plans/UPNP_PLAN.md`) enregistrera son annonceur ici.
+    let mut ssdp_handle: Option<ssdp::SsdpHandle> = None;
     {
         let (fsapi_enabled, fsapi_port, room, web_port) = {
             let config = state.config.read().await;
@@ -462,13 +469,16 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             {
                 Ok(fsapi_listener) => {
                     let name = fsapi::hostname();
-                    let lan_ip = fsapi::ssdp::detect_lan_ip();
                     // dmruuid unique par installation (sinon UNDOK
                     // fusionne plusieurs piondes en une SmartRadio).
                     let dmruuid = fsapi::ensure_unique_dmruuid(&state).await;
-                    tokio::spawn(fsapi::ssdp::spawn(
-                        name, lan_ip, fsapi_port, dmruuid, room, web_port,
-                    ));
+                    // Annonceur FSAPI du service SSDP partagé : messages
+                    // identiques à l'octet près à l'ancien `fsapi/ssdp.rs`.
+                    let ssdp = ssdp_handle.get_or_insert_with(ssdp::spawn);
+                    ssdp.register(Arc::new(ssdp::fsapi::FsapiAdvertiser::new(
+                        name, fsapi_port, dmruuid, room, web_port,
+                    )))
+                    .await;
                     let fsapi_router = fsapi::router(fsapi_state);
                     tracing::info!(port = fsapi_port, "serveur FSAPI (UNDOK) en écoute");
                     tokio::spawn(async move {
