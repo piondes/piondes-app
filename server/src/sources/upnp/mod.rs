@@ -129,6 +129,9 @@ pub struct UpnpStatus {
     pub error: Option<String>,
     /// Abonnés GENA vivants (AVT + RC + CM) — information de statut.
     pub subscribers: usize,
+    /// Le port HTTP du renderer est occupé par un autre service :
+    /// le renderer n'est pas joignable (message explicite de l'IHM).
+    pub port_busy: bool,
 }
 
 /// Volume du renderer : volume global PiOndes (décision D9), même
@@ -622,6 +625,7 @@ impl UpnpManager {
             uri,
             error: inner.error.clone(),
             subscribers: self.eventing.subscriber_count().await,
+            port_busy: inner.port_busy,
         }
     }
 }

@@ -64,6 +64,11 @@ const router = createRouter({
       component: () => import('@/views/CastView.vue'),
     },
     {
+      path: '/upnp',
+      name: 'upnp',
+      component: () => import('@/views/UpnpView.vue'),
+    },
+    {
       path: '/alarms',
       name: 'alarms',
       component: () => import('../views/AlarmView.vue'),

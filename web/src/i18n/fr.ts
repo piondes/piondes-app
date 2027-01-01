@@ -148,6 +148,36 @@ export default {
       import: 'Importer',
     },
   },
+  upnp: {
+    title: 'UPnP / DLNA',
+    subtitle:
+      'Le Pi apparaît comme un rendu audio UPnP : envoyez-lui une URL depuis BubbleUPnP, Windows ou tout appareil DLNA.',
+    toggle: 'Activer ou désactiver la source UPnP / DLNA',
+    deviceName: 'Nom annoncé',
+    namePlaceholder: '(nom de la machine par défaut)',
+    state: 'État',
+    playing: 'Lecture en cours',
+    paused: 'En pause',
+    streaming: 'Un appareil diffuse vers le Pi.',
+    waiting:
+      'En attente d’un rendu (ouvrez BubbleUPnP ou une application DLNA et choisissez le Pi).',
+    starting: 'Préparation de la lecture…',
+    disabled: 'Source UPnP / DLNA désactivée.',
+    stop: 'Arrêter',
+    portBusy:
+      'Le port {port} du rendu est occupé par un autre service : le rendu n’est pas joignable. Libérez le port ou changez-le dans la configuration.',
+    listeningOn: 'à l’écoute sur le port {port}',
+    announcedAs: 'Annoncé sur le réseau comme',
+    subscribers:
+      '{count} abonnement(s) aux événements (control points qui suivent l’état sans redemander)',
+    apps: {
+      title: 'Applications compatibles',
+      detail: 'Tout control point UPnP/DLNA du réseau local peut envoyer une URL audio au Pi :',
+      android: 'Android : BubbleUPnP, Hi-Fi Cast, applications avec « Cast to device » DLNA.',
+      windows: 'Windows : « Caster sur un appareil » dans les applications, foobar2000 (composant UPnP).',
+      other: 'Linux : gupnp-av-cp ; macOS : Audirvana et lecteurs DLNA.',
+    },
+  },
   common: {
     listen: 'Écouter',
     stopPlayback: 'Arrêter la lecture',
@@ -298,6 +328,7 @@ export default {
       multiroom: 'Multiroom',
       airplay: 'AirPlay',
       cast: 'Cast',
+      upnp: 'UPnP / DLNA',
     },
     dspCard: 'Égaliseur DSP',
     dspOn: 'Actif',
