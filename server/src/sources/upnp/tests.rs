@@ -999,3 +999,66 @@ async fn icy_met_a_jour_les_metadonnees() {
     let status = manager.status().await;
     assert_eq!(status.title.as_deref(), Some("Rock en Seine"));
 }
+
+/// Convention « Artiste - Titre » : sans champ artiste dans le DIDL
+/// (senders minimalistes, partage Android), le titre est découpé —
+/// même convention que l'ICY.
+#[test]
+fn split_title_fallback_decode_seulement_sans_artiste() {
+    let mut meta = super::TrackMeta {
+        title: Some(String::from("La bagarre - La chanson de GiedRé")),
+        ..Default::default()
+    };
+    super::avtransport::split_title_fallback(&mut meta);
+    assert_eq!(meta.artist.as_deref(), Some("La bagarre"));
+    assert_eq!(meta.title.as_deref(), Some("La chanson de GiedRé"));
+    // Un artiste explicite : jamais découpé.
+    let mut meta = super::TrackMeta {
+        title: Some(String::from("Titre - Remastered")),
+        artist: Some(String::from("Groupe")),
+        ..Default::default()
+    };
+    super::avtransport::split_title_fallback(&mut meta);
+    assert_eq!(meta.title.as_deref(), Some("Titre - Remastered"));
+    assert_eq!(meta.artist.as_deref(), Some("Groupe"));
+    // Pas de séparateur (ou moitié vide) : titre entier.
+    let mut meta = super::TrackMeta {
+        title: Some(String::from("Oublie-moi")),
+        ..Default::default()
+    };
+    super::avtransport::split_title_fallback(&mut meta);
+    assert_eq!(meta.title.as_deref(), Some("Oublie-moi"));
+    assert_eq!(meta.artist, None);
+    let mut meta = super::TrackMeta {
+        title: Some(String::from(" - Titre")),
+        ..Default::default()
+    };
+    super::avtransport::split_title_fallback(&mut meta);
+    assert_eq!(meta.title.as_deref(), Some(" - Titre"));
+}
+
+/// `SetAVTransportURI` avec un DIDL titre seul « Artiste - Titre » :
+/// le statut public expose l'artiste découpé.
+#[tokio::test]
+async fn set_uri_didl_sans_artiste_decode_le_titre() {
+    let (manager, _) = test_manager(FakePlayer::default());
+    let didl = "&lt;DIDL-Lite xmlns=&quot;urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/&quot; xmlns:dc=&quot;http://purl.org/dc/elements/1.1/&quot;&gt;&lt;item&gt;&lt;dc:title&gt;La bagarre - La chanson de Giedré dans La dernière&lt;/dc:title&gt;&lt;/item&gt;&lt;/DIDL-Lite&gt;";
+    let args = HashMap::from([
+        (String::from("InstanceID"), String::from("0")),
+        (
+            String::from("CurrentURI"),
+            String::from("http://192.168.1.50/a.mp3"),
+        ),
+        (String::from("CurrentURIMetaData"), String::from(didl)),
+    ]);
+    manager.avt_set_uri(&args).await.unwrap();
+    let status = manager.status().await;
+    assert_eq!(status.artist.as_deref(), Some("La bagarre"));
+    assert_eq!(
+        status.title.as_deref(),
+        Some("La chanson de Giedré dans La dernière")
+    );
+    // GetPositionInfo suit (CurrentTrackMetaData DIDL de réponse).
+    let position = manager.avt_get_position_info().await.unwrap();
+    assert!(position.contains("La bagarre"), "{position}");
+}
