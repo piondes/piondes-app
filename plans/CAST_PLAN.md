@@ -1089,3 +1089,50 @@ chute du pont et la désactivation passent par le même
 `echec_de_lancement_rapporte_load_failed_au_sender` (G3 : LOAD_FAILED
 pour le bon sessionId, consommé au premier tick). Base : 357 tests
 verts, clippy 0, fmt OK.
+
+## §30bis. Sprint F6.2 — auto-update, config, volume, seams (G4, G6, G7, G8)
+
+- **G4/F6.2.1** : `ensure_current_vibecast` refondu en trois étages —
+  décision pure `install::update_decision` (absent / personnalisé /
+  illisible / identique / plus ancien / plus récent, testée seule),
+  cœur testable `update_if_needed(binary, managed_path, expected)`
+  (chemins en paramètres : les tests n'approchent jamais le vrai
+  `~/.local/bin`), téléchargement derrière le seam
+  `#[cfg(test)] install_hook`. `block_in_place` remplacé par
+  `spawn_blocking` (il paniquait sous le runtime `current_thread`
+  des tests). Au passage : `same_path` ne confond plus deux chemins
+  **différents** inexistants (l'ancienne comparaison `Option ==
+  Option` les déclarait identiques).
+- **G4/F6.2.2** : le message d'anti-boucle va dans `update_note`
+  (nouveau champ de `GET /api/cast`, jamais effacé au lancement du
+  daemon) au lieu de `last_error` (effacé au lancement suivant).
+  Décision mainteneur : champ dédié.
+- **G4/F6.2.3** : le nom nu `vibecast` (défaut de `vibecast_path`)
+  est résolu via le `PATH` avant la décision « géré ou
+  personnalisé » — une install `~/.local/bin` découverte par le PATH
+  est désormais gérée. Documenté dans `CLAUDE.md`.
+- **G6/F6.2.4** : `normalize_cast_settings` (ids DMR trimés +
+  grâces entières) appelée par `PUT /api/config` et `PUT /api/cast`
+  à l'écriture, et en tête de `sanitize_cast_settings` à la lecture
+  (la valeur trimée est stockée, plus la brute que vibecast
+  refusait au lancement).
+- **G7/F6.2.5** : le hook volume met à jour `config.volume` en
+  mémoire et envoie `ConfigChanged` **immédiatement** à chaque
+  valeur ; seule la persistance disque reste regroupée (2 s) — la
+  boucle de réapplication au boot et l'IHM ne voient plus une
+  valeur périmée pendant la fenêtre.
+- **G8/F6.2.6** : `warm_up_release` et `play_recorder` sont
+  `#[cfg(test)]` (champs, init, branches) ; plus de verrou de seam
+  pris en production à chaque `load`. Le `test_launcher` du lecteur
+  et le nouvel `install_hook` suivent le même schéma. Décision
+  mainteneur : `#[cfg(test)]`, pas d'injection constructeur.
+
+Tests : `update_decision_couvre_tous_les_cas`,
+`resolve_in_path_trouve_le_premier_repertoire`,
+`same_path_compare_les_chaines`,
+`chemin_personnalise_jamais_telecharge_ni_reecrit`,
+`anti_boucle_note_persistante_pas_dans_last_error`,
+`une_seule_tentative_dauto_mise_a_jour` (binaire factice
+`fake_executable`, aucun accès au vrai `~/.local/bin`),
+`put_config_trimme_les_ids_dmr`, `cast_settings_trimme_les_ids_dmr`,
+`volume_applique_immediatement_persiste_plus_tard`.

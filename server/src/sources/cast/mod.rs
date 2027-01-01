@@ -19,7 +19,11 @@
 //! connexion du pont : enregistrement, réception des commandes,
 //! rapport d'état chaque seconde (position réelle lue par l'IPC mpv).
 
+#[cfg(test)]
+use std::future::Future;
 use std::path::PathBuf;
+#[cfg(test)]
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -120,6 +124,12 @@ pub struct CastStatus {
     pub installed_version: Option<String>,
     /// Version attendue (constante VIBECAST_VERSION, release publiée).
     pub expected_version: String,
+    /// Note d'auto-mise-à-jour (G4/F6.2.2) : pourquoi le binaire
+    /// installé diffère de `expected_version` sans auto-installation
+    /// (chemin personnalisé, version plus récente, release publiée
+    /// désalignée) — contrairement à `detail`, ce message survit au
+    /// lancement du daemon.
+    pub update_note: Option<String>,
     /// Session en cours (média en lecture ou en pause).
     pub session: Option<CastSession>,
     /// Nom annoncé sur le réseau (configuration ou hostname).
@@ -168,12 +178,16 @@ pub struct CastManager {
     /// lancement. Une tâche périmée ne peut jamais l'effacer : la
     /// remise à zéro est gardée par comparaison de génération.
     pending_load_generation: AtomicU64,
-    /// Seam de test : quand présent, chaque préchauffage attend
-    /// `true` sur ce canal au lieu de sonder l'URL par HTTP (les
-    /// tests contrôlent la durée de propagation, sans réseau).
+    /// Seam de test (`#[cfg(test)]`, G8/F6.2.6) : quand présent,
+    /// chaque préchauffage attend `true` sur ce canal au lieu de
+    /// sonder l'URL par HTTP (les tests contrôlent la durée de
+    /// propagation, sans réseau). Zéro coût en production.
+    #[cfg(test)]
     warm_up_release: Mutex<Option<tokio::sync::watch::Receiver<bool>>>,
-    /// Seam de test : quand présent, remplace le lancement de mpv —
-    /// enregistre (URL, commandes mémorisées) sans lecteur.
+    /// Seam de test (`#[cfg(test)]`, G8/F6.2.6) : quand présent,
+    /// remplace le lancement de mpv — enregistre (URL, commandes
+    /// mémorisées) sans lecteur. Zéro coût en production.
+    #[cfg(test)]
     play_recorder: Mutex<Option<PlayRecorder>>,
     /// Déclenché quand un `load` arrive : coupe les autres sources.
     /// Câblé par main.rs.
@@ -191,6 +205,17 @@ pub struct CastManager {
     /// Une tentative d'auto-mise à jour par démarrage (F2.4/R3e) :
     /// jamais deux téléchargements dans la même vie du serveur.
     auto_update_attempted: AtomicBool,
+    /// Note d'auto-mise-à-jour (G4/F6.2.2) : contrairement à
+    /// `last_error`, jamais effacée au lancement du daemon — la
+    /// cause (chemin personnalisé, version désalignée) persiste tant
+    /// qu'elle existe.
+    update_note: RwLock<Option<String>>,
+    /// Seam de test (G8) : quand présent, remplace le téléchargement
+    /// réel de l'auto-mise-à-jour et retourne la version « installée
+    /// » — les scénarios (chemin personnalisé, anti-boucle, une
+    /// seule tentative) sont couverts sans réseau.
+    #[cfg(test)]
+    install_hook: Mutex<Option<InstallHook>>,
     last_error: RwLock<Option<String>>,
 }
 
@@ -207,7 +232,17 @@ type VolumeHook = Arc<dyn Fn(u8, bool) + Send + Sync>;
 
 /// Seam de test : enregistre (URL, commandes mémorisées) à la place
 /// du lancement de mpv (F1.4).
+#[cfg(test)]
 type PlayRecorder = Arc<dyn Fn(&str, PendingWarmCommands) + Send + Sync>;
+/// Seam de test (G8/F6.2.1) : remplace le téléchargement de
+/// l'auto-mise-à-jour et retourne la version « installée » après
+/// coup (`None` = illisible).
+#[cfg(test)]
+pub(crate) type InstallHook = std::sync::Arc<
+    dyn Fn() -> Pin<Box<dyn Future<Output = Result<Option<String>, VibecastInstallError>> + Send>>
+        + Send
+        + Sync,
+>;
 
 /// État interne de la session : ce que le pont connaît (sessionId
 /// vibecast) plus ce que l'API expose.
@@ -257,9 +292,14 @@ impl CastManager {
             pending_error: Mutex::new(None),
             load_generation: AtomicU64::new(0),
             pending_load_generation: AtomicU64::new(0),
+            #[cfg(test)]
             warm_up_release: Mutex::new(None),
+            #[cfg(test)]
             play_recorder: Mutex::new(None),
             auto_update_attempted: AtomicBool::new(false),
+            update_note: RwLock::new(None),
+            #[cfg(test)]
+            install_hook: Mutex::new(None),
             streaming_started_hook: Mutex::new(None),
             volume_hook: Mutex::new(None),
             volume_updates,
@@ -590,67 +630,80 @@ impl CastManager {
         if self.auto_update_attempted.swap(true, Ordering::Relaxed) {
             return Ok(());
         }
-        let binary = self.config.read().await.vibecast_path.clone();
-        if !binary_available(&binary) {
-            // Absent : le bouton d'installation de la vue reste le
-            // chemin explicite — rien à mettre à jour.
-            return Ok(());
-        }
-        // Chemin personnalisé : hors de portée de l'auto-update.
+        // Nom nu résolu via le PATH (G4/F6.2.3) : le défaut
+        // `vibecast` devient le chemin réel avant la décision « géré
+        // ou personnalisé ».
+        let raw = self.config.read().await.vibecast_path.clone();
+        let binary = install::resolve_binary_path(&raw);
         let managed_path = install::install_path();
-        let same_path = tokio::task::block_in_place(|| {
-            std::fs::canonicalize(&binary).ok() == std::fs::canonicalize(&managed_path).ok()
-                || binary == managed_path.display().to_string()
-        });
-        if !same_path {
-            tracing::info!(
-                path = %binary,
-                "Cast : vibecast hors de ~/.local/bin — mise à jour automatique désactivée (bouton d'installation manuel)"
-            );
-            return Ok(());
-        }
-        let expected = install::VIBECAST_VERSION;
-        let probe =
-            tokio::time::timeout(Duration::from_secs(5), install::installed_version(&binary))
-                .await
-                .ok()
-                .flatten();
-        if !install::is_outdated(probe.as_deref(), expected) {
-            if probe.as_deref() != Some(expected) {
-                tracing::info!(
-                    installed = probe.as_deref().unwrap_or("inconnue"),
-                    expected,
-                    "Cast : vibecast installé plus récent que la version épinglée — laissé en place"
-                );
-            }
-            return Ok(());
-        }
-        let installed = probe.unwrap_or_else(|| String::from("inconnue"));
-        tracing::info!(expected, %installed, "Cast : vibecast obsolète — mise à jour automatique");
-        let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(120))
-            .build()
-            .map_err(|err| VibecastInstallError::Download(err.to_string()))?;
-        install::install(&http).await?;
-        // Anti-boucle (F2.4) : si la release publiée n'annonce pas la
-        // version attendue, le dire une fois pour toutes au lieu de
-        // re-télécharger à chaque démarrage.
-        let now_installed = tokio::time::timeout(
-            Duration::from_secs(5),
-            install::installed_version(&managed_path.display().to_string()),
+        self.update_if_needed(
+            &binary,
+            &managed_path.display().to_string(),
+            install::VIBECAST_VERSION,
         )
         .await
-        .ok()
-        .flatten();
+    }
+
+    /// Cœur testable de l'auto-mise-à-jour (G4/F6.2.1) : la décision
+    /// est pure (`install::update_decision`), le téléchargement est
+    /// derrière un seam `#[cfg(test)]`, et les chemins sont des
+    /// paramètres — les tests n'approchent jamais le vrai
+    /// `~/.local/bin`. Jamais `block_in_place` (qui panique sous le
+    /// runtime `current_thread` des tests) : la comparaison de
+    /// chemins passe par `spawn_blocking`.
+    async fn update_if_needed(
+        self: &Arc<Self>,
+        binary: &str,
+        managed_path: &str,
+        expected: &str,
+    ) -> Result<(), VibecastInstallError> {
+        let available = binary_available(binary);
+        // Sonde --version bornée (F2.1/R3d) : un binaire qui pend ne
+        // gèle pas la décision.
+        let probe = if available {
+            tokio::time::timeout(Duration::from_secs(5), install::installed_version(binary))
+                .await
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+        let managed = {
+            let binary = binary.to_string();
+            let managed_path = managed_path.to_string();
+            tokio::task::spawn_blocking(move || install::same_path(&binary, &managed_path))
+                .await
+                .unwrap_or(false)
+        };
+        match install::update_decision(available, managed, probe.as_deref(), expected) {
+            install::UpdateDecision::Skip(note) => {
+                if let Some(note) = note {
+                    tracing::info!("Cast : vibecast — {note}");
+                    *self.update_note.write().await = Some(note);
+                }
+                return Ok(());
+            }
+            install::UpdateDecision::Install => {}
+        }
+        tracing::info!(
+            expected,
+            installed = probe.as_deref().unwrap_or("inconnue"),
+            path = %binary,
+            "Cast : vibecast obsolète — mise à jour automatique"
+        );
+        let now_installed = self.fetch_and_install(managed_path).await?;
+        // Anti-boucle (F2.4) : si la release publiée n'annonce pas la
+        // version attendue, le dire une fois pour toutes au lieu de
+        // re-télécharger à chaque démarrage. Dans `update_note`
+        // (F6.2.2) : `last_error` est effacé au lancement suivant du
+        // daemon et le message disparaissait.
         if now_installed.as_deref() != Some(expected) {
             let message = format!(
-                "la release publiée annonce {}, attendu {} — empreintes ou release à corriger",
+                "la release publiée annonce {}, attendu {expected} — empreintes ou release à corriger",
                 now_installed.as_deref().unwrap_or("une version illisible"),
-                expected
             );
             tracing::error!("Cast : {message}");
-            *self.last_error.write().await = Some(message);
+            *self.update_note.write().await = Some(message);
             return Ok(());
         }
         // Le daemon tourne peut-être sur l'ancien binaire : l'arrêter,
@@ -658,6 +711,36 @@ impl CastManager {
         self.daemon.stop().await;
         let _ = self.events.send(crate::api::ws::Event::SourceChanged);
         Ok(())
+    }
+
+    /// Télécharge la release épinglée puis sonde la version
+    /// effectivement installée. Seam de test (G8/F6.2.1) : quand
+    /// `install_hook` est posé, il remplace le téléchargement et
+    /// fournit la version « installée » — sans réseau.
+    async fn fetch_and_install(
+        self: &Arc<Self>,
+        managed_path: &str,
+    ) -> Result<Option<String>, VibecastInstallError> {
+        #[cfg(test)]
+        {
+            let hook = self.install_hook.lock().await.clone();
+            if let Some(hook) = hook {
+                return hook().await;
+            }
+        }
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(120))
+            .build()
+            .map_err(|err| VibecastInstallError::Download(err.to_string()))?;
+        install::install(&http).await?;
+        Ok(tokio::time::timeout(
+            Duration::from_secs(5),
+            install::installed_version(managed_path),
+        )
+        .await
+        .ok()
+        .flatten())
     }
 
     /// Boucle de surveillance : maintient le daemon vivant tant que la
@@ -797,18 +880,32 @@ impl CastManager {
         })
     }
 
+    /// Applique les pause/seek mémorisés pendant un préchauffage
+    /// (parking F1.3) — factored pour le seam `play_recorder`.
+    async fn apply_pending_warm_commands(player: &CastPlayer, pending: &PendingWarmCommands) {
+        if let Some(paused) = pending.paused {
+            let _ = player.set_paused(paused).await;
+        }
+        if let Some(position) = pending.seek {
+            let _ = player.seek(position).await;
+        }
+    }
+
     /// Préchauffage : sonde HTTP réelle, ou porte de test si un
     /// canal de libération est installé (F1.4 : les tests contrôlent
     /// la durée de propagation sans réseau ni CDN).
     async fn run_warm_up(&self, url: &str, headers: &[(String, String)]) {
-        let gate = self.warm_up_release.lock().await.clone();
-        if let Some(mut gate) = gate {
-            loop {
-                if *gate.borrow_and_update() {
-                    return;
-                }
-                if gate.changed().await.is_err() {
-                    return;
+        #[cfg(test)]
+        {
+            let gate = self.warm_up_release.lock().await.clone();
+            if let Some(mut gate) = gate {
+                loop {
+                    if *gate.borrow_and_update() {
+                        return;
+                    }
+                    if gate.changed().await.is_err() {
+                        return;
+                    }
                 }
             }
         }
@@ -1046,8 +1143,12 @@ impl CastManager {
                         return;
                     }
                     // Seam de test : lecteur remplacé par un
-                    // enregistreur, sans mpv (cf. tests F1.4).
+                    // enregistreur, sans mpv (cf. tests F1.4,
+                    // `#[cfg(test)]` G8/F6.2.6).
+                    #[cfg(test)]
                     let recording = manager.play_recorder.lock().await.clone().is_some();
+                    #[cfg(not(test))]
+                    let recording = false;
                     if !recording {
                         match manager
                             .player
@@ -1118,16 +1219,14 @@ impl CastManager {
                         let mut session = manager.session.lock().await;
                         std::mem::take(&mut session.pending)
                     };
+                    #[cfg(test)]
                     if let Some(recorder) = manager.play_recorder.lock().await.clone() {
                         recorder(&load_url, pending);
                     } else {
-                        if let Some(paused) = pending.paused {
-                            let _ = manager.player.set_paused(paused).await;
-                        }
-                        if let Some(position) = pending.seek {
-                            let _ = manager.player.seek(position).await;
-                        }
+                        Self::apply_pending_warm_commands(&manager.player, &pending).await;
                     }
+                    #[cfg(not(test))]
+                    Self::apply_pending_warm_commands(&manager.player, &pending).await;
                     if let Some(hook) = manager.streaming_started_hook.lock().await.clone() {
                         hook();
                     }
@@ -1357,7 +1456,9 @@ impl CastManager {
                     .unwrap_or_else(|| String::from("démarrage…")),
             )
         };
+        let update_note = self.update_note.read().await.clone();
         CastStatus {
+            update_note,
             available,
             enabled,
             running,
@@ -1840,6 +1941,112 @@ mod tests {
             tick2.sent.is_empty(),
             "l'erreur doit être consommée : {:?}",
             tick2.sent
+        );
+    }
+
+    /// Binaire factice exécutable (G4/F6.2.1) : présent sur le
+    /// disque, mais son `--version` échoue (pas un vibecast réel) —
+    /// la sonde renvoie `None`, sans approcher `~/.local/bin`.
+    fn fake_executable(tag: &str) -> PathBuf {
+        let dir = isolated_dir(tag);
+        std::fs::create_dir_all(&dir).ok();
+        let path = dir.join("vibecast");
+        std::fs::write(&path, b"#!/bin/sh\nexit 1\n").ok();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
+        }
+        path
+    }
+
+    /// G4/F6.2.1 : un chemin personnalisé n'est jamais téléchargé ni
+    /// réécrit — l'écart est signalé dans `update_note`.
+    #[tokio::test]
+    async fn chemin_personnalise_jamais_telecharge_ni_reecrit() {
+        let (manager, _release) = bridged_player_manager("g4-custom").await;
+        let binary = fake_executable("g4-custom-bin");
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hook_calls = std::sync::Arc::clone(&calls);
+        *manager.install_hook.lock().await = Some(std::sync::Arc::new(move || {
+            let calls = std::sync::Arc::clone(&hook_calls);
+            Box::pin(async move {
+                calls.fetch_add(1, Ordering::Relaxed);
+                Err(VibecastInstallError::Download(
+                    "ne doit jamais être appelé sur un chemin personnalisé".into(),
+                ))
+            })
+        }));
+        let path = binary.display().to_string();
+        manager
+            .update_if_needed(
+                &path,
+                "/tmp/piondes-managed-inexistant/vibecast",
+                "9.9.9-dmr99",
+            )
+            .await
+            .expect("skip sans erreur");
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            0,
+            "aucun téléchargement sur un chemin personnalisé"
+        );
+        let note = manager.update_note.read().await.clone().unwrap_or_default();
+        assert!(note.contains("personnalisé"), "update_note : {note}");
+        // Le binaire est intact.
+        assert!(binary.is_file());
+    }
+
+    /// G4/F6.2.2 : version annoncée ≠ attendue après installation →
+    /// anti-boucle, le message va dans `update_note` (pas dans
+    /// `last_error`, effacé au lancement suivant du daemon).
+    #[tokio::test]
+    async fn anti_boucle_note_persistante_pas_dans_last_error() {
+        let (manager, _release) = bridged_player_manager("g4-antiboucle").await;
+        let binary = fake_executable("g4-antiboucle-bin");
+        *manager.install_hook.lock().await = Some(std::sync::Arc::new(|| {
+            Box::pin(async move { Ok(Some(String::from("0.1.0-dmr1"))) })
+        }));
+        // Binaire « géré » : même chemin pour les deux.
+        let path = binary.display().to_string();
+        manager
+            .update_if_needed(&path, &path, "9.9.9-dmr99")
+            .await
+            .expect("anti-boucle sans erreur");
+        let note = manager.update_note.read().await.clone().unwrap_or_default();
+        assert!(note.contains("annonce"), "update_note : {note}");
+        assert!(note.contains("attendu 9.9.9-dmr99"), "update_note : {note}");
+        assert!(
+            manager.last_error.read().await.is_none(),
+            "F6.2.2 : le message ne va plus dans last_error"
+        );
+    }
+
+    /// G4 (F2.4) : une seule tentative d'auto-mise-à-jour par
+    /// démarrage — le drapeau coupe court au second appel.
+    #[tokio::test]
+    async fn une_seule_tentative_dauto_mise_a_jour() {
+        let (manager, _release) = bridged_player_manager("g4-once").await;
+        let binary = fake_executable("g4-once-bin");
+        manager.config.write().await.vibecast_path = binary.display().to_string();
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hook_calls = std::sync::Arc::clone(&calls);
+        *manager.install_hook.lock().await = Some(std::sync::Arc::new(move || {
+            let calls = std::sync::Arc::clone(&hook_calls);
+            Box::pin(async move {
+                calls.fetch_add(1, Ordering::Relaxed);
+                Err(VibecastInstallError::Download("une seule tentative".into()))
+            })
+        }));
+        manager.ensure_current_vibecast().await.expect("ok");
+        assert!(manager.auto_update_attempted.load(Ordering::Relaxed));
+        // Même en re-pointant la config : le drapeau coupe.
+        manager.config.write().await.vibecast_path =
+            fake_executable("g4-once-other").display().to_string();
+        manager.ensure_current_vibecast().await.expect("ok");
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            0,
+            "une seule tentative par démarrage"
         );
     }
 

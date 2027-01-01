@@ -94,14 +94,15 @@ pub(crate) async fn cast_settings(
         candidate.cast_media_grace_secs = secs;
     }
     if let Some(ids) = &request.dmr_app_ids {
-        candidate.cast_dmr_app_ids = ids.iter().map(|id| id.trim().to_string()).collect();
+        candidate.cast_dmr_app_ids = ids.clone();
     }
     if let Some(alias_enabled) = request.alias_enabled {
         candidate.cast_alias_enabled = alias_enabled;
     }
-    // Grâces en entiers (R13/F3.4) : vibecast attend des secondes
-    // entières, l'UI affiche sans perte.
-    candidate.normalize_cast_graces();
+    // Réglages normalisés (R13/F3.4 + G6/F6.2.4) : grâces en
+    // entiers, ids d'apps DMR trimés (validate contrôle la valeur
+    // trimée, la stocker brute cassait le lancement de vibecast).
+    candidate.normalize_cast_settings();
     candidate
         .validate_cast_settings()
         .map_err(ApiError::Invalid)?;

@@ -491,12 +491,33 @@ impl Config {
         self.cast_media_grace_secs = self.cast_media_grace_secs.round();
     }
 
+    /// Normalise les réglages Cast **à l'écriture** (G6/F6.2.4) :
+    /// grâces en entiers (R13/F3.4) et ids d'apps DMR trimés.
+    /// `validate_cast_settings` contrôlait sur la valeur trimée
+    /// mais `PUT /api/config` persistait la valeur brute — vibecast
+    /// refusait ensuite un `--dmr-app-ids` avec espaces.
+    pub fn normalize_cast_settings(&mut self) {
+        self.cast_dmr_app_ids = self
+            .cast_dmr_app_ids
+            .iter()
+            .map(|id| id.trim().to_string())
+            .collect();
+        self.normalize_cast_graces();
+    }
+
     /// Correction à la lecture (R5/F3.1) : une config existante
     /// invalide ne doit pas empêcher le démarrage — les valeurs
     /// hors bornes repartent sur leurs défauts, les ids mal formés
     /// sont filtrés (dédupliqués), avec un avertissement par
     /// correction. Seule l'écriture via l'API refuse.
     pub fn sanitize_cast_settings(&mut self) {
+        // Ids trimés d'abord (G6/F6.2.4) : le filtre contrôle et
+        // conserve la valeur trimmée, pas l'élément brut.
+        self.cast_dmr_app_ids = self
+            .cast_dmr_app_ids
+            .iter()
+            .map(|id| id.trim().to_string())
+            .collect();
         for (label, value, default) in [
             (
                 "cast_sender_grace_secs",
