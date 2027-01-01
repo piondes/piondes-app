@@ -1243,3 +1243,20 @@ Déploiement : release vibecast `0.2.2-dmr16` (accord mainteneur
 requis), puis bump `VIBECAST_VERSION` + empreintes côté piondes.
 Candidat évident à une remontée amont — tolérance générique et
 sans risque pour les senders conformes.
+
+**Volume (suite du §32, même session de test)** : après le
+correctif 0020 (pause/stop OK), le curseur de volume GrayJay
+restait sans effet. Trace : SET_VOLUME sur le namespace receiver —
+`{"volume":{"level":0.472,"muted":null},"requestId":45}` — puis
+**rien** : ni forward au pont, ni RECEIVER_STATUS. Cause :
+`Patch<T>` (vibecast) rejette le `null` explicite par conception
+(« an explicit JSON null is rejected »), et GrayJay sérialise
+`muted` à `null`. Toute la `SetVolumeRequest` échouait — receiver
+**et** média (même `VolumeUpdate`). Correctif : patch
+`0021-dmr-volume-null-tolerant` — helper `patch::nullable` (null →
+`Missing`, valeur du mauvais type toujours refusée) sur les 4
+champs de `VolumeUpdate` ; le test amont
+`set_volume_rejects_explicit_null_for_non_nullable_field` est
+retourné en `set_volume_treats_explicit_null_as_omitted`.
+Workspace patché (0001-0021) : 320 tests verts, clippy 0, fmt OK ;
+série vérifiée sur clone vierge.

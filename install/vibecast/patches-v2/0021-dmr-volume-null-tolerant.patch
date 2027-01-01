@@ -1,0 +1,144 @@
+diff --git a/crates/vibecast-messages/src/common.rs b/crates/vibecast-messages/src/common.rs
+index 811371f..44c2e02 100644
+--- a/crates/vibecast-messages/src/common.rs
++++ b/crates/vibecast-messages/src/common.rs
+@@ -125,16 +125,16 @@ impl Volume {
+ #[serde(rename_all = "camelCase")]
+ pub struct VolumeUpdate {
+     /// Requested level, if provided.
+-    #[serde(default)]
++    #[serde(default, deserialize_with = "crate::patch::nullable")]
+     pub level: Patch<f64>,
+     /// Requested mute state, if provided.
+-    #[serde(default)]
++    #[serde(default, deserialize_with = "crate::patch::nullable")]
+     pub muted: Patch<bool>,
+     /// Requested control type, if provided.
+-    #[serde(default)]
++    #[serde(default, deserialize_with = "crate::patch::nullable")]
+     pub control_type: Patch<String>,
+     /// Requested step interval, if provided.
+-    #[serde(default)]
++    #[serde(default, deserialize_with = "crate::patch::nullable")]
+     pub step_interval: Patch<f64>,
+ }
+ 
+diff --git a/crates/vibecast-messages/src/patch.rs b/crates/vibecast-messages/src/patch.rs
+index f7ba636..b821d77 100644
+--- a/crates/vibecast-messages/src/patch.rs
++++ b/crates/vibecast-messages/src/patch.rs
+@@ -38,6 +38,25 @@ impl<T> Patch<T> {
+     }
+ }
+ 
++/// [piondes patch] Deserialize a `Patch<T>` treating an explicit
++/// JSON `null` as [`Patch::Missing`] — some senders (GrayJay)
++/// serialize absent fields as `null` instead of omitting them
++/// (`{"volume":{"level":0.47,"muted":null}}` in receiver/media
++/// SET_VOLUME); rejecting the whole message would silently lose
++/// the command. Non-null values deserialize as usual.
++pub fn nullable<'de, D, T>(deserializer: D) -> Result<Patch<T>, D::Error>
++where
++    T: serde::de::DeserializeOwned,
++    D: Deserializer<'de>,
++{
++    match Option::<serde_json::Value>::deserialize(deserializer)? {
++        None => Ok(Patch::Missing),
++        Some(value) => serde_json::from_value(value)
++            .map(Patch::Set)
++            .map_err(serde::de::Error::custom),
++    }
++}
++
+ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Patch<T> {
+     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+     where
+@@ -48,3 +67,59 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Patch<T> {
+         T::deserialize(deserializer).map(Patch::Set)
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::nullable;
++    use crate::common::VolumeUpdate;
++    use crate::patch::Patch;
++    use serde::Deserialize;
++    use serde_json::json;
++
++    /// [piondes patch] GrayJay sends `{"volume":{"level":0.47,"muted":
++    /// null}}` — an explicit null must read as "field not provided",
++    /// not reject the whole SET_VOLUME.
++    #[test]
++    fn volume_update_accepts_explicit_nulls() {
++        let update: VolumeUpdate =
++            serde_json::from_value(json!({"level": 0.472_627_729_177_475_f64, "muted": null}))
++                .expect("muted:null doit être accepté");
++        assert_eq!(update.level, Patch::Set(0.472_627_729_177_475_f64));
++        assert_eq!(update.muted, Patch::Missing);
++
++        // Valeurs réelles toujours désérialisées.
++        let update: VolumeUpdate =
++            serde_json::from_value(json!({"level": 0.5, "muted": true})).expect("valeurs");
++        assert_eq!(update.level, Patch::Set(0.5));
++        assert_eq!(update.muted, Patch::Set(true));
++
++        // Champs absents : inchangé (sémantique d'origine).
++        let update: VolumeUpdate = serde_json::from_value(json!({})).expect("vide");
++        assert_eq!(update.level, Patch::Missing);
++        assert_eq!(update.muted, Patch::Missing);
++    }
++
++    /// The helper rejects values of the wrong type — null is
++    /// tolerated, garbage is not.
++    #[test]
++    fn nullable_rejects_wrong_types() {
++        #[derive(Debug, Deserialize, PartialEq)]
++        struct Wrapper {
++            #[serde(deserialize_with = "nullable")]
++            value: Patch<bool>,
++        }
++        assert!(serde_json::from_value::<Wrapper>(json!({"value": "yes"})).is_err());
++        assert_eq!(
++            serde_json::from_value::<Wrapper>(json!({"value": null})).ok(),
++            Some(Wrapper {
++                value: Patch::Missing
++            })
++        );
++        assert_eq!(
++            serde_json::from_value::<Wrapper>(json!({"value": true})).ok(),
++            Some(Wrapper {
++                value: Patch::Set(true)
++            })
++        );
++    }
++}
+diff --git a/crates/vibecast-messages/src/tests.rs b/crates/vibecast-messages/src/tests.rs
+index 78da4ba..a9dcc65 100644
+--- a/crates/vibecast-messages/src/tests.rs
++++ b/crates/vibecast-messages/src/tests.rs
+@@ -74,11 +74,20 @@ fn set_volume_applies_only_provided_fields() {
+ }
+ 
+ #[test]
+-fn set_volume_rejects_explicit_null_for_non_nullable_field() {
+-    // An explicit `null` for a non-nullable field is a malformed update, not
+-    // an omission: it must fail to parse rather than be silently ignored.
++fn set_volume_treats_explicit_null_as_omitted() {
++    // [piondes patch] Some senders (GrayJay) serialize absent volume
++    // fields as an explicit `null` instead of omitting the key —
++    // rejecting the whole SET_VOLUME silently lost the command.
++    // Null now reads as an omission; wrong-typed values still fail.
++    let result: SetVolumeRequest = serde_json::from_value(
++        json!({"type": "SET_VOLUME", "requestId": 2, "volume": {"level": null, "muted": true}}),
++    )
++    .expect("level:null doit être traité comme un champ omis");
++    assert!(!result.volume.level.is_set());
++    assert!(result.volume.muted.is_set());
++    // Une valeur du mauvais type reste refusée.
+     let result: Result<SetVolumeRequest, _> = serde_json::from_value(
+-        json!({"type": "SET_VOLUME", "requestId": 2, "volume": {"level": null}}),
++        json!({"type": "SET_VOLUME", "requestId": 2, "volume": {"level": "loud"}}),
+     );
+     assert!(result.is_err());
+ }
