@@ -858,6 +858,27 @@ pub mod tests {
         let _ = std::fs::remove_file(&state.config_path);
     }
 
+    /// §34/§35 (option A) : la route du manifest réécrit répond 404
+    /// quand aucun flux courant n'existe (pas de session Cast) ou
+    /// quand le jeton ne correspond pas.
+    #[tokio::test]
+    async fn cast_manifest_route_repond_404_sans_manifest_courant() {
+        let state = test_state();
+        let app = router(state.clone());
+        for uri in [
+            "/api/cast/manifest/abc123.mpd",
+            "/api/cast/manifest/nimporte.mpd",
+        ] {
+            let response = app.clone().oneshot_get(uri).await;
+            assert_eq!(
+                response.status(),
+                StatusCode::NOT_FOUND,
+                "404 attendu pour {uri}"
+            );
+        }
+        let _ = std::fs::remove_file(&state.config_path);
+    }
+
     #[tokio::test]
     async fn cast_settings_persiste_les_valeurs_valides() {
         let state = test_state();

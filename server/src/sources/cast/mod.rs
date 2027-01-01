@@ -39,6 +39,7 @@ use crate::config::Config;
 
 pub mod install;
 use install::VibecastInstallError;
+mod manifest;
 mod player;
 
 use player::{choose_stream, CastPlayer, PlayerError};
@@ -325,6 +326,19 @@ struct CastInternal {
     /// relance mpv dessus, à la position figée.
     media_url: Option<String>,
     media_headers: Vec<(String, String)>,
+    /// Manifest DASH réécrit audio seul (§34/§35, option A) : servi à
+    /// mpv par l'API (`/api/cast/manifest/<token>.mpd`). Remplacé au
+    /// `load` suivant, vidé avec la session.
+    manifest_rewrite: Option<ManifestRewrite>,
+}
+
+/// Manifest DASH audio seul en attente d'être servi à mpv par la
+/// route `GET /api/cast/manifest/<name>` (cf. `manifest::Rewritten`).
+struct ManifestRewrite {
+    /// Nom de fichier servi (`<token>.mpd`) — sert de jeton.
+    name: String,
+    /// MPD audio seul (adaptation sets vidéo retirés).
+    content: String,
 }
 
 /// Commande à appliquer au mpv lancé en fin de préchauffage.
@@ -603,12 +617,26 @@ impl CastManager {
             session.session_id = None;
             session.media_url = None;
             session.media_headers = Vec::new();
+            session.manifest_rewrite = None;
         }
         // Rend périmée toute tâche de lecture/préchauffage en vol
         // (elle ne lancera pas de mpv orphelin) et referme la
         // fenêtre de lancement.
         self.invalidate_pending_loads().await;
         self.player.stop().await;
+    }
+
+    /// Contenu du manifest DASH réécrit pour le nom demandé
+    /// (`<token>.mpd`), s'il existe — servi par
+    /// `GET /api/cast/manifest/<name>`. `None` : mauvais jeton ou
+    /// plus de manifest en cours (la session a changé ou cessé).
+    pub(crate) async fn rewritten_manifest(&self, name: &str) -> Option<String> {
+        let session = self.session.lock().await;
+        session
+            .manifest_rewrite
+            .as_ref()
+            .filter(|manifest| manifest.name == name)
+            .map(|manifest| manifest.content.clone())
     }
 
     /// État du bundle de certificats : présence, nombre de fenêtres,
@@ -1228,6 +1256,10 @@ impl CastManager {
                     // mpv à la position figée sur la même URL.
                     session.media_url = Some(url.to_string());
                     session.media_headers = headers.clone();
+                    // Nouveau média : le manifest réécrit éventuel de
+                    // l'ancien ne doit plus être servi (celui du
+                    // nouveau flux, s'il réussit, le remplacera).
+                    session.manifest_rewrite = None;
                     session.public = Some(CastSession {
                         title: title.clone(),
                         subtitle,
@@ -1292,6 +1324,55 @@ impl CastManager {
                         tracing::debug!("Cast : load remplacé avant le lancement, lecture annulée");
                         return;
                     }
+                    // Manifest DASH audio seul (§34-§36, option A) :
+                    // les adaptation sets vidéo sont retirés — PiOndes
+                    // ne diffuse jamais la vidéo. Quand le manifest se
+                    // réduit à un fichier audio unique, il est joué
+                    // directement : le demuxer DASH de lavf ouvre ses
+                    // médias dans des sous-flux NON cherchables (tout
+                    // seek éloigné y meurt en « partial file », §36).
+                    // Le MPD multi-représentations restant est servi
+                    // par l'API — un fichier local serait bloqué par la
+                    // whitelist de protocoles de lavf (§35). Tout échec
+                    // se replie silencieusement sur l'URL d'origine
+                    // (leçon §31).
+                    let load_url = {
+                        let api_base =
+                            format!("http://127.0.0.1:{}", manager.config.read().await.http_port);
+                        match manifest::audio_only(&load_url, &load_headers, &api_base).await {
+                            Some(rewritten) => {
+                                // Le téléchargement (borné) a pris du
+                                // temps : une tâche plus récente a pu
+                                // passer — sa session ne doit pas être
+                                // écrasée.
+                                if manager.load_generation.load(Ordering::Relaxed) != generation {
+                                    tracing::debug!(
+                                        "Cast : load remplacé pendant la réécriture du manifest, lecture annulée"
+                                    );
+                                    return;
+                                }
+                                match rewritten {
+                                    manifest::Rewritten::Direct(url) => {
+                                        let mut session = manager.session.lock().await;
+                                        session.media_url = Some(url.clone());
+                                        session.manifest_rewrite = None;
+                                        url
+                                    }
+                                    manifest::Rewritten::Manifest { url, name, content } => {
+                                        let mut session = manager.session.lock().await;
+                                        session.media_url = Some(url.clone());
+                                        session.manifest_rewrite =
+                                            Some(ManifestRewrite { name, content });
+                                        tracing::info!(
+                                            "Cast : manifest réécrit audio seul (adaptation set vidéo retiré)"
+                                        );
+                                        url
+                                    }
+                                }
+                            }
+                            None => load_url,
+                        }
+                    };
                     // Seam de test : lecteur remplacé par un
                     // enregistreur, sans mpv (cf. tests F1.4,
                     // `#[cfg(test)]` G8/F6.2.6).
@@ -2069,6 +2150,137 @@ mod tests {
             "lancement après stop_playback : {recorded:?}"
         );
         assert_eq!(manager.pending_load_generation.load(Ordering::Relaxed), 0);
+    }
+
+    /// §36 option A : un manifest DASH audio+vidéo mono-fichier est
+    /// contourné — mpv reçoit l'URL du fichier audio DIRECTEMENT (le
+    /// demuxer DASH de lavf ouvre ses médias dans des sous-flux non
+    /// cherchables : tout seek éloigné y meurt).
+    #[tokio::test]
+    async fn load_mpd_mono_fichier_joue_laudio_directement() {
+        let url = manifest::serve_forever(manifest::FIXTURE_MPD).await;
+        let (manager, _release, recorded) = bridged_manager("mpd-audio-only").await;
+        let mut sink = RecordingSink::default();
+        manager
+            .handle_bridge_message(&mut sink, &load_message(&url))
+            .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let recorded = recorded.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert_eq!(recorded.len(), 1, "un lancement : {recorded:?}");
+        let played = recorded[0].0.clone();
+        assert_eq!(
+            played, "http://media.example/audio-ece1c5e3",
+            "mpv joue le fichier audio directement, sans demuxer DASH"
+        );
+        // La vidéo n'est plus du tout tirée, et le watchdog relancera
+        // sur cette même URL directe.
+        {
+            let session = manager.session.lock().await;
+            assert_eq!(session.media_url.as_deref(), Some(played.as_str()));
+            assert!(session.manifest_rewrite.is_none());
+        }
+    }
+
+    /// §36 option A : manifest à plusieurs représentations audio — le
+    /// contournement direct ne s'applique pas, le manifest réécrit
+    /// (audio seul) est servi par l'API de PiOndes.
+    #[tokio::test]
+    async fn load_mpd_multi_representations_sert_le_manifest() {
+        let url = manifest::serve_forever(manifest::FIXTURE_MPD_TWO_AUDIO).await;
+        let (manager, _release, recorded) = bridged_manager("mpd-audio-multi").await;
+        let mut sink = RecordingSink::default();
+        manager
+            .handle_bridge_message(&mut sink, &load_message(&url))
+            .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let recorded = recorded.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert_eq!(recorded.len(), 1, "un lancement : {recorded:?}");
+        let played = recorded[0].0.clone();
+        assert!(
+            played.starts_with("http://127.0.0.1:") && played.contains("/api/cast/manifest/"),
+            "mpv joue l'URL servie par l'API : {played}"
+        );
+        // Le manifest servi ne contient plus la vidéo…
+        let name = played.rsplit('/').next().expect("nom de fichier");
+        let content = manager
+            .rewritten_manifest(name)
+            .await
+            .expect("manifest servi par l'API");
+        assert!(!content.contains("video/mp4"), "vidéo retirée du manifest");
+        assert!(content.contains("audio-low"));
+        // …le watchdog relancera sur cette URL…
+        {
+            let session = manager.session.lock().await;
+            assert_eq!(session.media_url.as_deref(), Some(played.as_str()));
+        }
+        // …et vider la session cesse de le servir (404).
+        manager.clear_session().await;
+        assert!(
+            manager.rewritten_manifest(name).await.is_none(),
+            "le manifest n'est plus servi après clear_session"
+        );
+        let session = manager.session.lock().await;
+        assert!(session.manifest_rewrite.is_none());
+    }
+
+    /// §34/§35 option A : un média non-MPD (radio, googlevideo, mp3)
+    /// n'est pas du tout concerné — aucune réécriture.
+    #[tokio::test]
+    async fn load_non_mpd_ne_cree_pas_de_manifest() {
+        let (manager, _release, recorded) = bridged_manager("mpd-no-rewrite").await;
+        let mut sink = RecordingSink::default();
+        manager
+            .handle_bridge_message(&mut sink, &load_message("https://stream.example/a.mp3"))
+            .await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let recorded = recorded.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].0, "https://stream.example/a.mp3");
+        let session = manager.session.lock().await;
+        assert!(session.manifest_rewrite.is_none());
+    }
+
+    /// §36 option A : deux `load` MPD successifs — l'ancien manifest
+    /// n'est plus servi quand le nouveau le remplace.
+    #[tokio::test]
+    async fn deux_loads_mpd_ancien_manifest_plus_servi() {
+        let url = manifest::serve_forever(manifest::FIXTURE_MPD_TWO_AUDIO).await;
+        let (manager, _release, _recorded) = bridged_manager("mpd-two").await;
+        let mut sink = RecordingSink::default();
+        manager
+            .handle_bridge_message(&mut sink, &load_message(&url))
+            .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let first = {
+            let session = manager.session.lock().await;
+            session
+                .manifest_rewrite
+                .as_ref()
+                .expect("premier manifest réécrit")
+                .name
+                .clone()
+        };
+        manager
+            .handle_bridge_message(&mut sink, &load_message(&url))
+            .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            manager.rewritten_manifest(&first).await.is_none(),
+            "l'ancien manifest n'est plus servi au profit du nouveau"
+        );
+        // Le garde de session doit être relâché avant le second appel :
+        // rewritten_manifest prend le même verrou (non réentrant).
+        let current_name = {
+            let session = manager.session.lock().await;
+            session
+                .manifest_rewrite
+                .as_ref()
+                .expect("nouveau manifest")
+                .name
+                .clone()
+        };
+        assert_ne!(current_name, first);
+        assert!(manager.rewritten_manifest(&current_name).await.is_some());
     }
 
     /// G1 (F6.1.2) : `apply()` (reconfiguration, désactivation de la

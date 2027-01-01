@@ -1337,3 +1337,113 @@ d'amélioration possible (décision mainteneur) : réécrire le MPD pour
 n'exposer que l'adaptation set audio (PiOndes ne diffuse jamais la
 vidéo) — l'audio seul (~50-100 kbps) tient dans le débit du
 compte-gouttes et le seek redeviendrait jouable.
+## §35. MPD audio seul (option A) — implémentation et leçon whitelist lavf (1er janv.)
+
+Suit §34 : la piste « ne pas exposer la vidéo au demuxer DASH » a été
+validée par le mainteneur. PiOndes réécrit lui-même les manifests DASH.
+
+**Module `server/src/sources/cast/manifest.rs`** :
+- ne touche QUE les URL dont le chemin finit par `.mpd` (le proxy
+  vibecast sert `…/manifest/<uuid>/m0.mpd?v=N`) ; radio, googlevideo,
+  fichiers directs : aucun changement de comportement ;
+- télécharge le manifest avec les mêmes en-têtes que mpv, délais
+  bornés (connexion 3 s, total 8 s) — le lancement n'est jamais
+  bloqué par un confort ;
+- retire les adaptation sets **vidéo** du texte par plages d'octets
+  (`roxmltree::Node::range`) : le reste du document est préservé à
+  l'octet près ; détecte la vidéo par `mimeType`/`contentType` du set
+  ou à défaut de la première représentation ;
+- périmètre sûr uniquement : MPD `type="static"` (le live est
+  intouchable), XML valide, et toutes les URLs restantes absolues —
+  sinon repli silencieux sur l'URL d'origine (jamais d'erreur au
+  sender, leçon §31).
+
+**Leçon terrain — whitelist de protocoles lavf** : la première
+implémentation servait le MPD réécrit comme **fichier local** à mpv.
+Reproduit sur le Salon : lavf blanchiste les sous-protocoles du
+demuxer DASH selon le schéma de l'entrée — `file,crypto,data` pour un
+fichier — et refuse `http(s)` pour les segments :
+
+    [ffmpeg] https: Protocol 'https' not on whitelist 'file,crypto,data'!
+    [ffmpeg/demuxer] dash: Error when loading first fragment of playlist
+
+L'option mpv `--demuxer-lavf-o=protocol_whitelist=…` ne passe pas
+(virgules = séparateur de la liste d'options, échappement `%n%`
+refusé). **Le MPD réécrit est donc servi par l'API de PiOndes** :
+`GET /api/cast/manifest/<token>.mpd` (route interne, jeton aléatoire
+128 bits issu de `/dev/urandom`, 404 dès que le flux courant change
+ou que la session cesse — le manifest contient des URLs signées).
+mpv joue `http://127.0.0.1:<http_port>/api/cast/manifest/<token>.mpd`
+: l'entrée `http://` ouvre la whitelist http(s) pour les segments,
+exactement comme le manifest de vibecast aujourd'hui.
+
+**Branchement (`mod.rs`)** : dans la tâche de `load`, après la garde
+de génération et avant `play()` — la garde est **re-testée après le
+téléchargement** ; la session (`media_url` + `manifest_rewrite`) n'est
+touchée que si la génération est toujours la sienne. Le manifest est
+remplacé au `load` suivant, vidé par `clear_session`. Le watchdog de
+gel relance naturellement sur l'URL servie.
+
+**Effet attendu (à valider terrain)** : le demuxer DASH de mpv ne
+tirant plus que l'audio (~50-100 kbps, sous le compte-gouttes mesuré
+~250 kbps du proxy GrayJay), un seek hors zone cachée redevient
+jouable ; et 10-20× moins de trafic demandé au mini-serveur du
+téléphone.
+
+**Tests** (383 verts) : strip_video (retrait du set vidéo, audio
+intact, document re-parsable ; audio seul = rien à faire ; XML
+invalide ; dynamic refusé ; URLs relatives refusées ; vidéo détectée
+via la représentation) ; bout en bout sur serveur HTTP de boucle
+locale (téléchargement, réécriture, URL servie + jeton hexadécimal
+128 bits ; 404 = repli silencieux) ; chemin complet de `load` (mpv
+reçoit l'URL de l'API, session pointée dessus, `clear_session` cesse
+de servir, média non-MPD intouché, deux loads = ancien jeton 404) ;
+route API (404 sans manifest courant).
+
+## §36. Cause racine des seeks gelés : demuxer DASH non cherchable — contournement par fichier audio direct (1er janv.)
+
+Validation 0.7.23+mpdaudio sur le Salon : la réécriture fonctionnait
+(mpv jouait bien l'URL servie par l'API, manifest audio seul confirmé
+servi) mais le seek gelait encore à 1857 s, mpv `core-idle` et
+`cache-speed` à ~500 o/s. Trace ffmpeg (`--msg-level=ffmpeg=trace`)
+décisive :
+
+    [ffmpeg/demuxer] dash: DASH seek pos[1857000ms]
+    [ffmpeg/demuxer] mov...: root atom offset 0x1c83855: partial file
+    [ffmpeg] AVIOContext: Statistics: 1277952 bytes read, 0 seeks
+
+**Le demuxer DASH de FFmpeg (7.1) ouvre le média dans un sous-flux NON
+cherchable** : le « seek » à 1857 s ne peut pas sauter à 29,8 Mo (≈0
+seek effectué), le mov demuxer lit séquentiellement, la connexion
+ouverte du proxy du téléphone coule au compte-gouttes, et il meurt en
+« partial file ». C'est la cause de fond de TOUS les gels de seek
+depuis §33 — indépendante de la bande vidéo (elle a juste aggravé le
+débit), et du Pi.
+
+**Mesures** : le proxy du téléphone (GrayJay) sert toute plage **bornée**
+vite (100 Ko en 0,2 s, même à 60 Mo) ; seule la lecture **ouverte**
+coule (~32 Ko/s, parfois 500 o/s). Un fichier joué directement est
+cherchable nativement en http (plages natives) : test manuel décisif
+sur le Salon — `mpv --start=1857 <URL audio>` joue en temps réel
+(time-pos 1867,8 → 1882,8 mesuré).
+
+**Correctif** : quand le manifest (réécrit audio seul, ou audio seul
+d'origine) se réduit à **un fichier unique** — un seul Period, un seul
+adaptation set, une seule représentation, `BaseURL` absolue, aucun
+`SegmentTemplate`/`SegmentList`, la disposition « on-demand » du DMR —
+le manifest ne sert à rien : mpv reçoit **l'URL du fichier audio
+directement** (`Rewritten::Direct`), contournant le demuxer DASH.
+Sinon (plusieurs représentations, templates) : le manifest réécrit
+reste servi par l'API (chemin `Rewritten::Manifest`, §35) ; sinon
+repli silencieux sur l'URL d'origine.
+
+**Effet** : seek éloigné jouable (fichier cherchable), 10-20× moins de
+trafic tiré du proxy du téléphone, et le watchdog de gel (§34) devient
+rarement nécessaire. Le chemin `Manifest` garde sa limite de seek —
+documentée, assumée (rare : échelle de débits audio en Cast).
+
+**Tests** (387 verts) : `single_audio_file` (mono-fichier exigé ;
+2 représentations / 2 sets → aucun contournement) ; `Rewritten::Direct`
+sur manifest mono-fichier (avec et sans vidéo à stripper) ;
+`Rewritten::Manifest` sur échelle de débits ; chemin complet de `load`
+pour les deux étages ; serveur HTTP de boucle locale ; route API 404.
