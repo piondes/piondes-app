@@ -49,11 +49,16 @@ impl UpnpManager {
             .get("CurrentURI")
             .ok_or_else(|| SoapError::new(402, "CurrentURI manquant"))?;
         super::validate_uri(uri)?;
-        let meta = args
+        let mut meta = args
             .get("CurrentURIMetaData")
             .map(String::as_str)
             .and_then(super::didl::parse)
             .unwrap_or_default();
+        // Convention « Artiste - Titre » : les senders minimalistes
+        // (partage Android, proxies) mettent tout dans `dc:title`
+        // sans champ `upnp:artist` — quand l'artiste manque, le
+        // premier séparateur est décodé (même convention que l'ICY).
+        split_title_fallback(&mut meta);
         self.invalidate();
         self.player.read().await.stop().await;
         let mut inner = self.inner.lock().await;
@@ -152,9 +157,15 @@ impl UpnpManager {
         Ok(String::new())
     }
 
-    /// `Pause` : uniquement depuis PLAYING (701 sinon).
+    /// `Pause` : depuis PLAYING ; **idempotent** depuis
+    /// PAUSED_PLAYBACK (des control points renvoient Pause quand
+    /// l'événement d'état n'est pas encore arrivé — gupnp-av-cp).
+    /// 701 depuis les autres états.
     pub(crate) async fn avt_pause(&self) -> Result<String, SoapError> {
         let transport = self.inner.lock().await.transport;
+        if transport == TransportState::PausedPlayback {
+            return Ok(String::new());
+        }
         if transport != TransportState::Playing {
             return Err(SoapError::new(
                 701,
@@ -297,6 +308,28 @@ impl UpnpManager {
             TransportState::NoMediaPresent => "",
         };
         Ok(format!("<Actions>{actions}</Actions>"))
+    }
+}
+
+/// Découpe « Artiste - Titre » dans le titre DIDL quand aucun champ
+/// artiste n'est fourni (fonction pure, testée) : les deux moitiés
+/// doivent être non vides, sinon le titre reste entier (un morceau
+/// nommé « … - Remastered » sans artiste ne se coupe que si le
+/// sender a oublié l'artiste — compromis assumé pour les radios).
+pub(crate) fn split_title_fallback(meta: &mut super::TrackMeta) {
+    if meta.artist.is_some() {
+        return;
+    }
+    let Some(title) = meta.title.clone() else {
+        return;
+    };
+    if let Some((artist, rest)) = title.split_once(" - ") {
+        let artist = artist.trim();
+        let rest = rest.trim();
+        if !artist.is_empty() && !rest.is_empty() {
+            meta.artist = Some(artist.to_string());
+            meta.title = Some(rest.to_string());
+        }
     }
 }
 

@@ -219,6 +219,15 @@ Le playbook effectue, dans l'ordre :
    Chrome desktop et les téléphones dé-Googlés/GMS patchés
    (ReVanced, microG).
 
+8. Page UPnP / DLNA (rendu audio réseau, rien à installer) : activez la
+   source, puis envoyez une URL audio depuis une application DLNA —
+   BubbleUPnP ou Hi-Fi Cast sur Android, « Caster sur un appareil »
+   sur Windows, gupnp-av-cp sur Linux. Volume, pause et arrêt se
+   pilotent depuis l'application ; le titre du flux radio s'affiche
+   sur la vue. Le rendu écoute sur le port TCP 8030 (configurable) et
+   se découvre par SSDP (UDP 1900 en multicast, partagé avec la
+   découverte UNDOK — un seul service, aucun réglage réseau).
+
 ### 2.4 Pilotage : UNDOK et agents IA (MCP)
 
 Deux moyens de piloter piondes hors navigateur, tous deux **activables

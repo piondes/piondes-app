@@ -216,13 +216,15 @@ async fn machine_detats_set_play_pause_seek_stop() {
     let status = manager.status().await;
     assert_eq!(status.title.as_deref(), Some("Radio test"));
     assert_eq!(status.transport, "PLAYING");
-    // Pause : PAUSED_PLAYBACK ; pause depuis pause : 701.
+    // Pause : PAUSED_PLAYBACK ; pause depuis pause : idempotent
+    // (des control points renvoient Pause avant que l'événement
+    // d'état arrive — gupnp-av-cp).
     manager.avt_pause().await.unwrap();
     assert_eq!(
         manager.inner.lock().await.transport,
         TransportState::PausedPlayback
     );
-    assert_eq!(manager.avt_pause().await.unwrap_err().code, 701);
+    manager.avt_pause().await.unwrap();
     // Seek REL_TIME.
     let seek_args = HashMap::from([
         (String::from("Unit"), String::from("REL_TIME")),
@@ -594,7 +596,8 @@ type RecordedNotify = Vec<(Option<u64>, String)>;
 
 /// Récepteur NOTIFY local (faux control point) : sert l'URL de
 /// callback sur un port éphémère et enregistre (SEQ, corps).
-async fn notify_sink() -> (std::net::SocketAddr, Arc<std::sync::Mutex<RecordedNotify>>) {
+/// `pub(crate)` : le module `eventing` l'utilise pour ses tests.
+pub(crate) async fn notify_sink() -> (std::net::SocketAddr, Arc<std::sync::Mutex<RecordedNotify>>) {
     let received: Arc<std::sync::Mutex<RecordedNotify>> =
         Arc::new(std::sync::Mutex::new(Vec::new()));
     let received_for_handler = Arc::clone(&received);
@@ -890,6 +893,14 @@ async fn set_plus_play_groupes_en_un_seul_evenement() {
     );
     assert_eq!(sink[0].0, Some(1), "SEQ croît d'un cran par notification");
     assert!(
+        sink[0].1.starts_with("<?xml"),
+        "corps NOTIFY bien formé : {sink:?}"
+    );
+    assert!(
+        sink[0].1.contains("<LastChange>"),
+        "enveloppe propertyset : {sink:?}"
+    );
+    assert!(
         sink[0].1.contains("PLAYING"),
         "le dernier état gagne : {sink:?}"
     );
@@ -987,4 +998,67 @@ async fn icy_met_a_jour_les_metadonnees() {
     manager.refresh_icy().await;
     let status = manager.status().await;
     assert_eq!(status.title.as_deref(), Some("Rock en Seine"));
+}
+
+/// Convention « Artiste - Titre » : sans champ artiste dans le DIDL
+/// (senders minimalistes, partage Android), le titre est découpé —
+/// même convention que l'ICY.
+#[test]
+fn split_title_fallback_decode_seulement_sans_artiste() {
+    let mut meta = super::TrackMeta {
+        title: Some(String::from("La bagarre - La chanson de GiedRé")),
+        ..Default::default()
+    };
+    super::avtransport::split_title_fallback(&mut meta);
+    assert_eq!(meta.artist.as_deref(), Some("La bagarre"));
+    assert_eq!(meta.title.as_deref(), Some("La chanson de GiedRé"));
+    // Un artiste explicite : jamais découpé.
+    let mut meta = super::TrackMeta {
+        title: Some(String::from("Titre - Remastered")),
+        artist: Some(String::from("Groupe")),
+        ..Default::default()
+    };
+    super::avtransport::split_title_fallback(&mut meta);
+    assert_eq!(meta.title.as_deref(), Some("Titre - Remastered"));
+    assert_eq!(meta.artist.as_deref(), Some("Groupe"));
+    // Pas de séparateur (ou moitié vide) : titre entier.
+    let mut meta = super::TrackMeta {
+        title: Some(String::from("Oublie-moi")),
+        ..Default::default()
+    };
+    super::avtransport::split_title_fallback(&mut meta);
+    assert_eq!(meta.title.as_deref(), Some("Oublie-moi"));
+    assert_eq!(meta.artist, None);
+    let mut meta = super::TrackMeta {
+        title: Some(String::from(" - Titre")),
+        ..Default::default()
+    };
+    super::avtransport::split_title_fallback(&mut meta);
+    assert_eq!(meta.title.as_deref(), Some(" - Titre"));
+}
+
+/// `SetAVTransportURI` avec un DIDL titre seul « Artiste - Titre » :
+/// le statut public expose l'artiste découpé.
+#[tokio::test]
+async fn set_uri_didl_sans_artiste_decode_le_titre() {
+    let (manager, _) = test_manager(FakePlayer::default());
+    let didl = "&lt;DIDL-Lite xmlns=&quot;urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/&quot; xmlns:dc=&quot;http://purl.org/dc/elements/1.1/&quot;&gt;&lt;item&gt;&lt;dc:title&gt;La bagarre - La chanson de Giedré dans La dernière&lt;/dc:title&gt;&lt;/item&gt;&lt;/DIDL-Lite&gt;";
+    let args = HashMap::from([
+        (String::from("InstanceID"), String::from("0")),
+        (
+            String::from("CurrentURI"),
+            String::from("http://192.168.1.50/a.mp3"),
+        ),
+        (String::from("CurrentURIMetaData"), String::from(didl)),
+    ]);
+    manager.avt_set_uri(&args).await.unwrap();
+    let status = manager.status().await;
+    assert_eq!(status.artist.as_deref(), Some("La bagarre"));
+    assert_eq!(
+        status.title.as_deref(),
+        Some("La chanson de Giedré dans La dernière")
+    );
+    // GetPositionInfo suit (CurrentTrackMetaData DIDL de réponse).
+    let position = manager.avt_get_position_info().await.unwrap();
+    assert!(position.contains("La bagarre"), "{position}");
 }

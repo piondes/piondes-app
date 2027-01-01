@@ -3,7 +3,17 @@
  * Les types reflètent la sérialisation serde du serveur (champs snake_case).
  */
 
-export type SourceKind = 'dab' | 'fm' | 'spotify' | 'radio' | 'podcast' | 'bluetooth' | 'multiroom' | 'airplay' | 'cast'
+export type SourceKind =
+  | 'dab'
+  | 'fm'
+  | 'spotify'
+  | 'radio'
+  | 'podcast'
+  | 'bluetooth'
+  | 'multiroom'
+  | 'airplay'
+  | 'cast'
+  | 'upnp'
 
 export interface SourceStatus {
   kind: SourceKind
@@ -131,7 +141,18 @@ export function updateBootConfig(patch: {
   })
 }
 
-export const SOURCE_ORDER: SourceKind[] = ['dab', 'fm', 'spotify', 'radio', 'podcast', 'bluetooth', 'multiroom', 'airplay', 'cast']
+export const SOURCE_ORDER: SourceKind[] = [
+  'dab',
+  'fm',
+  'spotify',
+  'radio',
+  'podcast',
+  'bluetooth',
+  'multiroom',
+  'airplay',
+  'cast',
+  'upnp',
+]
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init)
@@ -260,6 +281,39 @@ export interface VibecastInstallReport {
 /** Coupe la session Cast en cours (l'appareil reste castable). */
 export function stopCast(): Promise<CastStatus> {
   return postJson<CastStatus>('/api/cast/stop', {})
+}
+
+// --- Source UPnP/DLNA (renderer MediaRenderer:1) ---
+
+/** État de la source UPnP/DLNA. */
+export interface UpnpStatus {
+  enabled: boolean
+  device_name: string
+  port: number
+  transport: 'NO_MEDIA_PRESENT' | 'STOPPED' | 'TRANSITIONING' | 'PLAYING' | 'PAUSED_PLAYBACK' | string
+  status: 'OK' | 'ERROR_OCCURRED' | string
+  title: string | null
+  artist: string | null
+  album: string | null
+  uri: string | null
+  error: string | null
+  /** Abonnés GENA vivants (control points qui reçoivent les événements). */
+  subscribers: number
+  /** Le port HTTP du renderer est occupé : le renderer n'est pas joignable. */
+  port_busy: boolean
+}
+
+export function fetchUpnp(): Promise<UpnpStatus> {
+  return requestJson<UpnpStatus>('/api/upnp')
+}
+
+export function updateUpnp(patch: { enabled?: boolean; device_name?: string }): Promise<UpnpStatus> {
+  return postJson<UpnpStatus>('/api/upnp/settings', patch)
+}
+
+/** Coupe la lecture UPnP en cours (le renderer reste découvrable). */
+export function stopUpnp(): Promise<UpnpStatus> {
+  return postJson<UpnpStatus>('/api/upnp/stop', {})
 }
 
 /** Autre piondes découvert sur le réseau local (ce Pi exclu). */
