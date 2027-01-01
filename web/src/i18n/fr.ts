@@ -32,6 +32,7 @@ export default {
     cast_disabled: 'Cast désactivé',
     cast_missing: 'vibecast introuvable — installez-le depuis la vue Cast',
     cast_no_certs: 'certificat de device absent — importez un certs.json',
+    cast_daemon_old: 'vibecast trop ancien pour les réglages du récepteur (grâces, alias) — il tourne sur ses défauts, mettez-le à jour',
     cast_certs_expired: 'certificat de device expiré — renouvelez le bundle',
     cast_waiting: 'en attente d’un cast',
     cast_playing: 'un appareil caste',

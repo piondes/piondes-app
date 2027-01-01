@@ -183,6 +183,9 @@ pub struct CastManager {
     /// Récepteur pas encore consommé par la tâche d'application
     /// (démarrée dans `watch()`).
     volume_rx: Mutex<Option<watch::Receiver<CastVolumeUpdate>>>,
+    /// Une tentative d'auto-mise à jour par démarrage (F2.4/R3e) :
+    /// jamais deux téléchargements dans la même vie du serveur.
+    auto_update_attempted: AtomicBool,
     last_error: RwLock<Option<String>>,
 }
 
@@ -250,6 +253,7 @@ impl CastManager {
             pending_load_generation: AtomicU64::new(0),
             warm_up_release: Mutex::new(None),
             play_recorder: Mutex::new(None),
+            auto_update_attempted: AtomicBool::new(false),
             streaming_started_hook: Mutex::new(None),
             volume_hook: Mutex::new(None),
             volume_updates,
@@ -364,6 +368,26 @@ impl CastManager {
             *self.last_error.write().await = Some(err.to_string());
             return;
         }
+        // R15/F2.5 : les réglages du récepteur (grâces, ids DMR,
+        // alias) n'existent que depuis 0.2.2-dmr11 — un binaire plus
+        // ancien (chemin personnalisé, mise à jour réseau échouée)
+        // les refuse et meurt aussitôt. Ne pas les passer, le
+        // récepteur démarre alors sur ses défauts ; le statut expose
+        // cast_daemon_old pour le signaler.
+        let supports_settings = !install::is_outdated(
+            tokio::time::timeout(Duration::from_secs(5), install::installed_version(&binary))
+                .await
+                .ok()
+                .flatten()
+                .as_deref(),
+            install::VIBECAST_SETTINGS_MIN_VERSION,
+        );
+        if !supports_settings {
+            tracing::warn!(
+                binary = %binary,
+                "Cast : vibecast trop ancien pour les réglages du récepteur (dmr11 requis) — lancement avec les défauts"
+            );
+        }
         if let Err(err) = self
             .daemon
             .spawn(move || {
@@ -372,18 +396,21 @@ impl CastManager {
                     .arg("--data-dir")
                     .arg(&data_dir)
                     .arg("--player-port")
-                    .arg(port.to_string())
+                    .arg(port.to_string());
+                if supports_settings {
                     // Réglages du récepteur (patch dmr11) : grâces de
                     // reconnexion, ids d'apps DMR supplémentaires, alias.
-                    .arg("--sender-grace-secs")
-                    .arg(sender_grace.to_string())
-                    .arg("--media-grace-secs")
-                    .arg(media_grace.to_string());
-                if !dmr_ids.is_empty() {
-                    command.arg("--dmr-app-ids").arg(&dmr_ids);
-                }
-                if !alias_enabled {
-                    command.arg("--no-alias");
+                    command
+                        .arg("--sender-grace-secs")
+                        .arg(sender_grace.to_string())
+                        .arg("--media-grace-secs")
+                        .arg(media_grace.to_string());
+                    if !dmr_ids.is_empty() {
+                        command.arg("--dmr-app-ids").arg(&dmr_ids);
+                    }
+                    if !alias_enabled {
+                        command.arg("--no-alias");
+                    }
                 }
                 command
                     .stdin(std::process::Stdio::null())
@@ -523,11 +550,24 @@ impl CastManager {
     }
 
     /// Compare le binaire installé à la version attendue et installe
-    /// la release épinglée s'ils diffèrent (`--version` manquant = pas
-    /// à jour). Met à jour `vibecast_path` et persiste la config, comme
-    /// le bouton d'installation de la vue Cast.
+    /// la release épinglée s'il est **strictement plus ancien**
+    /// (F2.1–F2.4/R3) :
+    /// - seuls les binaires que PiOndes a installés
+    ///   (`~/.local/bin/vibecast`) sont mis à jour : un chemin
+    ///   personnalisé (playbook, build locale) n'est ni remplacé ni
+    ///   réécrit — le badge de la vue Cast reste la seule signalétique ;
+    /// - une version plus récente n'est jamais rétrogradée ;
+    /// - client HTTP borné (connexion 10 s, total 120 s) et sonde
+    ///   `--version` bornée (5 s) : un réseau bloqué ne gèle pas le
+    ///   superviseur ;
+    /// - une seule tentative par démarrage : si la release publiée
+    ///   n'annonce pas `VIBECAST_VERSION`, l'écart remonte dans
+    ///   `last_error` au lieu de re-télécharger en boucle.
     async fn ensure_current_vibecast(self: &Arc<Self>) -> Result<(), VibecastInstallError> {
         if !self.config.read().await.cast_enabled {
+            return Ok(());
+        }
+        if self.auto_update_attempted.swap(true, Ordering::Relaxed) {
             return Ok(());
         }
         let binary = self.config.read().await.vibecast_path.clone();
@@ -536,24 +576,66 @@ impl CastManager {
             // chemin explicite — rien à mettre à jour.
             return Ok(());
         }
-        let expected = install::VIBECAST_VERSION;
-        if install::installed_version(&binary).await.as_deref() == Some(expected) {
+        // Chemin personnalisé : hors de portée de l'auto-update.
+        let managed_path = install::install_path();
+        let same_path = tokio::task::block_in_place(|| {
+            std::fs::canonicalize(&binary).ok() == std::fs::canonicalize(&managed_path).ok()
+                || binary == managed_path.display().to_string()
+        });
+        if !same_path {
+            tracing::info!(
+                path = %binary,
+                "Cast : vibecast hors de ~/.local/bin — mise à jour automatique désactivée (bouton d'installation manuel)"
+            );
             return Ok(());
         }
-        let installed = install::installed_version(&binary)
-            .await
-            .unwrap_or_else(|| String::from("inconnue"));
-        tracing::info!(expected, %installed, "Cast : vibecast obsolète — mise à jour automatique");
-        let http = reqwest::Client::new();
-        let path = install::install(&http).await?;
-        let config_path = self.config_path.clone();
-        {
-            let mut config = self.config.write().await;
-            if config.vibecast_path != path.to_string_lossy() {
-                config.vibecast_path = path.to_string_lossy().to_string();
-                let _ = config.save(&config_path);
+        let expected = install::VIBECAST_VERSION;
+        let probe =
+            tokio::time::timeout(Duration::from_secs(5), install::installed_version(&binary))
+                .await
+                .ok()
+                .flatten();
+        if !install::is_outdated(probe.as_deref(), expected) {
+            if probe.as_deref() != Some(expected) {
+                tracing::info!(
+                    installed = probe.as_deref().unwrap_or("inconnue"),
+                    expected,
+                    "Cast : vibecast installé plus récent que la version épinglée — laissé en place"
+                );
             }
+            return Ok(());
         }
+        let installed = probe.unwrap_or_else(|| String::from("inconnue"));
+        tracing::info!(expected, %installed, "Cast : vibecast obsolète — mise à jour automatique");
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(120))
+            .build()
+            .map_err(|err| VibecastInstallError::Download(err.to_string()))?;
+        install::install(&http).await?;
+        // Anti-boucle (F2.4) : si la release publiée n'annonce pas la
+        // version attendue, le dire une fois pour toutes au lieu de
+        // re-télécharger à chaque démarrage.
+        let now_installed = tokio::time::timeout(
+            Duration::from_secs(5),
+            install::installed_version(&managed_path.display().to_string()),
+        )
+        .await
+        .ok()
+        .flatten();
+        if now_installed.as_deref() != Some(expected) {
+            let message = format!(
+                "la release publiée annonce {}, attendu {} — empreintes ou release à corriger",
+                now_installed.as_deref().unwrap_or("une version illisible"),
+                expected
+            );
+            tracing::error!("Cast : {message}");
+            *self.last_error.write().await = Some(message);
+            return Ok(());
+        }
+        // Le daemon tourne peut-être sur l'ancien binaire : l'arrêter,
+        // la boucle de surveillance le relance sur le nouveau.
+        self.daemon.stop().await;
         let _ = self.events.send(crate::api::ws::Event::SourceChanged);
         Ok(())
     }
@@ -563,14 +645,19 @@ impl CastManager {
     /// écoute (reconnexion automatique, y compris après un crash du
     /// daemon relayé par le superviseur).
     pub async fn watch(self: Arc<Self>) {
-        // Mise à jour automatique : si le binaire installé n'est pas la
-        // version attendue (absente du drapeau --version = build
-        // ancienne), la release épinglée est téléchargée et installée
-        // AVANT le premier lancement du daemon — au prochain démarrage
-        // du serveur. Échec réseau : simple avertissement, l'ancien
-        // binaire continue de servir.
-        if let Err(err) = self.ensure_current_vibecast().await {
-            tracing::warn!(error = %err, "Cast : mise à jour automatique de vibecast impossible");
+        // Mise à jour automatique (détachée, F2.1/R3c) : un
+        // téléchargement lent ou bloqué ne retarde PAS le démarrage du
+        // daemon — il démarre sur l'ancien binaire ; l'installation
+        // réussie l'arrête et la boucle ci-dessous le relance sur le
+        // nouveau. Échec réseau : avertissement, l'ancien binaire
+        // continue de servir.
+        {
+            let manager = Arc::clone(&self);
+            tokio::spawn(async move {
+                if let Err(err) = manager.ensure_current_vibecast().await {
+                    tracing::warn!(error = %err, "Cast : mise à jour automatique de vibecast impossible");
+                }
+            });
         }
         self.spawn_volume_applier().await;
         let mut interval = tokio::time::interval(Duration::from_secs(2));
@@ -603,6 +690,24 @@ impl CastManager {
                 continue;
             }
             if !daemon_alive {
+                // Mort-né (R15/F2.5) : le daemon est mort en moins de
+                // 2 s — exposer la cause (première ligne de son
+                // stderr) au lieu d'une boucle de relance muette.
+                if let Some(exit) = self.daemon.last_exit().await {
+                    let last_spawn = *self.last_daemon_spawn.lock().await;
+                    if !exit.intentional && last_spawn.elapsed() < Duration::from_secs(2) {
+                        let stderr = self
+                            .daemon
+                            .first_stderr_line()
+                            .await
+                            .map(|line| format!(" : {line}"))
+                            .unwrap_or_default();
+                        let message =
+                            format!("vibecast mort aussitôt lancé ({}){stderr}", exit.detail);
+                        tracing::warn!("Cast : {message}");
+                        *self.last_error.write().await = Some(message);
+                    }
+                }
                 // Backoff exponentiel en cas de crashs répétés (5 s → 60 s),
                 // remis au minimum après SPAWN_HEALTHY_LIFETIME de vie. Un
                 // daemon mort d'un crash récent n'est relancé qu'après le
@@ -1226,6 +1331,13 @@ impl CastManager {
             "cast_playing"
         } else if status.connected {
             "cast_waiting"
+        } else if install::is_outdated(
+            status.installed_version.as_deref(),
+            install::VIBECAST_SETTINGS_MIN_VERSION,
+        ) {
+            // R15 : le daemon tourne (ou va tourner) sur ses défauts,
+            // trop ancien pour les réglages du récepteur.
+            "cast_daemon_old"
         } else {
             "cast_starting"
         };
