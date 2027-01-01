@@ -54,6 +54,9 @@ pub(crate) struct MpvPlayer {
 
 impl MpvPlayer {
     pub(crate) fn new() -> Self {
+        sweep_stale_sockets(
+            &crate::sources::mpv_ipc::socket_dir().unwrap_or_else(|fallback| fallback),
+        );
         Self {
             supervisor: ProcessSupervisor::new("upnp-mpv").with_stderr_trace(),
             channel: tokio::sync::Mutex::new(None),
@@ -217,6 +220,45 @@ impl UpnpPlayer for MpvPlayer {
     }
 }
 
+/// Nettoyage des sockets IPC orphelines (U5) : une extinction brutale
+/// (SIGKILL du serveur) ne peut pas exécuter le retrait fait par
+/// `stop` — les fichiers `upnp-<pid>.<n>.sock` d'un serveur mort
+/// restent sur disque. Au démarrage du lecteur, on retire ceux dont
+/// le processus propriétaire (`<pid>` du nom, le serveur) n'existe
+/// plus ; une socket appartenant à un processus vivant (ce serveur ou
+/// une autre instance) n'est jamais touchée.
+pub(crate) fn sweep_stale_sockets(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let me = std::process::id();
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(String::from) else {
+            continue;
+        };
+        let Some(rest) = name.strip_prefix("upnp-") else {
+            continue;
+        };
+        let Some(owner) = rest
+            .split('.')
+            .next()
+            .and_then(|pid| pid.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if owner == me
+            || std::path::Path::new("/proc")
+                .join(owner.to_string())
+                .exists()
+        {
+            continue;
+        }
+        if std::fs::remove_file(entry.path()).is_ok() {
+            tracing::debug!(socket = %name, "UPnP : socket IPC orpheline retirée");
+        }
+    }
+}
+
 /// Ligne de commande mpv d'une lecture UPnP (fonction pure, testée) :
 /// l'URI est validée en amont (http/https, pas de loopback — le
 /// renderer n'est pas un relais vers l'API locale) et passe **en
@@ -250,6 +292,30 @@ pub(crate) fn mpv_args(socket_path: &Path, uri: &str, start_at: f64) -> Vec<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// U5 : le nettoyage retire les sockets de serveurs morts, garde
+    /// celles des processus vivants (le nôtre, un pid existant).
+    #[test]
+    fn sweep_retire_les_sockets_des_processus_morts() {
+        let dir = std::env::temp_dir().join(format!("piondes-upnp-sweep-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dead = dir.join(format!("upnp-{}.0.sock", u32::MAX - 1));
+        let mine = dir.join(format!("upnp-{}.0.sock", std::process::id()));
+        let other_alive = dir.join("upnp-1.0.sock"); // pid 1 = init, vivant
+        std::fs::write(&dead, b"").unwrap();
+        std::fs::write(&mine, b"").unwrap();
+        std::fs::write(&other_alive, b"").unwrap();
+        sweep_stale_sockets(&dir);
+        assert!(!dead.exists(), "la socket du processus mort est retirée");
+        assert!(mine.exists(), "la socket du serveur courant est gardée");
+        assert!(
+            other_alive.exists(),
+            "la socket d'un processus vivant est gardée"
+        );
+        let _ = std::fs::remove_file(&mine);
+        let _ = std::fs::remove_file(&other_alive);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn mpv_args_durcis_et_uri_derniere() {

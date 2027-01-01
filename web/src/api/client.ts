@@ -301,6 +301,8 @@ export interface UpnpStatus {
   subscribers: number
   /** Le port HTTP du renderer est occupé : le renderer n'est pas joignable. */
   port_busy: boolean
+  /** Le service SSDP tient le port 1900 : la découverte vit. */
+  ssdp_healthy: boolean
 }
 
 export function fetchUpnp(): Promise<UpnpStatus> {

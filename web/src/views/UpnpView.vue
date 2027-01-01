@@ -119,6 +119,12 @@ const playing = computed(
         <template v-else>{{ t('upnp.waiting') }}</template>
       </p>
       <p v-if="status.error" class="mt-1 text-xs text-red-400">{{ status.error }}</p>
+      <p
+        v-if="status.enabled && !status.ssdp_healthy"
+        class="mt-1 text-xs text-amber-400"
+      >
+        {{ t('upnp.ssdpDegraded') }}
+      </p>
       <p v-if="status.enabled && !status.port_busy" class="mt-1 text-xs text-slate-500">
         {{ t('upnp.announcedAs') }} « {{ status.device_name }} » —
         {{ t('upnp.listeningOn', { port: status.port }) }}

@@ -171,6 +171,8 @@ export default {
     stop: 'Stop',
     portBusy:
       'Renderer port {port} is taken by another service: the renderer is unreachable. Free the port or change it in the configuration.',
+    ssdpDegraded:
+      'Degraded discovery: UDP port 1900 (SSDP) is held by another service. The renderer can still be driven directly, but apps cannot discover it.',
     listeningOn: 'listening on port {port}',
     announcedAs: 'Advertised on the network as',
     subscribers: '{count} event subscription(s) (control points tracking the state without polling)',

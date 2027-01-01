@@ -12,13 +12,14 @@ de fichiers sont des repères : **relire le code avant de modifier**.
 Format et vocabulaire : comme `plans/CAST_PLAN.md` et
 `plans/AIRPLAY_PLAN.md`.
 
-> **État d'avancement** — U0 (spike, livrable `plans/UPNP_SPIKE.md`)
-> et U1.1/U1.2 (PR #178 et #180), U2 (PR #181), U3 (PR #182) sont
-> fusionnés dans `main` et validés sur le terrain (Pi Cuisine). U4
-> (cette PR : IHM, FSAPI/MCP vérifiés, documentation) en cours. U5
-> (durcissement, matrice de compatibilité, test mpv réel) à venir.
-> Gapless `SetNextAVTransportURI` : reporté (D4 — aucun client cible
-> du spike ne l'utilise).
+> **État d'avancement** — U0 (spike, livrable `plans/UPNP_SPIKE.md`),
+> U1.1/U1.2 (PR #178 et #180), U2 (PR #181), U3 (PR #182) et U4
+> (PR #183) sont fusionnés dans `main` et validés sur le terrain
+> (Pi Cuisine). U5 (durcissement : santé SSDP annoncée, nettoyage des
+> sockets orphelines, tests mpv réels dont la playlist piégée,
+> matrice de compatibilité) est la dernière PR. Gapless
+> `SetNextAVTransportURI` : reporté (D4 — aucun client cible du spike
+> ne l'utilise).
 
 **Périmètre.** Rôle « renderer » uniquement (recevoir). Hors de ce
 plan : piloter d'autres renderers (Sonos, enceintes DLNA — « rôle B »,
