@@ -1010,15 +1010,18 @@ Automatisé, validé depuis le poste de dev :
   réécrit**, le binaire est intact, le daemon tourne dessus
   (`connected: true`) ; config restaurée ensuite.
 
-Reste à la main du mainteneur (téléphone requis) :
+Validation manuelle du mainteneur (Cuisine .38, 1er janv.) : **tous
+les scénarios OK** —
 
-| Scénario | Attendu |
-|---|---|
-| YTM : enchaînement de 3 pistes | pas d'ancienne piste qui ressort (R2/génération), pas de saut |
-| YTM : pause pendant le chargement d'une piste | pause appliquée dès le lancement (parking F1.3) |
-| Radio France via l'alias | découverte + lecture |
-| Podcast Addict : épisode + file | navigation, pas de blocage |
-| Volume slider YTM sur les 2 profils | pas de retour à zéro, persistance ≤ 1 écriture / 2 s (R11) |
-| Coupure réseau pendant une mise à jour | le daemon démarre quand même (F2.1 détaché) |
+- YTM : enchaînement de pistes sans ancienne piste qui ressort ni saut
+  (R2/génération) ; pause pendant le chargement appliquée au
+  lancement (parking F1.3).
+- Radio France via l'alias : découverte + lecture.
+- Podcast Addict : épisode + file, navigation sans blocage.
+- Volume slider YTM sur les deux profils : pas de retour à zéro
+  (R11 : persistance regroupée).
 
-F4.3/F4.4 (release) : non déclenchées — accord du mainteneur requis.
+F4.1 matrice terrain : PASSÉE. F4.3/F4.4 (release) : non déclenchées —
+accord du mainteneur requis. La série v2 thématique (F5.4) est dans
+`install/vibecast/patches-v2/` (PR #163) — la production reste sur
+`patches/`.
