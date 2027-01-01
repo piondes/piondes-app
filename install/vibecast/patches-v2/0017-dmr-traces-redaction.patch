@@ -1,0 +1,111 @@
+diff --git a/crates/vibecast-apps-dmr/src/lib.rs b/crates/vibecast-apps-dmr/src/lib.rs
+index 41ac021..63226cb 100644
+--- a/crates/vibecast-apps-dmr/src/lib.rs
++++ b/crates/vibecast-apps-dmr/src/lib.rs
+@@ -90,7 +138,7 @@ impl AppSession for DefaultMediaSession {
+ 
+         tracing::info!(
+             session_id = %ctx.session_id,
+-            url = %content_url,
++            url = %redact_url(content_url),
+             content_type = %content_type,
+             "default media receiver: loading direct url"
+         );
+@@ -144,10 +192,78 @@ fn infer_content_type(url: &str) -> &'static str {
+     "application/octet-stream"
+ }
+ 
++/// Redact a stream URL for logging: keep the scheme, host and path,
++/// drop the userinfo, replace the query with `?…` and cut the
++/// fragment. Signed stream URLs (podcast CDNs, HLS manifests) embed
++/// short-lived tokens in the query — they must not reach the logs.
++#[must_use]
++pub fn redact_url(url: &str) -> String {
++    let Ok(url) = Url::parse(url) else {
++        return String::from("<invalid url>");
++    };
++    let mut redacted = format!("{}://", url.scheme());
++    if let Some(host) = url.host_str() {
++        redacted.push_str(host);
++    } else {
++        redacted.push('?');
++    }
++    if let Some(port) = url.port() {
++        redacted.push_str(&format!(":{port}"));
++    }
++    redacted.push_str(url.path());
++    if url.query().is_some() {
++        redacted.push_str("?…");
++    }
++    redacted
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn extra_app_ids_are_validated_deduped_and_preserved() {
++        let provider =
++            DefaultMediaReceiver::with_extra_app_ids(&["001122AB".to_string()])
++                .expect("id valide");
++        let ids: Vec<&str> = provider.app_ids().to_vec();
++        assert_eq!(&ids[..3], APP_IDS);
++        assert_eq!(ids[3], "001122AB");
++        // Doublon d'un intégré : replié.
++        let provider =
++            DefaultMediaReceiver::with_extra_app_ids(&["CC1AD845".to_string(), "9ABCDEFF".to_string()])
++                .expect("ids valides");
++        assert_eq!(provider.app_ids().len(), APP_IDS.len() + 1);
++        assert_eq!(provider.app_ids().last(), Some(&"9ABCDEFF"));
++        // Id mal formé : refus net.
++        for bad in ["toolong1234", "abc", "abcdefgh", "1234567g"] {
++            assert!(DefaultMediaReceiver::with_extra_app_ids(&[bad.to_string()]).is_err());
++        }
++    }
++
++    #[test]
++    fn redacts_query_userinfo_and_fragment() {
++        // Jeton en query : masqué.
++        assert_eq!(
++            redact_url("https://cdn.example.com/ep42.mp3?token=short-lived-secret&sig=abc"),
++            "https://cdn.example.com/ep42.mp3?…"
++        );
++        // Userinfo : supprimé (jamais de credentials).
++        assert_eq!(
++            redact_url("https://user:pass@example.com/stream"),
++            "https://example.com/stream"
++        );
++        // Fragment : coupé ; port non standard conservé.
++        assert_eq!(
++            redact_url("http://example.com:8080/live.m3u8#frag"),
++            "http://example.com:8080/live.m3u8"
++        );
++        // Sans query : rien d'ajouté.
++        assert_eq!(redact_url("https://example.com/a.mp3"), "https://example.com/a.mp3");
++        // URL invalide : borne.
++        assert_eq!(redact_url("not a url"), "<invalid url>");
++    }
++
+     #[test]
+     fn rejects_non_http_content_id() {
+         assert!(Url::parse("not a url").is_err());
+diff --git a/crates/vibecast-cli/src/main.rs b/crates/vibecast-cli/src/main.rs
+index 483bb6d..7d7d5ab 100644
+--- a/crates/vibecast-cli/src/main.rs
++++ b/crates/vibecast-cli/src/main.rs
+@@ -186,7 +186,13 @@ fn init_tracing(log_level: Option<&str>) {
+         Some(level) => EnvFilter::new(level),
+         None => EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+     };
+-    tracing_subscriber::fmt().with_env_filter(filter).init();
++    // [piondes patch] daemon logs go to stderr: supervisors pipe stderr
++    // (stdout is often redirected to /dev/null) — with the default stdout
++    // writer, every log line was silently discarded.
++    tracing_subscriber::fmt()
++        .with_env_filter(filter)
++        .with_writer(std::io::stderr)
++        .init();
+ }
+ 
+ fn default_data_dir() -> PathBuf {

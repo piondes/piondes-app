@@ -1,0 +1,378 @@
+diff --git a/crates/vibecast-core/src/coordinator.rs b/crates/vibecast-core/src/coordinator.rs
+index 8eaa743..4e29c17 100644
+--- a/crates/vibecast-core/src/coordinator.rs
++++ b/crates/vibecast-core/src/coordinator.rs
+@@ -29,6 +29,11 @@ pub(crate) struct Coordinator {
+     pub queue_position: Option<usize>,
+     /// Queue item id reported in MEDIA_STATUS (1-based positions).
+     pub current_item_id: i64,
++    /// [piondes patch] Repeat mode of the last QUEUE_LOAD, honored by
++    /// the auto-advance (`REPEAT_ALL_AND_SHUFFLE` is treated as
++    /// `REPEAT_ALL`: shuffling a 3-item podcast queue is not worth the
++    /// surprise).
++    pub repeat_mode: RepeatMode,
+ }
+ 
+ impl Coordinator {
+@@ -44,6 +49,7 @@ impl Coordinator {
+             queue: Vec::new(),
+             queue_position: None,
+             current_item_id: 1,
++            repeat_mode: RepeatMode::RepeatOff,
+         }
+     }
+ 
+@@ -65,6 +71,55 @@ impl Coordinator {
+         self.queue_jump_target(jump).is_some()
+     }
+ 
++    /// [piondes patch] Queue item id at `position`: the sender-assigned
++    /// `QueueItem.item_id` when present, else the 1-based position.
++    pub(crate) fn item_id_at(&self, position: usize) -> i64 {
++        self.queue
++            .get(position)
++            .and_then(|item| item.item_id)
++            .unwrap_or(position as i64 + 1)
++    }
++
++    /// [piondes patch] All queue item ids (sender ids, 1-based positions
++    /// as fallback) — `QUEUE_GET_ITEM_IDS`.
++    pub(crate) fn queue_item_ids(&self) -> Vec<i64> {
++        (0..self.queue.len()).map(|position| self.item_id_at(position)).collect()
++    }
++
++    /// [piondes patch] Position of the queue item carrying `item_id`
++    /// (sender-assigned or 1-based fallback), if any.
++    pub(crate) fn queue_position_of_item(&self, item_id: i64) -> Option<usize> {
++        (0..self.queue.len()).find(|&position| self.item_id_at(position) == item_id)
++    }
++
++    /// [piondes patch] Move the queue to `position` and align the
++    /// reported `current_item_id` on the item's sender id.
++    pub(crate) fn set_queue_position(&mut self, position: usize) {
++        self.queue_position = Some(position);
++        self.current_item_id = self.item_id_at(position);
++    }
++
++    /// [piondes patch] Position to advance to when the current item
++    /// finished, honoring the repeat mode: `REPEAT_SINGLE` replays the
++    /// same item, `REPEAT_ALL` (and `REPEAT_ALL_AND_SHUFFLE`, treated
++    /// the same) wraps around, `REPEAT_OFF` stops at the end. None =
++    /// no advance (the session ends naturally).
++    pub(crate) fn queue_advance_target(&self) -> Option<usize> {
++        let position = self.queue_position?;
++        if self.queue.is_empty() {
++            return None;
++        }
++        match self.repeat_mode {
++            RepeatMode::RepeatSingle => Some(position),
++            RepeatMode::RepeatAll | RepeatMode::RepeatAllAndShuffle => {
++                Some((position + 1) % self.queue.len())
++            }
++            RepeatMode::RepeatOff => {
++                (position + 1 < self.queue.len()).then_some(position + 1)
++            }
++        }
++    }
++
+     /// Transition to a terminal IDLE state.
+     pub(crate) fn set_idle(&mut self, idle_reason: Option<vibecast_messages::IdleReason>) {
+         self.player_state = PlayerState::Idle;
+@@ -131,7 +186,7 @@ impl Coordinator {
+             playback_rate: Some(playback_rate),
+             current_item_id: Some(self.current_item_id),
+             repeat_mode: if is_active {
+-                Some(RepeatMode::RepeatOff)
++                Some(self.repeat_mode)
+             } else {
+                 None
+             },
+@@ -156,7 +211,7 @@ impl Coordinator {
+             custom_data: None,
+             playback_rate: Some(1.0),
+             current_item_id: Some(self.current_item_id),
+-            repeat_mode: Some(RepeatMode::RepeatOff),
++            repeat_mode: Some(self.repeat_mode),
+             extended_status: Some(ExtendedStatus {
+                 player_state: LOADING_PLAYER_STATE.to_string(),
+                 media: Some(media.clone()),
+@@ -234,3 +289,80 @@ pub(crate) fn media_info(media: &PlaybackMedia) -> MediaInfo {
+ fn is_non_empty_object(value: &Value) -> bool {
+     !matches!(value, Value::Object(map) if map.is_empty())
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use vibecast_messages::{MediaInfo, QueueItem, StreamType};
++
++    fn item(item_id: Option<i64>, content: &str) -> QueueItem {
++        QueueItem {
++            media: MediaInfo {
++                content_id: content.to_string(),
++                content_type: "audio/mpeg".to_string(),
++                stream_type: StreamType::Buffered,
++                metadata: None,
++                duration: None,
++                custom_data: None,
++                content_url: None,
++                media_category: None,
++                start_absolute_time: None,
++                is_live_media: None,
++            },
++            autoplay: true,
++            preload_time: 0.0,
++            item_id,
++            custom_data: None,
++        }
++    }
++
++    fn coordinator(queue: Vec<QueueItem>, position: usize) -> Coordinator {
++        let mut coordinator = Coordinator::new(Volume::default());
++        coordinator.queue = queue;
++        coordinator.queue_position = Some(position);
++        coordinator.current_item_id = coordinator.item_id_at(position);
++        coordinator
++    }
++
++    #[test]
++    fn item_ids_follow_sender_ids_with_position_fallback() {
++        let queue = vec![
++            item(Some(10), "a"),
++            item(None, "b"),
++            item(Some(30), "c"),
++        ];
++        let mut coordinator = coordinator(queue, 0);
++        assert_eq!(coordinator.queue_item_ids(), vec![10, 2, 30]);
++        // currentItemId aligné sur l'id du sender.
++        coordinator.set_queue_position(1);
++        assert_eq!(coordinator.current_item_id, 2);
++        coordinator.set_queue_position(2);
++        assert_eq!(coordinator.current_item_id, 30);
++        // Résolution inverse (QUEUE_UPDATE currentItemId).
++        assert_eq!(coordinator.queue_position_of_item(10), Some(0));
++        assert_eq!(coordinator.queue_position_of_item(2), Some(1));
++        assert_eq!(coordinator.queue_position_of_item(999), None);
++    }
++
++    #[test]
++    fn advance_target_honors_repeat_mode() {
++        let queue = vec![item(Some(1), "a"), item(Some(2), "b"), item(Some(3), "c")];
++        // REPEAT_OFF : avance jusqu'au bout puis s'arrête.
++        let mut coordinator = coordinator(queue.clone(), 0);
++        assert_eq!(coordinator.queue_advance_target(), Some(1));
++        coordinator.queue_position = Some(2);
++        assert_eq!(coordinator.queue_advance_target(), None);
++        // REPEAT_ALL : boucle.
++        coordinator.repeat_mode = RepeatMode::RepeatAll;
++        assert_eq!(coordinator.queue_advance_target(), Some(0));
++        // REPEAT_ALL_AND_SHUFFLE : traité comme REPEAT_ALL (documenté).
++        coordinator.repeat_mode = RepeatMode::RepeatAllAndShuffle;
++        assert_eq!(coordinator.queue_advance_target(), Some(0));
++        // REPEAT_SINGLE : rejoue le même.
++        coordinator.repeat_mode = RepeatMode::RepeatSingle;
++        assert_eq!(coordinator.queue_advance_target(), Some(2));
++        // Sans file : pas d'avance.
++        coordinator.queue.clear();
++        assert_eq!(coordinator.queue_advance_target(), None);
++    }
++}
+diff --git a/crates/vibecast-core/src/hub.rs b/crates/vibecast-core/src/hub.rs
+index 36d3bd9..ecd86ee 100644
+--- a/crates/vibecast-core/src/hub.rs
++++ b/crates/vibecast-core/src/hub.rs
+@@ -20,6 +20,7 @@ use uuid::Uuid;
+ 
+ use vibecast_cast::{namespace as ns, ConnectionHandle, ServerEvent};
+ use vibecast_messages::{
++    RepeatMode,
+     extract_request_id, ApplicationStatus, CastNamespace, ConnectionMessage, DeviceInfoResponse,
+     GetDeviceInfoRequest, IdleReason, InvalidRequestResponse, LaunchErrorResponse, LaunchRequest,
+     LoadFailedResponse, LoadRequest, MediaInvalidRequestResponse, MediaRequest,
+@@ -992,11 +1031,12 @@ impl DeviceHub {
+                 }
+             }
+             MediaRequest::QueueGetItemIds(r) => {
+-                // [piondes patch] with a queue, expose every position's id
+-                // (1-based); single-item playback keeps the previous behavior.
++                // [piondes patch] with a queue, expose every item's id
++                // (sender-assigned, 1-based positions as fallback);
++                // single-item playback keeps the previous behavior.
+                 let item_ids = match self.sessions.get(transport) {
+                     Some(session) if !session.coordinator.queue.is_empty() => {
+-                        (1..=session.coordinator.queue.len() as i64).collect()
++                        session.coordinator.queue_item_ids()
+                     }
+                     Some(session)
+                         if session.coordinator.current_media.is_some()
+@@ -1020,9 +1060,19 @@ impl DeviceHub {
+                 // navigation (QUEUE_UPDATE jump, auto-advance on FINISHED).
+                 if let Some(session) = self.sessions.get_mut(transport) {
+                     let has_start = start_index < r.items.len();
+-                    session.coordinator.queue_position = has_start.then_some(start_index);
+-                    session.coordinator.current_item_id = start_index as i64 + 1;
+                     session.coordinator.queue = r.items.clone();
++                    session.coordinator.repeat_mode = match r.repeat_mode.as_str() {
++                        "REPEAT_ALL" => RepeatMode::RepeatAll,
++                        "REPEAT_SINGLE" => RepeatMode::RepeatSingle,
++                        "REPEAT_ALL_AND_SHUFFLE" => RepeatMode::RepeatAllAndShuffle,
++                        _ => RepeatMode::RepeatOff,
++                    };
++                    if has_start {
++                        session.coordinator.set_queue_position(start_index);
++                    } else {
++                        session.coordinator.queue_position = None;
++                        session.coordinator.current_item_id = 1;
++                    }
+                 }
+                 match r.items.into_iter().nth(start_index) {
+                     Some(item) => {
+@@ -1068,22 +1118,70 @@ impl DeviceHub {
+             // (senders signal next/previous this way). Other queue edits are
+             // ignored, playback continues; the sender gets a status ack.
+             MediaRequest::QueueUpdate(r) => {
++                // `jump` navigates by positions; `currentItemId` selects by
++                // the sender-assigned item id. Both resolve to a queue
++                // position; an unresolvable id acks the status without
++                // changing anything.
+                 let jump = r.jump.filter(|jump| *jump != 0);
+-                match jump {
+-                    Some(jump) => {
+-                        let item = match self.sessions.get_mut(transport) {
+-                            Some(session) => {
+-                                let coordinator = &mut session.coordinator;
+-                                coordinator
+-                                    .queue_jump_target(jump)
+-                                    .filter(|target| *target < coordinator.queue.len())
+-                                    .map(|target| {
+-                                        coordinator.queue_position = Some(target);
+-                                        coordinator.current_item_id = target as i64 + 1;
+-                                        coordinator.queue[target].clone()
+-                                    })
++                let target = if let Some(jump) = jump {
++                    self.sessions
++                        .get_mut(transport)
++                        .and_then(|session| session.coordinator.queue_jump_target(jump))
++                } else if let Some(item_id) = r.current_item_id {
++                    self.sessions
++                        .get_mut(transport)
++                        .and_then(|session| session.coordinator.queue_position_of_item(item_id))
++                } else {
++                    None
++                };
++                if jump.is_none() && r.current_item_id.is_some() {
++                    let mut resolved = None;
++                    let response = match self.sessions.get_mut(transport) {
++                        Some(session) => {
++                            if let Some(resolved_target) = target {
++                                session.coordinator.set_queue_position(resolved_target);
++                                resolved = Some(session.coordinator.queue[resolved_target].clone());
+                             }
+-                            None => return,
++                            session.coordinator.status_response(r.request_id)
++                        }
++                        None => return,
++                    };
++                    self.send_to(conn_id, transport, source, ns::MEDIA, &response)
++                        .await;
++                    if let Some(item) = resolved {
++                        tracing::debug!(
++                            session_id = %transport,
++                            request_id = r.request_id,
++                            current_item_id = r.current_item_id,
++                            "QUEUE_UPDATE currentItemId: playing target item"
++                        );
++                        self.media_load(
++                            conn_id,
++                            transport,
++                            source,
++                            Box::new(LoadRequest {
++                                request_id: r.request_id,
++                                media: item.media,
++                                autoplay: item.autoplay,
++                                current_time: 0.0,
++                                custom_data: item.custom_data,
++                            }),
++                        )
++                        .await;
++                    }
++                    return;
++                }
++                match jump {
++                    Some(_) => {
++                        let item = match target {
++                            Some(target) => match self.sessions.get_mut(transport) {
++                                Some(session) => {
++                                    session.coordinator.set_queue_position(target);
++                                    Some(session.coordinator.queue[target].clone())
++                                }
++                                None => None,
++                            },
++                            None => None,
+                         };
+                         match item {
+                             Some(item) => {
+@@ -1512,12 +1610,10 @@ impl DeviceHub {
+         let (conn_id, sender, item) = match self.sessions.get_mut(session_id) {
+             Some(session) => {
+                 let coordinator = &mut session.coordinator;
+-                let target = match coordinator.queue_position.map(|p| p + 1) {
+-                    Some(target) if target < coordinator.queue.len() => target,
+-                    _ => return,
++                let Some(target) = coordinator.queue_advance_target() else {
++                    return;
+                 };
+-                coordinator.queue_position = Some(target);
+-                coordinator.current_item_id = target as i64 + 1;
++                coordinator.set_queue_position(target);
+                 (
+                     session.last_conn,
+                     session.last_sender.clone(),
+@@ -1529,7 +1625,7 @@ impl DeviceHub {
+         tracing::debug!(
+             session = %session_id,
+             content_id = %item.media.content_id,
+-            "queue auto-advance to next item"
++            "queue auto-advance to next item (repeat honored)"
+         );
+         self.media_load(
+             conn_id,
+diff --git a/crates/vibecast-messages/src/media.rs b/crates/vibecast-messages/src/media.rs
+index 71c1df8..a4cddd3 100644
+--- a/crates/vibecast-messages/src/media.rs
++++ b/crates/vibecast-messages/src/media.rs
+@@ -157,7 +157,9 @@ pub struct QueueLoadRequest {
+     /// Resume position in seconds for the start item.
+     #[serde(default)]
+     pub current_time: f64,
+-    /// Repeat mode (parsed for logging; playback is single-item).
++    /// Repeat mode (`REPEAT_OFF`, `REPEAT_ALL`, `REPEAT_SINGLE`,
++    /// `REPEAT_ALL_AND_SHUFFLE` — treated as `REPEAT_ALL`, documented).
++    /// Unknown values fall back to `REPEAT_OFF`.
+     #[serde(default)]
+     pub repeat_mode: String,
+ }
+@@ -182,8 +184,10 @@ pub struct QueueItem {
+     pub custom_data: Option<serde_json::Value>,
+ }
+ 
+-/// QUEUE_UPDATE request. Only `jump` is acted on (queue edits are ignored,
+-/// playback continues): senders signal next/previous this way.
++/// QUEUE_UPDATE request. `jump` and `currentItemId` are acted on
++/// (queue edits are ignored, playback continues): senders signal
++/// next/previous with `jump`, or select an item by its sender-assigned
++/// id with `currentItemId`.
+ #[derive(Debug, Clone, Deserialize)]
+ #[serde(rename_all = "camelCase")]
+ pub struct QueueUpdateRequest {
+@@ -195,6 +199,10 @@ pub struct QueueUpdateRequest {
+     /// Positions to jump (negative for previous).
+     #[serde(default)]
+     pub jump: Option<i64>,
++    /// Queue item id (sender-assigned) to jump to, when `jump` is
++    /// absent.
++    #[serde(default)]
++    pub current_item_id: Option<i64>,
+ }
+ 
+ /// QUEUE_GET_ITEM_IDS request.

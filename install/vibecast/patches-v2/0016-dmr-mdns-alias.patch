@@ -1,0 +1,295 @@
+diff --git a/crates/vibecast-discovery/src/lib.rs b/crates/vibecast-discovery/src/lib.rs
+index c2880b1..0be574b 100644
+--- a/crates/vibecast-discovery/src/lib.rs
++++ b/crates/vibecast-discovery/src/lib.rs
+@@ -20,6 +20,8 @@ mod mdns;
+ pub use error::DiscoveryError;
+ pub use eureka::{cloud_device_id, DeviceCapabilities, EurekaIdentity, EurekaServer};
+ pub use mdns::{alias_device_id, CastAdvertisement, CastServiceTxt, DEFAULT_CAPABILITIES};
++#[cfg(feature = "mdns")]
++pub use mdns::primary_lan_ipv4;
+ 
+ #[cfg(feature = "mdns")]
+ pub use mdns::MdnsResponder;
+diff --git a/crates/vibecast-discovery/src/mdns.rs b/crates/vibecast-discovery/src/mdns.rs
+index 6208e9f..439b266 100644
+--- a/crates/vibecast-discovery/src/mdns.rs
++++ b/crates/vibecast-discovery/src/mdns.rs
+@@ -179,6 +179,7 @@ fn format_uuid(clean_id: &str) -> Option<String> {
+ /// This carries no networking state. On desktop it feeds `MdnsResponder`; on
+ /// platforms with native discovery it feeds the frontend's own registration
+ /// (via [`instance`](Self::instance) and [`txt`](Self::txt)).
++#[derive(Clone)]
+ pub struct CastAdvertisement {
+     instance: String,
+     server: String,
+@@ -278,7 +279,7 @@ fn service_info(advertisement: &CastAdvertisement) -> Result<mdns_sd::ServiceInf
+             SERVICE_TYPE,
+             &advertisement.instance,
+             &advertisement.server,
+-            &ip.to_string(),
++            ip.to_string(),
+             advertisement.port,
+             advertisement.txt.as_map(),
+         )
+@@ -298,8 +299,10 @@ fn service_info(advertisement: &CastAdvertisement) -> Result<mdns_sd::ServiceInf
+ }
+ 
+ /// The host's primary LAN IPv4 address, from the routing table.
++/// Public: the receiver polls it to re-register the advertisements
++/// when the network changes (DHCP renewal, eth ↔ Wi-Fi).
+ #[cfg(feature = "mdns")]
+-fn primary_lan_ipv4() -> Option<std::net::Ipv4Addr> {
++pub fn primary_lan_ipv4() -> Option<std::net::Ipv4Addr> {
+     use std::net::{Ipv4Addr, SocketAddrV4};
+     // TEST-NET-1 (RFC 5737): routed like any public address, never reachable.
+     let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+@@ -362,6 +365,32 @@ impl MdnsResponder {
+         Ok(())
+     }
+ 
++    /// Re-register `advertisement` with the current primary address:
++    /// withdraw the previous registration first so a changed address
++    /// (DHCP renewal, eth ↔ Wi-Fi swap) doesn't leave a stale A record
++    /// behind. Idempotent for an unchanged address — the caller decides
++    /// when to call (polling `primary_lan_ipv4`).
++    pub fn refresh(&mut self, advertisement: &CastAdvertisement) -> Result<(), DiscoveryError> {
++        let Some(daemon) = &self.daemon else {
++            return Err(DiscoveryError::Mdns(
++                "mDNS responder already stopped".into(),
++            ));
++        };
++        if let Err(e) = daemon.unregister(&advertisement.fullname()) {
++            // The daemon rejects unknown names; a failed unregister must
++            // not prevent the fresh registration.
++            tracing::debug!(error = %e, "mDNS unregister: nothing to withdraw");
++        }
++        daemon
++            .register(service_info(advertisement)?)
++            .map_err(|e| DiscoveryError::Mdns(e.to_string()))?;
++        tracing::info!(
++            service = %advertisement.fullname(),
++            "mDNS advertisement refreshed"
++        );
++        Ok(())
++    }
++
+     /// Stop advertising and shut down the responder.
+     ///
+     /// Waits (bounded) for the daemon to send its goodbye packets and exit, so a
+diff --git a/crates/vibecast-receiver/src/lib.rs b/crates/vibecast-receiver/src/lib.rs
+index 94569cf..5b75688 100644
+--- a/crates/vibecast-receiver/src/lib.rs
++++ b/crates/vibecast-receiver/src/lib.rs
+@@ -114,6 +125,10 @@ pub enum ReceiverError {
+ struct Advertiser {
+     #[cfg(feature = "mdns")]
+     responder: Option<vibecast_discovery::MdnsResponder>,
++    /// Advertisements served by the responder — re-registered whenever
++    /// the primary LAN address changes.
++    #[cfg(feature = "mdns")]
++    advertisements: Vec<vibecast_discovery::CastAdvertisement>,
+ }
+ 
+ impl Advertiser {
+@@ -124,6 +139,20 @@ impl Advertiser {
+             responder.stop();
+         }
+     }
++
++    /// Re-register every advertisement with the current primary
++    /// address (no-op without a live responder).
++    #[cfg(feature = "mdns")]
++    fn refresh_all(&mut self) {
++        let Some(responder) = &mut self.responder else {
++            return;
++        };
++        for advertisement in self.advertisements.clone() {
++            if let Err(error) = responder.refresh(&advertisement) {
++                tracing::warn!(error = %error, "mDNS refresh failed");
++            }
++        }
++    }
+ }
+ 
+ /// A cheaply-cloneable handle for pushing certificate-rotation updates into a
+@@ -389,14 +424,16 @@ pub async fn spawn(params: ReceiverParams) -> Result<RunningReceiver, ReceiverEr
+     #[cfg(feature = "mdns")]
+     let responder = if advertise_mdns {
+         let mut responder = vibecast_discovery::MdnsResponder::start(&advertisement)?;
+-        if let Err(error) = responder.register(&alias_advertisement) {
+-            // The alias is additive; a failure must not take the primary
+-            // advertisement down.
+-            tracing::warn!(
+-                %error,
+-                alias = %alias_advertisement.instance(),
+-                "failed to register speaker alias advertisement"
+-            );
++        if alias_enabled {
++            if let Err(error) = responder.register(&alias_advertisement) {
++                // The alias is additive; a failure must not take the primary
++                // advertisement down.
++                tracing::warn!(
++                    %error,
++                    alias = %alias_advertisement.instance(),
++                    "failed to register speaker alias advertisement"
++                );
++            }
+         }
+         Some(responder)
+     } else {
+@@ -412,11 +449,50 @@ pub async fn spawn(params: ReceiverParams) -> Result<RunningReceiver, ReceiverEr
+ 
+     let instance_name = advertisement.instance().to_string();
+     let txt = txt_pairs(&advertisement);
++    #[cfg(feature = "mdns")]
++    let refreshable = {
++        let mut advertisements = vec![advertisement.clone()];
++        if alias_enabled {
++            advertisements.push(alias_advertisement.clone());
++        }
++        advertisements
++    };
+     let advertiser = Arc::new(tokio::sync::Mutex::new(Advertiser {
+         #[cfg(feature = "mdns")]
+         responder,
++        #[cfg(feature = "mdns")]
++        advertisements: refreshable,
+     }));
+ 
++    // [piondes patch] mDNS follows the network: the advertisement is
++    // bound to the primary LAN IPv4 at startup, and a change (DHCP
++    // renewal, eth ↔ Wi-Fi swap) would leave a stale A record. Poll
++    // the routed address; on change, re-register every advertisement.
++    #[cfg(feature = "mdns")]
++    {
++        let advertiser = Arc::clone(&advertiser);
++        let shutdown = shutdown.clone();
++        tasks.spawn(async move {
++            let mut known = vibecast_discovery::primary_lan_ipv4();
++            let mut watch = tokio::time::interval(std::time::Duration::from_secs(30));
++            watch.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
++            loop {
++                tokio::select! {
++                    () = shutdown.cancelled() => break,
++                    _ = watch.tick() => {}
++                }
++                let current = vibecast_discovery::primary_lan_ipv4();
++                if current != known {
++                    tracing::info!(from = ?known, to = ?current, "primary LAN IPv4 changed; refreshing mDNS");
++                    known = current;
++                    if let Ok(mut advertiser) = advertiser.try_lock() {
++                        advertiser.refresh_all();
++                    }
++                }
++            }
++        });
++    }
++
+     Ok(RunningReceiver {
+         shutdown,
+         tasks,
+diff --git a/crates/vibecast-discovery/src/mdns.rs b/crates/vibecast-discovery/src/mdns.rs
+index 439b266..2a71ba6 100644
+--- a/crates/vibecast-discovery/src/mdns.rs
++++ b/crates/vibecast-discovery/src/mdns.rs
+@@ -135,16 +135,14 @@ fn compute_bs(device_id: &str) -> String {
+ /// from the MD5 of `<device_id>-speaker`.
+ #[must_use]
+ pub fn alias_device_id(device_id: &str) -> String {
+-    let digest = Md5::digest(format!("{device_id}-speaker").as_bytes());
+-    let hex = hex::encode(digest);
+-    format!(
+-        "{}-{}-{}-{}-{}",
+-        &hex[0..8],
+-        &hex[8..12],
+-        &hex[12..16],
+-        &hex[16..20],
+-        &hex[20..32]
+-    )
++    // [piondes patch] the alias advertises the SAME device id as the
++    // primary: GET_DEVICE_INFO answers the primary UUID, so senders that
++    // bind their volume control on the advertised id (YouTube Music) work
++    // on both profiles instead of a ghost device. Distinct mDNS instances
++    // (name, ca) keep both profiles listed; clients that deduplicate by id
++    // merge them, which is acceptable (validated: YTM volume, Radio
++    // France listing, Chrome keeps both entries).
++    device_id.to_string()
+ }
+ 
+ /// Canonical `<uuid>.local.` host target, or a sanitized fallback.
+@@ -227,6 +225,19 @@ impl CastAdvertisement {
+         self
+     }
+ 
++    /// Suffix the mDNS service instance (alias profiles).
++    ///
++    /// The alias keeps the PRIMARY device `id` — GET_DEVICE_INFO answers
++    /// that UUID, so senders binding their volume control on the
++    /// advertised id work on both profiles — but must stay a DISTINCT
++    /// mDNS service: the instance (and thus the service fullname) is
++    /// suffixed, while `bs`/`cd` stay those of the same device.
++    #[must_use]
++    pub fn with_instance_suffix(mut self, suffix: &str) -> Self {
++        self.instance = format!("{}{suffix}", self.instance);
++        self
++    }
++
+     /// The advertised TXT record.
+     #[must_use]
+     pub fn txt(&self) -> &CastServiceTxt {
+@@ -495,12 +506,16 @@ mod tests {
+             8009,
+             "aabbcc",
+         )
+-        .with_capabilities("463365");
+-
+-        // Distinct advertised device: id, instance, bs, name, capabilities.
+-        assert_ne!(alias.txt().id, base.txt().id);
++        .with_capabilities("463365")
++        .with_instance_suffix("-speaker");
++
++        // Same device, distinct mDNS service: same id/bs/cd (GET_DEVICE_INFO
++        // answers the primary UUID — senders binding volume on the
++        // advertised id work on both profiles), instance and capabilities
++        // differ.
++        assert_eq!(alias.txt().id, base.txt().id);
++        assert_eq!(alias.txt().bs, base.txt().bs);
+         assert_ne!(alias.instance(), base.instance());
+-        assert_ne!(alias.txt().bs, base.txt().bs);
+         assert_ne!(alias.fullname(), base.fullname());
+         assert_eq!(alias.txt().ca, "463365");
+         assert_eq!(base.txt().ca, "199428");
+@@ -509,14 +524,12 @@ mod tests {
+         assert_eq!(alias.txt().cd, base.txt().cd);
+         assert_eq!(alias.port(), base.port());
+ 
+-        // Derived id is stable across calls and canonical UUID-shaped.
+-        let first = alias_device_id("12345678-1234-1234-1234-123456789abc");
++        // The alias id IS the primary id: senders binding volume on the
++        // advertised id find it in GET_DEVICE_INFO.
+         assert_eq!(
+-            first,
+-            alias_device_id("12345678-1234-1234-1234-123456789abc")
++            alias_device_id("12345678-1234-1234-1234-123456789abc"),
++            "12345678-1234-1234-1234-123456789abc"
+         );
+-        assert_eq!(first.matches('-').count(), 4);
+-        assert_ne!(first, alias_device_id("another-device"));
+     }
+ 
+     #[cfg(feature = "mdns")]
+diff --git a/crates/vibecast-receiver/src/lib.rs b/crates/vibecast-receiver/src/lib.rs
+index 5b75688..dd70cca 100644
+--- a/crates/vibecast-receiver/src/lib.rs
++++ b/crates/vibecast-receiver/src/lib.rs
+@@ -419,7 +419,8 @@ pub async fn spawn(params: ReceiverParams) -> Result<RunningReceiver, ReceiverEr
+         cast_port,
+         &bundle.cert_digest_md5(),
+     )
+-    .with_capabilities(SPEAKER_ALIAS_CAPABILITIES);
++    .with_capabilities(SPEAKER_ALIAS_CAPABILITIES)
++    .with_instance_suffix("-speaker");
+ 
+     #[cfg(feature = "mdns")]
+     let responder = if advertise_mdns {

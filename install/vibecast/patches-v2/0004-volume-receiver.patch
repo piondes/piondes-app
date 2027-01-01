@@ -1,0 +1,101 @@
+diff --git a/crates/vibecast-core/src/hub.rs b/crates/vibecast-core/src/hub.rs
+index 508c583..36d3bd9 100644
+--- a/crates/vibecast-core/src/hub.rs
++++ b/crates/vibecast-core/src/hub.rs
+@@ -487,9 +551,27 @@ impl DeviceHub {
+                 self.broadcast(RECEIVER_0, ns::RECEIVER, &response).await;
+             }
+             ReceiverRequest::SetVolume(r) => {
++                // Device-wide volume, like a real Chromecast: keep the hub
++                // level, mirror it into every live session and forward it to
++                // the player so senders that drive the receiver namespace
++                // (YouTube, YouTube Music) actually change the audio level.
+                 self.volume.apply_update(&r.volume);
++                for (session_id, session) in self.sessions.iter_mut() {
++                    session.coordinator.volume.apply_update(&r.volume);
++                    self.player
++                        .send(PlayerCommand::Volume {
++                            session_id: session_id.to_string(),
++                            level: session.coordinator.volume.level,
++                            muted: session.coordinator.volume.muted,
++                        })
++                        .await;
++                }
+                 let response = self.receiver_status(r.request_id);
+                 self.broadcast(RECEIVER_0, ns::RECEIVER, &response).await;
++                let session_ids: Vec<String> = self.sessions.keys().cloned().collect();
++                for session_id in &session_ids {
++                    self.notify_app(session_id).await;
++                }
+             }
+         }
+     }
+diff --git a/crates/vibecast-core/src/tests.rs b/crates/vibecast-core/src/tests.rs
+index 75fd24a..3bf1eb8 100644
+--- a/crates/vibecast-core/src/tests.rs
++++ b/crates/vibecast-core/src/tests.rs
+@@ -833,3 +834,64 @@
+     // muted was omitted, so it stays at its prior value.
+     assert_eq!(reply["status"]["volume"]["muted"], false);
+ }
++
++#[tokio::test]
++async fn receiver_set_volume_with_live_session_forwards_to_player() {
++    let mut harness = setup().await;
++    let client = &mut harness.client;
++    let _transport = launch(client).await;
++    send(
++        client,
++        ns::RECEIVER,
++        "receiver-0",
++        r#"{"type":"SET_VOLUME","requestId":7,"volume":{"level":0.5}}"#,
++    )
++    .await;
++    let reply = next_json(client).await;
++    assert_eq!(reply["type"], "RECEIVER_STATUS");
++    assert_eq!(reply["status"]["volume"]["level"], 0.5);
++    // The device-wide volume change reached the player, so senders that
++    // drive the receiver namespace (YouTube, YouTube Music) change the
++    // actual audio level.
++    let commands = harness.player.commands();
++    assert!(commands.iter().any(|command| matches!(
++        command,
++        PlayerCommand::Volume {
++            level, muted, ..
++        } if *level == 0.5 && !*muted
++    )));
++}
++
++#[tokio::test]
++async fn receiver_set_volume_reaches_sender_subscribed_to_media_transport() {
++    // Regression: a sender reusing one sourceId for receiver-0 and the app
++    // transport (pychromecast, some Google senders) must keep receiving
++    // receiver-0 broadcasts. The media CONNECT used to overwrite the
++    // receiver subscription, so RECEIVER_STATUS echoes (e.g. the
++    // SET_VOLUME response) were dropped and senders timed out.
++    let mut harness = setup().await;
++    let client = &mut harness.client;
++    let transport = launch(client).await;
++    // Subscribe to the app transport with the same sourceId.
++    send(client, ns::CONNECTION, &transport, r#"{"type":"CONNECT"}"#).await;
++    let connect_status = next_json(client).await;
++    assert_eq!(connect_status["type"], "MEDIA_STATUS");
++    assert_eq!(connect_status["status"], serde_json::json!([]));
++
++    send(
++        client,
++        ns::RECEIVER,
++        "receiver-0",
++        r#"{"type":"SET_VOLUME","requestId":8,"volume":{"level":0.5}}"#,
++    )
++    .await;
++    let reply = next_json(client).await;
++    assert_eq!(reply["type"], "RECEIVER_STATUS");
++    assert_eq!(reply["status"]["volume"]["level"], 0.5);
++    let commands = harness.player.commands();
++    assert!(commands.iter().any(|command| matches!(
++        command,
++        PlayerCommand::Volume { level, .. } if *level == 0.5
++    )));
++}
++
