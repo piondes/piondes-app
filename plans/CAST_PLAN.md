@@ -968,3 +968,25 @@ injectable, testée à l'horloge virtuelle) et rattrapage borné au
 démarrage (5 essais / 30 s, arrêté si la config change, `detail`
 expose l'échec) — l'IHM ne croit plus camillaDSP activé quand le DAC
 n'est pas apparu.
+
+**F5 — patchs & documentation (R6, R7, R8).** R7 : README
+d'`install/vibecast/` complété (table 0001→0018), `vibecast-dmr.patch`
+monolithique **supprimé** (décision mainteneur : la série est la
+source de vérité unique — il datait d'avant 0013-0018) ; la
+vérification de la série est automatisée par le workflow
+`vibecast-series.yml` (clone v0.2.2 + application dans l'ordre, sans
+compiler, à chaque modification du dossier). R8 : `vibecast.yml` n'a
+plus qu'**une** occurrence littérale de la version (le défaut
+d'input, `required: true` — les 7 replis `|| '0.2.2-dmr14'`
+supprimés) ; le test Rust échoue si une seconde ligne porte un
+`0.2.2-dmrN`. R6/F5.4 : redécoupage thématique de la série produit
+sur la branche `recut/vibecast-thematic`
+(`install/vibecast/patches-v2/`) — lot dmr11 éclaté en 8 patchs
+thématiques, 0013/0014 fusionnés dans 0009, paire 0010/0011 fusionnée
+au niveau `trace`, 0016/0017 dans leur thème ; **arbre final
+identique à l'octet près** (`git write-tree` = `a89081a…` pour les
+deux séries) et 315 tests verts sur l'arbre patché. Contraintes
+d'ordre consignées dans le README de la branche : 0015 (lounge
+volume) ne peut pas fusionner dans 0009 (son contexte exige les
+traces ET les hunks hub du lot dmr11). CAST_HARDENING_PLAN : cases
+cochées (S0-S4, S5.1-S5.3, S5.5), S2.8 écarté et S5.4 qualifié.

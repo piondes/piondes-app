@@ -494,6 +494,20 @@ mod tests {
             "l'input version du workflow vibecast.yml doit avoir {} en défaut (install::VIBECAST_VERSION)",
             VIBECAST_VERSION
         );
+        // R8/F5.3 : une seule occurrence littérale de la version —
+        // les replis `|| '0.2.2-dmrN'` dupliqués ont déjà dérivé du
+        // défaut d'input (5 occurrences fausses à dmr14).
+        // `0.2.2-dmrN` (avec un chiffre) : les exemples « dmrN » en
+        // commentaire/label sont autorisés.
+        let occurrences: Vec<&str> = workflow
+            .lines()
+            .filter(|line| (1..=9).any(|n| line.contains(&format!("0.2.2-dmr{n}"))))
+            .collect();
+        assert_eq!(
+            occurrences.len(),
+            1,
+            "une seule ligne doit mentionner la version vibecast (le défaut d'input) : {occurrences:?}"
+        );
     }
 
     #[test]
