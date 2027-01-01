@@ -55,6 +55,9 @@ pub(crate) struct Observed {
     pub(crate) duration: Option<f64>,
     pub(crate) paused: bool,
     pub(crate) eof_reached: bool,
+    /// Titre ICY du flux (`icy-title` dans la propriété mpv
+    /// `metadata`, U3 du renderer UPnP).
+    pub(crate) icy_title: Option<String>,
 }
 
 /// Résultat d'une commande IPC, véhiculé par le canal `oneshot`.
@@ -67,6 +70,16 @@ const CAST_OBSERVED: [(u64, &str); 4] = [
     (2, "duration"),
     (3, "pause"),
     (4, "eof-reached"),
+];
+
+/// Liste du renderer UPnP (U3) : le jeu du lecteur Cast plus
+/// `metadata` (titre ICY du flux radio).
+pub(crate) const UPNP_OBSERVED: [(u64, &str); 5] = [
+    CAST_OBSERVED[0],
+    CAST_OBSERVED[1],
+    CAST_OBSERVED[2],
+    CAST_OBSERVED[3],
+    (5, "metadata"),
 ];
 
 /// Connexion IPC persistante vers un mpv vivant : writer partagé,
@@ -145,6 +158,7 @@ impl PlayerChannel {
                                 observed.eof_reached =
                                     data.and_then(|d| d.as_bool()).unwrap_or(false)
                             }
+                            "metadata" => observed.icy_title = icy_title_of(data),
                             _ => {}
                         }
                     }
@@ -235,6 +249,27 @@ impl PlayerChannel {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         read(&guard)
     }
+}
+
+/// Titre ICY d'un objet `metadata` mpv : les serveurs icecast
+/// l'exposent sous `icy-title` (mpv normalise le champ
+/// `StreamTitle` du protocole ICY en `icy-title`), certains flux
+/// gardent `StreamTitle` tel quel — les deux formes sont lues.
+fn icy_title_of(data: Option<&serde_json::Value>) -> Option<String> {
+    data?
+        .as_object()?
+        .iter()
+        .find(|(key, _)| {
+            matches!(
+                key.as_str(),
+                "icy-title" | "icy_title" | "StreamTitle" | "streamtitle"
+            )
+        })?
+        .1
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
 }
 
 /// Journalise un dépassement d'échéance IPC, au plus un par

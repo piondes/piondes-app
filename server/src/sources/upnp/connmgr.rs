@@ -7,7 +7,8 @@ use super::UpnpManager;
 
 /// Protocoles acceptés en **sink** (mpv décode) : audio seul, aucun
 /// vidéo/image (le renderer est `--no-video`), pas de transcodage.
-const SINK_PROTOCOL_INFO: &str = "http-get:*:audio/mpeg:*,http-get:*:audio/mp3:*,http-get:*:audio/aac:*,http-get:*:audio/mp4:*,http-get:*:audio/x-m4a:*,http-get:*:audio/flac:*,http-get:*:audio/x-flac:*,http-get:*:audio/wav:*,http-get:*:audio/x-wav:*,http-get:*:audio/ogg:*,http-get:*:application/ogg:*,http-get:*:audio/x-ms-wma:*,http-get:*:audio/L16:*,http-get:*:audio/aiff:*,http-get:*:audio/x-aiff:*";
+/// Public pour l'événement initial GENA du service (U3).
+pub(crate) const SINK_PROTOCOL_INFO: &str = "http-get:*:audio/mpeg:*,http-get:*:audio/mp3:*,http-get:*:audio/aac:*,http-get:*:audio/mp4:*,http-get:*:audio/x-m4a:*,http-get:*:audio/flac:*,http-get:*:audio/x-flac:*,http-get:*:audio/wav:*,http-get:*:audio/x-wav:*,http-get:*:audio/ogg:*,http-get:*:application/ogg:*,http-get:*:audio/x-ms-wma:*,http-get:*:audio/L16:*,http-get:*:audio/aiff:*,http-get:*:audio/x-aiff:*";
 
 /// Dispatch d'une action ConnectionManager.
 pub(crate) async fn dispatch(
