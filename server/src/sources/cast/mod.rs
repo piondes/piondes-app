@@ -197,6 +197,19 @@ pub struct CastManager {
     /// Récepteur pas encore consommé par la tâche d'application
     /// (démarrée dans `watch()`).
     volume_rx: Mutex<Option<watch::Receiver<CastVolumeUpdate>>>,
+    /// Cible de seek regroupée (S-debounce) : (position, génération du
+    /// load au moment du seek) — la génération évite d'appliquer un
+    /// seek d'une piste remplacée entre-temps.
+    seek_updates: watch::Sender<(f64, u64)>,
+    /// Récepteur pas encore consommé par la tâche de regroupement des
+    /// seeks (démarrée dans `watch()`).
+    seek_rx: Mutex<Option<watch::Receiver<(f64, u64)>>>,
+    /// Suivi du gel de position (watchdog), par session de lecture.
+    stall: Mutex<StallTracker>,
+    /// Seam de test (S-debounce) : quand présent, remplace
+    /// `player.seek` — enregistre la position sans lecteur.
+    #[cfg(test)]
+    seek_recorder: Mutex<Option<SeekRecorder>>,
     /// Une tentative d'auto-mise à jour par démarrage (F2.4/R3e) :
     /// jamais deux téléchargements dans la même vie du serveur.
     auto_update_attempted: AtomicBool,
@@ -214,6 +227,54 @@ pub struct CastManager {
     last_error: RwLock<Option<String>>,
 }
 
+/// Suivi du gel de position pour le watchdog de relance : pure et
+/// testée seule — `report_tick` l'alimente chaque seconde.
+#[derive(Debug, Default)]
+struct StallTracker {
+    /// Dernière position observée en lecture.
+    last_position: Option<f64>,
+    /// Gel constaté depuis cet instant.
+    frozen_since: Option<Instant>,
+    /// Relances consécutives sans progression.
+    relaunches: u32,
+}
+
+impl StallTracker {
+    /// Observe une position : retourne la position de relance quand
+    /// le gel dure trop (lecture, position gelée, budget de relances
+    /// non épuisé). Remet le compteur à zéro dès que la lecture
+    /// progresse (ou qu'on sort de la lecture).
+    fn observe(
+        &mut self,
+        playing: bool,
+        position: Option<f64>,
+        now: Instant,
+        after: Duration,
+        max_relaunches: u32,
+        epsilon: f64,
+    ) -> Option<f64> {
+        let frozen = playing
+            && matches!((position, self.last_position), (Some(p), Some(l))
+                if (p - l).abs() < epsilon);
+        if !frozen {
+            if self.last_position != position {
+                self.relaunches = 0;
+            }
+            self.last_position = position;
+            self.frozen_since = None;
+            return None;
+        }
+        let since = self.frozen_since.get_or_insert(now);
+        if now.duration_since(*since) >= after && self.relaunches < max_relaunches {
+            self.relaunches += 1;
+            *since = now;
+            position
+        } else {
+            None
+        }
+    }
+}
+
 /// Volume demandé par le sender Cast (0-100) et état muet associé.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 struct CastVolumeUpdate {
@@ -229,6 +290,10 @@ type VolumeHook = Arc<dyn Fn(u8, bool) + Send + Sync>;
 /// du lancement de mpv (F1.4).
 #[cfg(test)]
 type PlayRecorder = Arc<dyn Fn(&str, PendingWarmCommands) + Send + Sync>;
+
+/// Seam de test (S-debounce) : enregistreur de seeks sans lecteur.
+#[cfg(test)]
+type SeekRecorder = Arc<dyn Fn(f64) + Send + Sync>;
 /// Seam de test (G8/F6.2.1) : remplace le téléchargement de
 /// l'auto-mise-à-jour et retourne la version « installée » après
 /// coup (`None` = illisible).
@@ -251,6 +316,10 @@ struct CastInternal {
     /// encore, la commande est mémorisée puis appliquée au
     /// lancement du média concerné (remise à zéro à chaque `load`).
     pending: PendingWarmCommands,
+    /// Flux en lecture (URL + en-têtes) : le watchdog de gel
+    /// relance mpv dessus, à la position figée.
+    media_url: Option<String>,
+    media_headers: Vec<(String, String)>,
 }
 
 /// Commande à appliquer au mpv lancé en fin de préchauffage.
@@ -267,6 +336,7 @@ impl CastManager {
         events: broadcast::Sender<crate::api::ws::Event>,
     ) -> Self {
         let (volume_updates, volume_rx) = watch::channel(CastVolumeUpdate::default());
+        let (seek_updates, seek_rx) = watch::channel((0.0_f64, 0_u64));
         Self {
             config,
             config_path,
@@ -298,6 +368,11 @@ impl CastManager {
             volume_hook: Mutex::new(None),
             volume_updates,
             volume_rx: Mutex::new(Some(volume_rx)),
+            seek_updates,
+            seek_rx: Mutex::new(Some(seek_rx)),
+            stall: Mutex::new(StallTracker::default()),
+            #[cfg(test)]
+            seek_recorder: Mutex::new(None),
             last_error: RwLock::new(None),
         }
     }
@@ -521,6 +596,8 @@ impl CastManager {
             let mut session = self.session.lock().await;
             session.public = None;
             session.session_id = None;
+            session.media_url = None;
+            session.media_headers = Vec::new();
         }
         // Rend périmée toute tâche de lecture/préchauffage en vol
         // (elle ne lancera pas de mpv orphelin) et referme la
@@ -737,6 +814,53 @@ impl CastManager {
         .flatten())
     }
 
+    /// Tâche de regroupement des seeks (S-debounce) : démarvée par
+    /// `watch()` — attend l'accalmie (SEEK_DEBOUNCE sans nouveau seek)
+    /// puis n'applique que la dernière cible au lecteur.
+    async fn spawn_seek_debouncer(self: &Arc<Self>) {
+        let Some(mut rx) = self.seek_rx.lock().await.take() else {
+            return;
+        };
+        let manager = Arc::clone(self);
+        tokio::spawn(async move {
+            loop {
+                if rx.changed().await.is_err() {
+                    return;
+                }
+                let (mut target, mut generation) = *rx.borrow_and_update();
+                // Fenêtre de regroupement : tout nouveau seek re-arme
+                // le compte à rebours ; seule la dernière cible part
+                // au lecteur.
+                loop {
+                    match tokio::time::timeout(Self::SEEK_DEBOUNCE, rx.changed()).await {
+                        Ok(Ok(())) => {
+                            let latest = *rx.borrow_and_update();
+                            target = latest.0;
+                            generation = latest.1;
+                        }
+                        Ok(Err(_)) => return,
+                        Err(_) => break,
+                    }
+                }
+                // Un load plus récent est arrivé entre-temps : le seek
+                // visait l'ancienne piste, ne pas déplacer la nouvelle.
+                if manager.load_generation.load(Ordering::Relaxed) != generation {
+                    tracing::debug!("Cast : seek périmé ignoré (load remplacé)");
+                    continue;
+                }
+                #[cfg(test)]
+                {
+                    let recorder = manager.seek_recorder.lock().await.clone();
+                    if let Some(recorder) = recorder {
+                        recorder(target);
+                        continue;
+                    }
+                }
+                let _ = manager.player.seek(target).await;
+            }
+        });
+    }
+
     /// Boucle de surveillance : maintient le daemon vivant tant que la
     /// source est activée, et connecte le pont joueur dès que le daemon
     /// écoute (reconnexion automatique, y compris après un crash du
@@ -757,6 +881,7 @@ impl CastManager {
             });
         }
         self.spawn_volume_applier().await;
+        self.spawn_seek_debouncer().await;
         let mut interval = tokio::time::interval(Duration::from_secs(2));
         loop {
             interval.tick().await;
@@ -833,6 +958,23 @@ impl CastManager {
         }
     }
 
+    /// Regroupement des seeks (S-debounce) : un scrub rapide émet un
+    /// seek par image de drag ; ne transmettre à mpv que le dernier
+    /// après cette accalmie — chaque seek intermédiaire forcerait le
+    /// lecteur à re-demander ses segments (storm observé : ~30 seeks
+    /// d'affilée figent le flux DASH servi par le proxy du sender).
+    const SEEK_DEBOUNCE: Duration = Duration::from_millis(500);
+    /// Watchdog de gel : position immobile depuis ce délai en lecture
+    /// (mpv vivant, pas en pause, pas en fin de piste, pas de
+    /// lancement en vol) → le flux ne vient plus, relancer mpv.
+    const STALL_RELAUNCH_AFTER: Duration = Duration::from_secs(15);
+    /// Watchdog de gel : au plus ce nombre de relances consécutives
+    /// sans progression — au-delà, abandon (le flux ne vient pas)
+    /// sans boucler à l'infini.
+    const STALL_MAX_RELAUNCHES: u32 = 3;
+    /// Watchdog de gel : deux positions à moins de cet écart (s)
+    /// sont « gelées » (1 s de tick, la lecture avance ~1 s/tick).
+    const STALL_EPSILON: f64 = 0.25;
     /// Fenêtre maximale d'attente de l'activation d'une URL fraîche sur
     /// son CDN (propagation des jetons googlevideo : ~30–60 s observés).
     const WARM_UP_TIMEOUT: Duration = Duration::from_secs(75);
@@ -1077,6 +1219,10 @@ impl CastManager {
                 {
                     let mut session = self.session.lock().await;
                     session.session_id = Some(session_id.clone());
+                    // Flux courant pour le watchdog de gel : relance de
+                    // mpv à la position figée sur la même URL.
+                    session.media_url = Some(url.to_string());
+                    session.media_headers = headers.clone();
                     session.public = Some(CastSession {
                         title: title.clone(),
                         subtitle,
@@ -1085,6 +1231,11 @@ impl CastManager {
                         position: Some(start_time),
                         state: String::from("playing"),
                     });
+                }
+                // Nouveau média : le watchdog repart de zéro.
+                {
+                    let mut stall = self.stall.lock().await;
+                    *stall = StallTracker::default();
                 }
                 // Les jetons de certains CDN (googlevideo) mettent ~30–60 s
                 // à propager après résolution : une URL fraîche répond 403
@@ -1244,7 +1395,21 @@ impl CastManager {
                     .get("position")
                     .and_then(|p| p.as_f64())
                     .unwrap_or_default();
-                self.park_or_apply_seek(position).await;
+                if self.pending_load_generation.load(Ordering::Relaxed) != 0 {
+                    // Lancement en vol : mémoriser (le dernier gagne),
+                    // appliqué au lancement — pas de regroupement ici,
+                    // le parking ne garde de toute façon qu'une valeur.
+                    self.session.lock().await.pending.seek = Some(position);
+                } else {
+                    // Regroupement (S-debounce) : un scrub rapide émet
+                    // un seek par image de drag ; chaque seek forcerait
+                    // mpv à re-demander ses segments. Seul le dernier
+                    // part au lecteur après l'accalmie, gardé par
+                    // génération (un seek d'une piste remplacée
+                    // entre-temps ne s'applique pas à la nouvelle).
+                    let generation = self.load_generation.load(Ordering::Relaxed);
+                    let _ = self.seek_updates.send((position, generation));
+                }
                 // État réel observé, pas une constante : un seek en
                 // lecture en pause reste PAUSED (P11).
                 let state = if self.player.paused().await {
@@ -1307,14 +1472,6 @@ impl CastManager {
 
     /// Seek : direct si un mpv tourne, mémorisé pendant un
     /// préchauffage (F1.3/R2).
-    async fn park_or_apply_seek(&self, position: f64) {
-        if self.pending_load_generation.load(Ordering::Relaxed) != 0 {
-            self.session.lock().await.pending.seek = Some(position);
-        } else {
-            let _ = self.player.seek(position).await;
-        }
-    }
-
     /// Tick d'état : rapport de position pendant la lecture, IDLE à
     /// l'arrêt externe (exclusivité), IDLE à la fin naturelle.
     async fn report_tick(
@@ -1395,6 +1552,55 @@ impl CastManager {
             "PLAYING"
         };
         let _ = send_state(sink, &session_id, vibecast_state, position, duration).await;
+
+        // Watchdog de gel (S-stall) : mpv vivant, pas en pause, pas en
+        // fin de piste — et position figée : le flux ne vient plus
+        // (proxy du sender saturé par une rafale de seeks, CDN
+        // bloqué). Relancer mpv sur le même flux à la position figée,
+        // borné pour ne pas boucler. L'esprit P8 : un lecteur bloqué ne
+        // fige jamais le pont.
+        let playing = state == "playing";
+        let relaunch_at = {
+            let mut stall = self.stall.lock().await;
+            stall.observe(
+                playing,
+                position,
+                Instant::now(),
+                Self::STALL_RELAUNCH_AFTER,
+                Self::STALL_MAX_RELAUNCHES,
+                Self::STALL_EPSILON,
+            )
+        };
+        if let Some(position) = relaunch_at {
+            tracing::warn!(
+                position,
+                "Cast : position figée en lecture — relance du flux"
+            );
+            let (url, headers, alive) = {
+                let session = self.session.lock().await;
+                (
+                    session.media_url.clone(),
+                    session.media_headers.clone(),
+                    session.session_id.is_some(),
+                )
+            };
+            if let (Some(url), true) = (url, alive) {
+                let manager = Arc::clone(self);
+                let mpv_path = self.config.read().await.media_player_path.clone();
+                tokio::spawn(async move {
+                    // Pas de LOAD_FAILED au sender sur échec (CAST_PLAN
+                    // §31 : jamais d'error sur un échec possiblement
+                    // transitoire) — journalisé, session inchangée.
+                    if let Err(err) = manager
+                        .player
+                        .play(&mpv_path, &url, position, None, &headers)
+                        .await
+                    {
+                        tracing::warn!(error = %err, "Cast : relance après gel impossible");
+                    }
+                });
+            }
+        }
     }
 
     pub async fn status(&self) -> CastStatus {
@@ -1956,6 +2162,176 @@ mod tests {
         assert!(
             manager.last_error.read().await.is_none(),
             "F6.2.2 : le message ne va plus dans last_error"
+        );
+    }
+
+    /// S-debounce : une rafale de seeks (un par image de drag, comme
+    /// le scrub GrayJay) ne doit envoyer au lecteur QUE le dernier —
+    /// chaque seek intermédiaire force mpv à re-demander ses segments
+    /// et fige le flux DASH.
+    #[tokio::test]
+    async fn rafale_de_seeks_nenvoie_que_le_dernier_au_lecteur() {
+        let (manager, _release) = bridged_player_manager("seek-debounce").await;
+        manager.spawn_seek_debouncer().await;
+        let recorded: std::sync::Arc<std::sync::Mutex<Vec<f64>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let rec = std::sync::Arc::clone(&recorded);
+        *manager.seek_recorder.lock().await = Some(std::sync::Arc::new(move |position| {
+            rec.lock().unwrap_or_else(|e| e.into_inner()).push(position);
+        }));
+        let mut sink = RecordingSink::default();
+        for i in 0..50u16 {
+            let message = serde_json::json!({
+                "type": "seek",
+                "sessionId": "session-constante",
+                "position": (100 + i) as f64,
+            })
+            .to_string();
+            manager.handle_bridge_message(&mut sink, &message).await;
+        }
+        // Laisser le debounce expirer (500 ms sans nouveau seek).
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let recorded = recorded.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert_eq!(
+            recorded,
+            vec![149.0],
+            "seul le dernier seek doit atteindre le lecteur : {recorded:?}"
+        );
+    }
+
+    /// S-debounce : un seek pendant un lancement en vol est mémorisé
+    /// (le dernier gagne), pas envoyé au debouncer.
+    #[tokio::test]
+    async fn seek_pendant_fenetre_est_parque_pas_debounce() {
+        let (manager, release, _recorded) = bridged_manager("seek-park").await;
+        manager.spawn_seek_debouncer().await;
+        let recorded: std::sync::Arc<std::sync::Mutex<Vec<f64>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let rec = std::sync::Arc::clone(&recorded);
+        *manager.seek_recorder.lock().await = Some(std::sync::Arc::new(move |position| {
+            rec.lock().unwrap_or_else(|e| e.into_inner()).push(position);
+        }));
+        let mut sink = RecordingSink::default();
+        manager
+            .handle_bridge_message(&mut sink, &load_message("https://r1.googlevideo.com/v1"))
+            .await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        for position in [10.0, 20.0, 30.0] {
+            let message = serde_json::json!({
+                "type": "seek",
+                "sessionId": "session-constante",
+                "position": position,
+            })
+            .to_string();
+            manager.handle_bridge_message(&mut sink, &message).await;
+        }
+        assert_eq!(
+            manager.session.lock().await.pending.seek,
+            Some(30.0),
+            "le dernier seek est mémorisé pour le lancement"
+        );
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let recorded = recorded.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert!(
+            recorded.is_empty(),
+            "rien ne part au lecteur pendant la fenêtre : {recorded:?}"
+        );
+        let _ = release.send(true);
+    }
+
+    /// S-debounce : un seek d'une piste remplacée (nouveau `load`
+    /// avant la fin du délai) ne doit pas déplacer la nouvelle piste.
+    #[tokio::test]
+    async fn seek_perime_apres_changement_de_piste_nest_pas_applique() {
+        let (manager, release, _recorded) = bridged_manager("seek-stale").await;
+        manager.spawn_seek_debouncer().await;
+        let recorded: std::sync::Arc<std::sync::Mutex<Vec<f64>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let rec = std::sync::Arc::clone(&recorded);
+        *manager.seek_recorder.lock().await = Some(std::sync::Arc::new(move |position| {
+            rec.lock().unwrap_or_else(|e| e.into_inner()).push(position);
+        }));
+        let mut sink = RecordingSink::default();
+        // Seek sur la piste en cours…
+        let message = serde_json::json!({
+            "type": "seek", "sessionId": "session-constante", "position": 300.0,
+        })
+        .to_string();
+        manager.handle_bridge_message(&mut sink, &message).await;
+        // … puis changement de piste AVANT la fin du debounce.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        manager
+            .handle_bridge_message(&mut sink, &load_message("https://r1.googlevideo.com/v2"))
+            .await;
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let recorded = recorded.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert!(
+            recorded.is_empty(),
+            "le seek périmé ne doit pas être appliqué : {recorded:?}"
+        );
+        let _ = release.send(true);
+    }
+
+    /// Watchdog de gel : échéance, budget borné, remise à zéro sur
+    /// progression — pure, sans lecteur.
+    #[test]
+    fn stall_tracker_detecte_le_gel_borne_les_relances() {
+        let mut tracker = StallTracker::default();
+        let t0 = Instant::now();
+        let after = Duration::from_secs(15);
+        let observe =
+            |tracker: &mut StallTracker, playing: bool, position: Option<f64>, t: Instant| {
+                tracker.observe(playing, position, t, after, 3, 0.25)
+            };
+        // Lecture qui progresse : jamais de relance.
+        assert_eq!(observe(&mut tracker, true, Some(10.0), t0), None);
+        assert_eq!(
+            observe(&mut tracker, true, Some(11.0), t0 + Duration::from_secs(1)),
+            None
+        );
+        // Gel qui s'installe : rien avant l'échéance…
+        assert_eq!(
+            observe(&mut tracker, true, Some(11.1), t0 + Duration::from_secs(2)),
+            None
+        );
+        assert_eq!(
+            observe(&mut tracker, true, Some(11.2), t0 + Duration::from_secs(3)),
+            None
+        );
+        // … puis relance à l'échéance.
+        assert_eq!(
+            observe(&mut tracker, true, Some(11.2), t0 + Duration::from_secs(18)),
+            Some(11.2)
+        );
+        // Le budget se consomme puis s'épuise.
+        assert_eq!(
+            observe(&mut tracker, true, Some(11.2), t0 + Duration::from_secs(40)),
+            Some(11.2)
+        );
+        assert_eq!(
+            observe(&mut tracker, true, Some(11.2), t0 + Duration::from_secs(60)),
+            Some(11.2)
+        );
+        assert_eq!(
+            observe(&mut tracker, true, Some(11.2), t0 + Duration::from_secs(80)),
+            None,
+            "budget de relances épuisé : plus de boucle"
+        );
+        // Progression (ou pause puis reprise ailleurs) : remise à zéro.
+        assert_eq!(
+            observe(&mut tracker, true, Some(12.0), t0 + Duration::from_secs(81)),
+            None
+        );
+        assert_eq!(tracker.relaunches, 0);
+        // En pause : jamais de relance.
+        assert_eq!(
+            observe(
+                &mut tracker,
+                false,
+                Some(12.1),
+                t0 + Duration::from_secs(82)
+            ),
+            None
         );
     }
 
