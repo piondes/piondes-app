@@ -464,6 +464,73 @@ pub async fn ensure_unique_dmruuid(app: &AppState) -> String {
     uuid
 }
 
+/// Daemon mDNS de l'annonce `_undok._tcp` : gardé vivant pour la vie
+/// du processus (le service doit rester annoncé jusqu'à l'arrêt).
+static UNDOK_MDNS: std::sync::OnceLock<mdns_sd::ServiceDaemon> = std::sync::OnceLock::new();
+
+/// Découverte UNDOK ≥ 3.3.36 : l'app scanne le service mDNS
+/// `_undok._tcp.local` au lieu du SSDP (qui ne sert plus qu'aux
+/// appareils déjà en cache, rafraîchis par `RadioListKeeper`).
+/// Best-effort : sans daemon mDNS disponible (port 5353 monopolisé
+/// sans `SO_REUSEPORT`), le SSDP historique continue de fonctionner
+/// pour les appareils déjà appairés.
+///
+/// Contrat (observé sur une radio Frontier réelle, Majority Robinson
+/// 2IR, capture du 1er janv. 2027) :
+/// - instance : nom d'appareil (même nom que le header `SPEAKER-NAME`) ;
+/// - SRV : port du serveur FSAPI ;
+/// - TXT : `VendorID=undok`, `FsAPILocation=/fsapi`,
+///   `DeviceInfoLocation=/dd.xml`.
+pub fn spawn_undok_mdns(name: String, port: u16) {
+    let Ok(daemon) = mdns_sd::ServiceDaemon::new() else {
+        tracing::warn!("mDNS : daemon indisponible, service _undok._tcp non annoncé");
+        return;
+    };
+    if UNDOK_MDNS.set(daemon.clone()).is_err() {
+        tracing::warn!("mDNS _undok : service déjà annoncé, nouvelle annonce ignorée");
+        return;
+    }
+    tokio::spawn(async move {
+        // Attendre une IP utilisable (WiFi en cours d'association au
+        // boot) : une annonce en loopback empoisonnerait les caches.
+        loop {
+            let ip = crate::ssdp::detect_lan_ip();
+            if !ip.is_loopback() {
+                let host = format!("{name}.local.");
+                let properties = HashMap::from([
+                    (String::from("VendorID"), String::from("undok")),
+                    (String::from("FsAPILocation"), String::from("/fsapi")),
+                    (String::from("DeviceInfoLocation"), String::from("/dd.xml")),
+                ]);
+                match mdns_sd::ServiceInfo::new(
+                    "_undok._tcp.local.",
+                    &name,
+                    &host,
+                    std::net::IpAddr::V4(ip),
+                    port,
+                    Some(properties),
+                ) {
+                    Ok(info) => {
+                        if let Err(err) = daemon.register(info) {
+                            tracing::warn!(error = %err, "mDNS _undok : enregistrement impossible");
+                        } else {
+                            tracing::info!(
+                                ip = %ip, port,
+                                "mDNS _undok._tcp : service de découverte UNDOK annoncé"
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(error = %err, "mDNS _undok : ServiceInfo invalide")
+                    }
+                }
+                return;
+            }
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+    });
+}
+
 /// Vérifie le PIN : 403 en cas d'échec (FSAPI.md — HTTP 403 = mauvais
 /// PIN, l'app affiche une erreur d'appairage).
 async fn auth_ok(state: &FsapiState, pin: Option<&String>) -> bool {
@@ -665,16 +732,28 @@ async fn get_notifies(
     xml_response(ok_empty())
 }
 
-/// UNDOK demande le descripteur UPnP en premier : une réponse valide
-/// décla­rant un MediaRenderer détourne l'app (elle abandonne le chemin
-/// Frontier, cf. spike). Le 404 la pousse vers le FSAPI.
-async fn dd_xml() -> axum::response::Response {
-    tracing::debug!("FSAPI : /dd.xml demandé, répondu 404 (pas de pile UPnP)");
-    (
-        StatusCode::NOT_FOUND,
-        "pas de descripteur UPnP sur ce device",
+/// Corps du descripteur servi sur `/dd.xml`. UNDOK ≥ 3.3.36 (mise à
+/// jour de déc. 2026) découvre les radios par mDNS `_undok._tcp`
+/// (TXT `DeviceInfoLocation=/dd.xml`) puis lit ce fichier pour l'UDN
+/// et le nom affiché. Contenu calqué sur une radio Frontier réelle
+/// (Majority Robinson 2IR, Intel MicroStack, capturée sur le LAN) :
+/// `deviceType` MediaRenderer, `friendlyName`, `UDN`. Le retour 404
+/// historique (spike de déc. 2025, « une réponse UPnP valide détourne
+/// l'app ») est **inversé** : la 404 rend l'appareil invisible à la
+/// découverte neuve de l'app 3.3.36, seuls les appareils déjà en cache
+/// restaient visibles (et disparaissaient au rescan).
+fn dd_xml_body(name: &str, dmruuid: &str) -> String {
+    format!(
+        "<root xmlns=\"urn:schemas-upnp-org:device-1-0\">\n   <specVersion>\n      <major>1</major>\n      <minor>0</minor>\n   </specVersion>\n   <device>\n      <deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType>\n      <friendlyName>{name}</friendlyName>\n      <manufacturer>PiOndes</manufacturer>\n      <manufacturerURL>https://github.com/piondes</manufacturerURL>\n      <modelDescription>piondes/{version}</modelDescription>\n      <modelName>PiOndes</modelName>\n      <modelNumber>1</modelNumber>\n      <UDN>uuid:{dmruuid}</UDN>\n   </device>\n</root>",
+        name = xml_escape(name),
+        version = env!("CARGO_PKG_VERSION"),
     )
-        .into_response()
+}
+
+async fn dd_xml(State(state): State<FsapiState>) -> axum::response::Response {
+    let dmruuid = ensure_unique_dmruuid(&state.app).await;
+    tracing::debug!("FSAPI : /dd.xml servi (descripteur de découverte UNDOK)");
+    xml_response(dd_xml_body(&hostname(), &dmruuid))
 }
 
 async fn not_found(uri: axum::http::Uri) -> axum::response::Response {
@@ -1504,6 +1583,22 @@ mod tests {
     fn hostname_non_vide() {
         let name = hostname();
         assert!(!name.is_empty());
+    }
+
+    /// UNDOK ≥ 3.3.36 lit `/dd.xml` pour l'UDN et le nom : le
+    /// descripteur doit porter l'identité de l'installation.
+    #[test]
+    fn dd_xml_contient_identite_et_udn() {
+        let xml = dd_xml_body("piondes8", "71af75c8-f10a-4356-95ad-2cace19c3870");
+        assert!(xml.contains("urn:schemas-upnp-org:device:MediaRenderer:1"));
+        assert!(xml.contains("<friendlyName>piondes8</friendlyName>"));
+        assert!(xml.contains("<UDN>uuid:71af75c8-f10a-4356-95ad-2cace19c3870</UDN>"));
+    }
+
+    #[test]
+    fn dd_xml_echappe_le_nom() {
+        let xml = dd_xml_body("a&b<c", "u");
+        assert!(xml.contains("<friendlyName>a&amp;b&lt;c</friendlyName>"));
     }
 
     #[test]

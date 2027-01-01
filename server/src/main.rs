@@ -476,9 +476,17 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     // identiques à l'octet près à l'ancien `fsapi/ssdp.rs`.
                     let ssdp = ssdp_handle.get_or_insert_with(ssdp::spawn);
                     ssdp.register(Arc::new(ssdp::fsapi::FsapiAdvertiser::new(
-                        name, fsapi_port, dmruuid, room, web_port,
+                        name.clone(),
+                        fsapi_port,
+                        dmruuid,
+                        room,
+                        web_port,
                     )))
                     .await;
+                    // Découverte UNDOK >= 3.3.36 : service mDNS `_undok._tcp`
+                    // (le SSDP seul ne suffit plus à l'app récente, cf.
+                    // `fsapi::spawn_undok_mdns`).
+                    fsapi::spawn_undok_mdns(name, fsapi_port);
                     let fsapi_router = fsapi::router(fsapi_state);
                     tracing::info!(port = fsapi_port, "serveur FSAPI (UNDOK) en écoute");
                     tokio::spawn(async move {
