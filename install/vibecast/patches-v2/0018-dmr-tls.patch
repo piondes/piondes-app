@@ -1,0 +1,18 @@
+diff --git a/crates/vibecast-security/src/tls.rs b/crates/vibecast-security/src/tls.rs
+index 6b61e20..96d860e 100644
+--- a/crates/vibecast-security/src/tls.rs
++++ b/crates/vibecast-security/src/tls.rs
+@@ -60,6 +60,13 @@ pub fn server_config(resolver: Arc<dyn ResolvesServerCert>) -> Result<ServerConf
+     // Classic groups interop with every Cast sender, real Chromecasts
+     // included, and the Cast protocol's security does not rest on TLS
+     // key exchange anyway (device auth happens after the handshake).
++    //
++    // NOTE (dmr11 analysis): re-adding the hybrid group LAST would not
++    // make it a fallback. rustls 0.23 selects the key-exchange group by
++    // `NamedGroup::rank()`, not by `kx_groups` list order — hybrid PQ
++    // groups rank BEST (rank 0 vs 2 for classic groups) — so a client
++    // offering both would always be negotiated onto the hybrid.
++    // Classic groups only is the one interop-safe choice.
+     let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+     provider.kx_groups = vec![
+         rustls::crypto::aws_lc_rs::kx_group::X25519,

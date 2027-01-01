@@ -1,0 +1,422 @@
+diff --git a/crates/vibecast-cli/src/main.rs b/crates/vibecast-cli/src/main.rs
+index 9b534aa..483bb6d 100644
+--- a/crates/vibecast-cli/src/main.rs
++++ b/crates/vibecast-cli/src/main.rs
+@@ -44,6 +44,55 @@ struct Args {
+     /// Log level (`trace|debug|info|warn|error`); overrides `RUST_LOG`.
+     #[arg(long, global = true)]
+     log_level: Option<String>,
++
++    /// Reconnect grace (seconds) for a session whose sender vanished
++    /// without a CLOSE. Env: `VIBECAST_SENDER_GRACE_SECS` (default 10).
++    #[arg(long, global = true)]
++    sender_grace_secs: Option<f64>,
++
++    /// Extended reconnect grace (seconds) for media apps — podcast and
++    /// radio players whose phone routinely leaves Wi-Fi mid-episode.
++    /// Env: `VIBECAST_MEDIA_GRACE_SECS` (default 120).
++    #[arg(long, global = true)]
++    media_grace_secs: Option<f64>,
++
++    /// Extra Cast app ids served by the Default Media Receiver
++    /// (comma-separated, 8 uppercase hex characters each).
++    /// Env: `VIBECAST_DMR_APP_IDS`.
++    #[arg(long, global = true, value_delimiter = ',')]
++    dmr_app_ids: Option<Vec<String>>,
++
++    /// Do not advertise the « {name} speaker » alias endpoint.
++    /// Env: `VIBECAST_NO_ALIAS` (any non-empty value).
++    #[arg(long, global = true)]
++    no_alias: bool,
++}
++
++/// Environment override for a numeric option.
++fn env_secs(name: &str) -> Option<f64> {
++    let value = std::env::var(name).ok()?;
++    value
++        .trim()
++        .parse()
++        .map_err(|error| tracing::warn!(%error, env = name, "invalid numeric value, ignored"))
++        .ok()
++}
++
++/// Environment override for a list option (comma-separated).
++fn env_list(name: &str) -> Option<Vec<String>> {
++    let value = std::env::var(name).ok()?;
++    Some(
++        value
++            .split(',')
++            .map(|entry| entry.trim().to_string())
++            .filter(|entry| !entry.is_empty())
++            .collect(),
++    )
++}
++
++/// Environment override for a boolean flag (any non-empty value = true).
++fn env_flag(name: &str) -> bool {
++    std::env::var_os(name).is_some_and(|value| !value.is_empty())
+ }
+ 
+ #[tokio::main]
+@@ -73,6 +122,24 @@ async fn run(args: Args) -> anyhow::Result<()> {
+         config.network.player_port = player_port;
+     }
+ 
++    // Receiver behaviour: CLI flag > environment > config.toml > default.
++    if let Some(secs) = args.sender_grace_secs.or_else(|| env_secs("VIBECAST_SENDER_GRACE_SECS")) {
++        config.receiver.sender_grace_secs = secs;
++    }
++    if let Some(secs) = args.media_grace_secs.or_else(|| env_secs("VIBECAST_MEDIA_GRACE_SECS")) {
++        config.receiver.media_grace_secs = secs;
++    }
++    if let Some(ids) = args
++        .dmr_app_ids
++        .clone()
++        .or_else(|| env_list("VIBECAST_DMR_APP_IDS"))
++    {
++        config.receiver.dmr_app_ids = ids;
++    }
++    if args.no_alias || env_flag("VIBECAST_NO_ALIAS") {
++        config.receiver.alias_enabled = false;
++    }
++
+     let certs_path = resolve_certs_path(&args, &config, &data_dir);
+ 
+     let inputs = PlatformInputs {
+@@ -147,6 +214,32 @@ mod tests {
+         let args = Args::try_parse_from(["vibecast"]).unwrap();
+         assert_eq!(args.certs, None);
+         assert_eq!(args.model, None);
++        assert_eq!(args.sender_grace_secs, None);
++        assert_eq!(args.media_grace_secs, None);
++        assert_eq!(args.dmr_app_ids, None);
++        assert!(!args.no_alias);
++    }
++
++    #[test]
++    fn parses_receiver_options() {
++        let args = Args::try_parse_from([
++            "vibecast",
++            "--sender-grace-secs",
++            "5",
++            "--media-grace-secs",
++            "300",
++            "--dmr-app-ids",
++            "001122AB,9ABCDEFF",
++            "--no-alias",
++        ])
++        .unwrap();
++        assert_eq!(args.sender_grace_secs, Some(5.0));
++        assert_eq!(args.media_grace_secs, Some(300.0));
++        assert_eq!(
++            args.dmr_app_ids,
++            Some(vec!["001122AB".to_string(), "9ABCDEFF".to_string()])
++        );
++        assert!(args.no_alias);
+     }
+ 
+     #[test]
+diff --git a/crates/vibecast-core/src/hub.rs b/crates/vibecast-core/src/hub.rs
+index 36d3bd9..ecd86ee 100644
+--- a/crates/vibecast-core/src/hub.rs
++++ b/crates/vibecast-core/src/hub.rs
+@@ -311,6 +315,14 @@ pub struct HubConfig {
+     /// Reconnect grace for a session whose last sender socket vanished
+     /// without a CLOSE; expiry stops the session. CLOSE is always immediate.
+     pub sender_grace: std::time::Duration,
++    /// Extended reconnect grace for "media" apps (podcast/radio
++    /// players: the phone often leaves Wi-Fi while the stream keeps
++    /// playing); media senders reconnect long after the default
++    /// grace would have expired.
++    pub media_grace: std::time::Duration,
++    /// App ids treated as media apps for [`HubConfig::media_grace`]
++    /// (the Default Media Receiver set, provided by the platform).
++    pub media_app_ids: Vec<String>,
+ }
+ 
+ /// The device hub actor.
+@@ -340,6 +352,8 @@ pub struct DeviceHub {
+     sender_deadlines: HashMap<String, tokio::time::Instant>,
+     /// Configured reconnect grace (see [`HubConfig::sender_grace`]).
+     sender_grace: std::time::Duration,
++    media_grace: std::time::Duration,
++    media_app_ids: Vec<String>,
+     self_tx: mpsc::Sender<HubEvent>,
+     events: Option<mpsc::Receiver<HubEvent>>,
+ }
+@@ -367,6 +381,8 @@ impl DeviceHub {
+             sessions: HashMap::new(),
+             sender_deadlines: HashMap::new(),
+             sender_grace: config.sender_grace,
++            media_grace: config.media_grace,
++            media_app_ids: config.media_app_ids,
+             self_tx: tx,
+             events: Some(rx),
+         }
+@@ -825,7 +864,7 @@ impl DeviceHub {
+                     // but never own the session: their CONNECT must not
+                     // cancel the reconnect grace nor steal ownership,
+                     // otherwise the controller's CLOSE would be ignored.
+-                    let strong = request.conn_type.map_or(true, |t| t == 0);
++                    let strong = request.conn_type.is_none_or(|t| t == 0);
+                     if strong {
+                         // A sender re-attached: the reconnect grace (if any)
+                         // is cancelled and ownership transfers to it —
+diff --git a/crates/vibecast-core/src/tests.rs b/crates/vibecast-core/src/tests.rs
+index 3bf1eb8..3866706 100644
+--- a/crates/vibecast-core/src/tests.rs
++++ b/crates/vibecast-core/src/tests.rs
+@@ -101,7 +101,8 @@ fn fake_manifest() -> AppManifest {
+         }],
+     )
+     .expect("fake settings schema");
+-    AppManifest::new("fake", &["APP1"], "Fake App", settings)
++    // Also served under a media app id, to exercise the media grace.
++    AppManifest::new("fake", &["APP1", "CC1AD845"], "Fake App", settings)
+         .with_icon_url("https://example.test/fake.png")
+         .with_namespaces(&[FAKE_NS])
+ }
+@@ -285,6 +286,8 @@ async fn setup_with_player_settings(player_settings: PlayerSettings) -> Harness
+         capabilities: PlayerCapabilities::default(),
+         player_settings,
+         sender_grace: std::time::Duration::from_millis(300),
++        media_grace: std::time::Duration::from_millis(600),
++        media_app_ids: vec!["CC1AD845".to_string()],
+     });
+     let hub_handle = hub.handle();
+     {
+@@ -331,6 +334,10 @@ async fn next_json(client: &mut Framed<DuplexStream, CastCodec>) -> Value {
+ }
+ 
+ async fn launch(client: &mut Framed<DuplexStream, CastCodec>) -> String {
++    launch_with_id(client, "APP1").await
++}
++
++async fn launch_with_id(client: &mut Framed<DuplexStream, CastCodec>, app_id: &str) -> String {
+     send(
+         client,
+         ns::CONNECTION,
+@@ -342,13 +349,13 @@ async fn launch(client: &mut Framed<DuplexStream, CastCodec>) -> String {
+         client,
+         ns::RECEIVER,
+         "receiver-0",
+-        r#"{"type":"LAUNCH","requestId":1,"appId":"APP1"}"#,
++        &format!(r#"{{"type":"LAUNCH","requestId":1,"appId":"{app_id}"}}"#),
+     )
+     .await;
+     let status = next_json(client).await;
+     assert_eq!(status["type"], "RECEIVER_STATUS");
+     let app = &status["status"]["applications"][0];
+-    assert_eq!(app["appId"], "APP1");
++    assert_eq!(app["appId"], app_id);
+     assert_eq!(app["displayName"], "Fake App");
+     assert_eq!(app["iconUrl"], "https://example.test/fake.png");
+     assert_eq!(
+@@ -1177,6 +1184,68 @@ async fn socket_loss_stops_session_after_grace() {
+     );
+ }
+ 
++#[tokio::test]
++async fn media_app_gets_the_extended_grace() {
++    let harness = setup().await;
++    let mut owner = harness.client;
++    let transport = launch_with_id(&mut owner, "CC1AD845").await;
++    send(
++        &mut owner,
++        ns::CONNECTION,
++        &transport,
++        r#"{"type":"CONNECT"}"#,
++    )
++    .await;
++    let _ = next_json(&mut owner).await;
++    let mut observer = extra_client(&harness.hub, 2).await;
++    send(
++        &mut observer,
++        ns::CONNECTION,
++        "receiver-0",
++        r#"{"type":"CONNECT"}"#,
++    )
++    .await;
++
++    drop(owner);
++    // sender_grace = 300 ms : passé ce délai, la session doit ENCORE
++    // vivre (la grâce média de 600 ms s'applique). Interrogation
++    // active : aucune diffusion n'a lieu tant que la session vit.
++    tokio::time::sleep(std::time::Duration::from_millis(420)).await;
++    send(
++        &mut observer,
++        ns::RECEIVER,
++        "receiver-0",
++        r#"{"type":"GET_STATUS","requestId":7}"#,
++    )
++    .await;
++    let status = next_json(&mut observer).await;
++    assert_eq!(status["type"], "RECEIVER_STATUS");
++    assert!(
++        status["status"]["applications"]
++            .as_array()
++            .unwrap()
++            .iter()
++            .any(|app| app["transportId"] == transport),
++        "media session must survive past the default grace: {status}"
++    );
++    // media_grace = 600 ms : la session s'arrête ensuite.
++    let status = next_json_where(&mut observer, |v| {
++        v["type"] == "RECEIVER_STATUS"
++            && v["status"]["applications"]
++                .as_array()
++                .is_some_and(|a| a.is_empty())
++    })
++    .await;
++    assert!(
++        !status["status"]["applications"]
++            .as_array()
++            .unwrap()
++            .iter()
++            .any(|app| app["transportId"] == transport),
++        "media session must stop after the media grace: {status}"
++    );
++}
++
+ #[tokio::test]
+ async fn socket_loss_reattach_within_grace_cancels_stop() {
+     let harness = setup().await;
+diff --git a/crates/vibecast-platform/src/config.rs b/crates/vibecast-platform/src/config.rs
+index 0550420..014f8bf 100644
+--- a/crates/vibecast-platform/src/config.rs
++++ b/crates/vibecast-platform/src/config.rs
+@@ -54,6 +54,38 @@ pub struct Config {
+     pub volume: VolumeConfig,
+     /// Cast firmware identity + streaming-API capabilities.
+     pub cast: CastConfig,
++    /// Receiver behaviour: sender reconnect graces, extra DMR app
++    /// ids, speaker alias.
++    pub receiver: ReceiverConfig,
++}
++
++/// `[receiver]` section.
++#[derive(Debug, Clone, Deserialize)]
++#[serde(default, deny_unknown_fields)]
++pub struct ReceiverConfig {
++    /// Reconnect grace (seconds) for a session whose sender vanished
++    /// without a CLOSE; expiry stops the session. CLOSE is immediate.
++    pub sender_grace_secs: f64,
++    /// Extended reconnect grace (seconds) for media apps (podcast and
++    /// radio players: the phone routinely leaves Wi-Fi mid-episode).
++    pub media_grace_secs: f64,
++    /// Extra Cast app ids served by the Default Media Receiver
++    /// (third-party podcast/radio senders), beyond the built-ins.
++    pub dmr_app_ids: Vec<String>,
++    /// Advertise the « {name} speaker » alias endpoint alongside the
++    /// primary.
++    pub alias_enabled: bool,
++}
++
++impl Default for ReceiverConfig {
++    fn default() -> Self {
++        Self {
++            sender_grace_secs: 10.0,
++            media_grace_secs: 120.0,
++            dmr_app_ids: Vec::new(),
++            alias_enabled: true,
++        }
++    }
+ }
+ 
+ /// `[device]` section.
+diff --git a/crates/vibecast-platform/src/lib.rs b/crates/vibecast-platform/src/lib.rs
+index 9d53b28..2928397 100644
+--- a/crates/vibecast-platform/src/lib.rs
++++ b/crates/vibecast-platform/src/lib.rs
+@@ -303,6 +312,10 @@ pub async fn run(
+         advertise_mdns,
+         cert_rotation_poll: config.network.cert_rotation_poll,
+         observer,
++        sender_grace: std::time::Duration::from_secs_f64(config.receiver.sender_grace_secs),
++        media_grace: std::time::Duration::from_secs_f64(config.receiver.media_grace_secs),
++        media_app_ids,
++        alias_enabled: config.receiver.alias_enabled,
+     };
+     let shutdown = CancellationToken::new();
+     let manager = PlayerManager::new(manager_config, bundle);
+diff --git a/crates/vibecast-platform/src/manager.rs b/crates/vibecast-platform/src/manager.rs
+index 38ffb71..8c67e9e 100644
+--- a/crates/vibecast-platform/src/manager.rs
++++ b/crates/vibecast-platform/src/manager.rs
+@@ -87,6 +87,15 @@ pub(crate) struct ManagerConfig {
+     pub advertise_mdns: bool,
+     pub cert_rotation_poll: f64,
+     pub observer: Option<Arc<dyn PlayerObserver>>,
++    /// Reconnect grace for a vanished sender (default graces live in
++    /// the `[receiver]` config section).
++    pub sender_grace: std::time::Duration,
++    /// Extended reconnect grace for media apps.
++    pub media_grace: std::time::Duration,
++    /// App ids treated as media apps.
++    pub media_app_ids: Vec<String>,
++    /// Advertise the « {name} speaker » alias endpoint.
++    pub alias_enabled: bool,
+ }
+ 
+ /// A live per-player receiver tagged with the epoch of the connection that
+@@ -216,6 +225,10 @@ impl PlayerManager {
+             eureka_http_port,
+             eureka_https_port,
+             advertise_mdns: self.config.advertise_mdns,
++            sender_grace: self.config.sender_grace,
++            media_grace: self.config.media_grace,
++            media_app_ids: self.config.media_app_ids.clone(),
++            alias_enabled: self.config.alias_enabled,
+         };
+ 
+         let receiver = match spawn_receiver(params).await {
+diff --git a/crates/vibecast-receiver/src/lib.rs b/crates/vibecast-receiver/src/lib.rs
+index 94569cf..5b75688 100644
+--- a/crates/vibecast-receiver/src/lib.rs
++++ b/crates/vibecast-receiver/src/lib.rs
+@@ -82,6 +82,17 @@ pub struct ReceiverParams {
+     pub eureka_https_port: u16,
+     /// Advertise over mDNS from Rust (desktop `true`; frontend-owned discovery `false`).
+     pub advertise_mdns: bool,
++    /// Reconnect grace for a session whose sender vanished without a
++    /// CLOSE (default 10 s); media apps use `media_grace` instead.
++    pub sender_grace: std::time::Duration,
++    /// Extended reconnect grace for media apps (podcast/radio players).
++    pub media_grace: std::time::Duration,
++    /// App ids treated as media apps for the extended grace.
++    pub media_app_ids: Vec<String>,
++    /// Advertise the « {name} speaker » alias endpoint alongside the
++    /// primary (apps that filter out speaker-class devices only list
++    /// the alias, cf. CAST_PLAN §18).
++    pub alias_enabled: bool,
+ }
+ 
+ /// Errors composing or starting a receiver.
+@@ -209,6 +238,10 @@ pub async fn spawn(params: ReceiverParams) -> Result<RunningReceiver, ReceiverEr
+         eureka_http_port,
+         eureka_https_port,
+         advertise_mdns,
++        sender_grace,
++        media_grace,
++        media_app_ids,
++        alias_enabled,
+     } = params;
+ 
+     // Advertisement identity strings, captured before `identity` moves into the hub.
+@@ -273,10 +306,12 @@ pub async fn spawn(params: ReceiverParams) -> Result<RunningReceiver, ReceiverEr
+         cast_device_capabilities,
+         capabilities,
+         player_settings,
+-        // Like a real Chromecast: a sender that vanishes without CLOSE gets
+-        // ten seconds to come back (Wi-Fi blip); an explicit CLOSE stops the
+-        // app immediately.
+-        sender_grace: std::time::Duration::from_secs(10),
++        // Like a real Chromecast: a sender that vanishes without CLOSE gets a
++        // bounded window to come back (Wi-Fi blip); an explicit CLOSE stops
++        // the app immediately. Media apps (podcasts) get the extended grace.
++        sender_grace,
++        media_grace,
++        media_app_ids,
+     });
+     let hub_handle = hub.handle();
+ 
