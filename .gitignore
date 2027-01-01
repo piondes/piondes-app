@@ -28,3 +28,4 @@ spike/undok-stub/target/
 spike/undok-stub/undok-stub.log
 # Fichiers de config locaux (expérimentations DAC, non versionnés)
 install/config*.txt
+spike/upnp/__pycache__/
