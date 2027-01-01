@@ -37,6 +37,8 @@ propre à la série v2.
 | `0017-dmr-traces-redaction` | `redact_url` (jetons masqués), logs sur stderr | lot dmr11 + 0016 |
 | `0018-dmr-tls` | analyse TLS consignée | lot dmr11 |
 | `0019-version-build` | `--version` | 0018 |
+| `0020-dmr-mediasession-string` | `mediaSessionId` accepté en nombre **ou** chaîne numérique dans les requêtes média entrantes (GrayJay l'envoie en chaîne : PAUSE/STOP perdus en « Invalid media request ») | correctif terrain GrayJay (1er janv.) |
+| `0021-dmr-volume-null-tolerant` | `null` explicite traité comme champ omis dans `VolumeUpdate` (SET_VOLUME receiver **et** média) — GrayJay envoie `{"level":0.47,"muted":null}` : toute la commande était rejetée | correctif terrain GrayJay (1er janv.) |
 
 ## Contraintes d'ordre (leçons de la vérification)
 
