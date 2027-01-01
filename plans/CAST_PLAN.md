@@ -1210,3 +1210,36 @@ régressions de protocole invisibles aux tests (le pont mocké ne
 voit pas comment un sender réel réagit à un message légal) —
 valider sur le terrain avant release, et privilégier le silence
 sur les erreurs dont la permanence n'est pas prouvée.
+
+## §32. Grayjay : pause/stop ignorés — `mediaSessionId` en chaîne (1er janv., dmr15)
+
+**Symptôme** (Cuisine .38, 0.7.21, vibecast dmr15) : cast depuis
+GrayJay — le son marche (load OK), mais pause/play/stop/seek sans
+effet. YTM, Podcast Addict et Radio France fonctionnent.
+
+**Preuve** (trace RUST_LOG=trace, payloads Cast journalisés) :
+GrayJay envoie sur `urn:x-cast:com.google.cast.media` :
+- `{"type":"PAUSE","mediaSessionId":"2","requestId":37}` — id en **chaîne** ;
+- `{"type":"STOP","mediaSessionId":"4",...}` — id en chaîne ;
+- `{"type":"GET_STATUS","mediaSessionId":2,...}` — id en **nombre**.
+
+vibecast (`hub.rs::handle_media`) désérialise via
+`serde_json::from_value::<MediaRequest>` ; les requêtes de
+transport (`Play/Pause/Seek/MediaStop/MediaSetVolume/QueueUpdate`)
+déclarent `media_session_id: i64` — l'échec produit une réponse
+« Invalid media request » et **jette la commande**. GrayJay ignore
+cette réponse : rien ne se passe. Le LOAD n'a pas de
+`mediaSessionId` → il passe ; d'où « son OK, transport KO ».
+
+**Correctif** : patch `0020-dmr-mediasession-string` (série v2) —
+désérialiseurs `string_or_i64` / `string_or_opt_i64` sur les 7
+champs `media_session_id` des requêtes entrantes (nombre, chaîne
+numérique, null) ; chaîne non numérique toujours refusée. Tests :
+transport en chaîne/nombre, optionnels chaîne/null, refus « abc ».
+Série 0001→0020 vérifiée sur clone vierge du tag v0.2.2 ;
+`cargo test --workspace` : 318 tests verts.
+
+Déploiement : release vibecast `0.2.2-dmr16` (accord mainteneur
+requis), puis bump `VIBECAST_VERSION` + empreintes côté piondes.
+Candidat évident à une remontée amont — tolérance générique et
+sans risque pour les senders conformes.

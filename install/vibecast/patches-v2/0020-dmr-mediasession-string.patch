@@ -1,0 +1,177 @@
+diff --git a/crates/vibecast-messages/src/media.rs b/crates/vibecast-messages/src/media.rs
+index a4cddd3..b0cb255 100644
+--- a/crates/vibecast-messages/src/media.rs
++++ b/crates/vibecast-messages/src/media.rs
+@@ -51,6 +51,64 @@ fn default_true() -> bool {
+     true
+ }
+ 
++// [piondes patch] Some senders (GrayJay) serialize `mediaSessionId`
++// as a STRING ("2") in transport requests (PAUSE, STOP, SEEK,
++// PLAY, SET_VOLUME, QUEUE_UPDATE) while sending numbers elsewhere
++// (GET_STATUS) — the whole request otherwise fails to deserialize
++// and the hub drops it with "Invalid media request": the command
++// is silently lost. Accept number or numeric string.
++pub fn string_or_i64<'de, D>(deserializer: D) -> Result<i64, D::Error>
++where
++    D: serde::Deserializer<'de>,
++{
++    struct Visitor;
++    impl<'de> serde::de::Visitor<'de> for Visitor {
++        type Value = i64;
++        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++            f.write_str("media session id as number or numeric string")
++        }
++        fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<i64, E> {
++            Ok(v)
++        }
++        fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<i64, E> {
++            i64::try_from(v).map_err(|_| E::custom("media session id out of range"))
++        }
++        fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<i64, E> {
++            v.trim()
++                .parse()
++                .map_err(|_| E::invalid_value(serde::de::Unexpected::Str(v), &self))
++        }
++    }
++    deserializer.deserialize_any(Visitor)
++}
++
++/// [`string_or_i64`] for optional inbound fields.
++pub fn string_or_opt_i64<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
++where
++    D: serde::Deserializer<'de>,
++{
++    struct Visitor;
++    impl<'de> serde::de::Visitor<'de> for Visitor {
++        type Value = Option<i64>;
++        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++            f.write_str("media session id as number, numeric string or null")
++        }
++        fn visit_none<E: serde::de::Error>(self) -> Result<Option<i64>, E> {
++            Ok(None)
++        }
++        fn visit_unit<E: serde::de::Error>(self) -> Result<Option<i64>, E> {
++            Ok(None)
++        }
++        fn visit_some<D: serde::Deserializer<'de>>(
++            self,
++            deserializer: D,
++        ) -> Result<Option<i64>, D::Error> {
++            string_or_i64(deserializer).map(Some)
++        }
++    }
++    deserializer.deserialize_option(Visitor)
++}
++
+ // --- Inbound (sender -> receiver) -----------------------------------------
+ 
+ /// GET_STATUS request.
+@@ -60,7 +118,7 @@ pub struct MediaGetStatusRequest {
+     /// Request id.
+     pub request_id: i64,
+     /// Optional media session filter.
+-    #[serde(default)]
++    #[serde(default, deserialize_with = "string_or_opt_i64")]
+     pub media_session_id: Option<i64>,
+ }
+ 
+@@ -90,6 +148,7 @@ pub struct PlayRequest {
+     /// Request id.
+     pub request_id: i64,
+     /// Media session id.
++    #[serde(deserialize_with = "string_or_i64")]
+     pub media_session_id: i64,
+ }
+ 
+@@ -100,6 +159,7 @@ pub struct PauseRequest {
+     /// Request id.
+     pub request_id: i64,
+     /// Media session id.
++    #[serde(deserialize_with = "string_or_i64")]
+     pub media_session_id: i64,
+ }
+ 
+@@ -110,6 +170,7 @@ pub struct SeekRequest {
+     /// Request id.
+     pub request_id: i64,
+     /// Media session id.
++    #[serde(deserialize_with = "string_or_i64")]
+     pub media_session_id: i64,
+     /// Target position in seconds.
+     pub current_time: f64,
+@@ -125,6 +186,7 @@ pub struct MediaStopRequest {
+     /// Request id.
+     pub request_id: i64,
+     /// Media session id.
++    #[serde(deserialize_with = "string_or_i64")]
+     pub media_session_id: i64,
+ }
+ 
+@@ -135,6 +197,7 @@ pub struct MediaSetVolumeRequest {
+     /// Request id.
+     pub request_id: i64,
+     /// Media session id.
++    #[serde(deserialize_with = "string_or_i64")]
+     pub media_session_id: i64,
+     /// Volume fields to apply.
+     pub volume: VolumeUpdate,
+@@ -194,7 +257,7 @@ pub struct QueueUpdateRequest {
+     /// Request id.
+     pub request_id: i64,
+     /// Optional media session filter.
+-    #[serde(default)]
++    #[serde(default, deserialize_with = "string_or_opt_i64")]
+     pub media_session_id: Option<i64>,
+     /// Positions to jump (negative for previous).
+     #[serde(default)]
+@@ -457,6 +520,49 @@ mod tests {
+         assert!(matches!(request, MediaRequest::Seek(_)));
+     }
+ 
++    /// [piondes patch] GrayJay sends `mediaSessionId` as a STRING in
++    /// transport requests (numbers elsewhere) — the whole request
++    /// must still deserialize instead of being dropped as
++    /// "Invalid media request".
++    #[test]
++    fn transport_requests_accept_string_media_session_id() {
++        for kind in ["PAUSE", "PLAY", "STOP", "SEEK"] {
++            let value = json!({
++                "type": kind,
++                "mediaSessionId": "2",
++                "requestId": 37,
++                "currentTime": 10.0,
++            });
++            let parsed: Result<MediaRequest, _> = serde_json::from_value(value);
++            assert!(
++                parsed.is_ok(),
++                "{kind} doit accepter mediaSessionId en chaîne"
++            );
++        }
++        // Nombre : toujours accepté (tous les autres senders).
++        let value = json!({"type": "PAUSE", "mediaSessionId": 2, "requestId": 1});
++        assert!(serde_json::from_value::<MediaRequest>(value).is_ok());
++    }
++
++    #[test]
++    fn optional_media_session_id_accepts_string_null_and_number() {
++        // GET_STATUS avec chaîne.
++        let value = json!({"type": "GET_STATUS", "mediaSessionId": "2", "requestId": 1});
++        assert!(serde_json::from_value::<MediaRequest>(value).is_ok());
++        // GET_STATUS null.
++        let value = json!({"type": "GET_STATUS", "mediaSessionId": null, "requestId": 1});
++        assert!(serde_json::from_value::<MediaRequest>(value).is_ok());
++        // QUEUE_UPDATE avec chaîne.
++        let value = json!({"type": "QUEUE_UPDATE", "mediaSessionId": "4", "requestId": 1});
++        assert!(serde_json::from_value::<MediaRequest>(value).is_ok());
++    }
++
++    #[test]
++    fn non_numeric_string_media_session_id_is_rejected() {
++        let value = json!({"type": "PAUSE", "mediaSessionId": "abc", "requestId": 1});
++        assert!(serde_json::from_value::<MediaRequest>(value).is_err());
++    }
++
+     #[test]
+     fn unknown_media_type_fails_to_parse() {
+         let result: Result<MediaRequest, _> =
