@@ -4,9 +4,21 @@ Le récepteur Google Cast de PiOndes est
 [vibecast](https://github.com/emilsvennesson/vibecast) (MIT, Rust pur),
 patché pour nos besoins. Le workflow `.github/workflows/vibecast.yml`
 clone le tag amont **v0.2.2** puis applique la série
-`patches/NNNN-*.patch` **dans l'ordre lexical**.
+`patches-v2/NNNN-*.patch` **dans l'ordre lexical** (redécoupage
+thématique validé : arbre identique à l'octet près à l'ancienne série,
+cf. `patches-v2/README.md`). L'ancienne série `patches/` est conservée
+en archive (celle des releases dmr14 et antérieures).
 
-## Série
+## Série v2 (production, dmr15+)
+
+La table complète de correspondance v2 vit dans
+`patches-v2/README.md`. Les grandes lignes : 0001-0008 inchangés,
+0009-youtube (+= lecture audio directe, User-Agent), 0010-traces
+(0010+0011 fusionnés), lot dmr11 éclaté en patchs thématiques
+(0011-0014, 0016-0018), 0015-youtube-lounge-volume et
+0019-version-build dédiés.
+
+## Série historique (`patches/`, dmr14 et antérieur)
 
 | Patch | Thème |
 |---|---|

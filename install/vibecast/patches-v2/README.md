@@ -1,10 +1,11 @@
 # Série v2 — redécoupage thématique (branche de travail, F5.4)
 
-Cette série est le redécoupage thématique de `../patches/` préparé pour
-une remontée amont (emilsvennesson/vibecast) : le lot `0012-dmr11`
-(y compris ses extensions 0013-0018) y est éclaté en patchs thématiques.
-**Elle n'est pas encore la série de production** — `../patches/` reste
-celle qu'applique `vibecast.yml` tant que la branche n'est pas validée.
+Cette série est le redécoupage thématique de l'ancienne `../patches/`
+préparé pour une remontée amont (emilsvennesson/vibecast) : le lot
+`0012-dmr11` (y compris ses extensions 0013-0018) y est éclaté en
+patchs thématiques. **Elle est la série de production depuis
+vibecast 0.2.2-dmr15** (validation terrain passée, PR #163) —
+`../patches/` est l'archive des releases dmr14 et antérieures.
 
 ## Vérification (1er janv.)
 

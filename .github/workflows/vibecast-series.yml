@@ -44,7 +44,7 @@ jobs:
           git clone --branch "$VIBECAST_UPSTREAM_TAG" --depth 1 \
             https://github.com/emilsvennesson/vibecast.git /tmp/vibecast-series
           count=0
-          for patch in "$GITHUB_WORKSPACE"/install/vibecast/patches/*.patch; do
+          for patch in "$GITHUB_WORKSPACE"/install/vibecast/patches-v2/*.patch; do
             echo "-- $(basename "$patch")"
             git -C /tmp/vibecast-series apply "$patch"
             count=$((count + 1))

@@ -512,9 +512,12 @@ mod tests {
 
     #[test]
     fn patch_series_is_present_numbered_and_used_by_workflow() {
-        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../install/vibecast/patches");
+        let dir = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../install/vibecast/patches-v2"
+        );
         let mut names: Vec<String> = std::fs::read_dir(dir)
-            .expect("dossier install/vibecast/patches")
+            .expect("dossier install/vibecast/patches-v2")
             .filter_map(|entry| entry.ok())
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
             .filter(|name| name.ends_with(".patch"))
@@ -530,14 +533,15 @@ mod tests {
                 "numérotation de la série : {names:?}"
             );
         }
-        // Le workflow applique la série (ordre lexical), pas le patch
-        // monolithique historique.
+        // Le workflow applique la série v2 (ordre lexical) — le
+        // redécoupage thématique du lot dmr11, arbre identique à
+        // l'octet près (cf. install/vibecast/patches-v2/README.md).
         let workflow = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../.github/workflows/vibecast.yml"
         ))
         .expect("workflow vibecast.yml lisible");
-        assert!(workflow.contains("patches/*.patch"));
+        assert!(workflow.contains("patches-v2/*.patch"));
     }
 
     #[test]

@@ -15,7 +15,7 @@
 # (workflow_dispatch) : la version vibecast est une constante côté
 # module d'installation, pas la version du serveur.
 #
-# La build applique la série install/vibecast/patches/ (cf. README du
+# La build applique la série install/vibecast/patches-v2/ (cf. README du
 # dossier) : app Default Media Receiver (CC1AD845) absente d'upstream,
 # qui donne le Cast aux apps tierces (podcasts, Home Assistant…).
 # La version de release
@@ -106,7 +106,7 @@ jobs:
       - name: Série de patchs PiOndes
         run: |
           set -e
-          for patch in "${GITHUB_WORKSPACE}"/install/vibecast/patches/*.patch; do
+          for patch in "${GITHUB_WORKSPACE}"/install/vibecast/patches-v2/*.patch; do
             echo "-- $(basename "$patch")"
             git -C /tmp/vibecast apply "$patch"
           done
