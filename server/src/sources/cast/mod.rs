@@ -150,6 +150,11 @@ pub struct CastManager {
     /// Identifiant de session pour lequel un rapport IDLE est dû
     /// (arrêt demandé hors du pont : exclusivité, veille UNDOK).
     pending_idle: Mutex<Option<String>>,
+    /// Échec de lancement à rapporter au sender au prochain tick
+    /// (G3/F6.1.6) : (sessionId, message) — le handler a déjà répondu
+    /// PLAYING, le sender doit voir LOAD_FAILED au lieu d'un PLAYING
+    /// éternel.
+    pending_error: Mutex<Option<(String, String)>>,
     /// Génération du dernier `load` reçu (commence à 1) : chaque
     /// tâche de lecture/préchauffage capture sa génération et n'agit
     /// que si elle est encore la dernière. Le sessionId Cast est
@@ -249,6 +254,7 @@ impl CastManager {
             last_daemon_spawn: Mutex::new(Instant::now() - Duration::from_secs(10)),
             spawn_backoff: Mutex::new(SPAWN_BACKOFF_MIN),
             pending_idle: Mutex::new(None),
+            pending_error: Mutex::new(None),
             load_generation: AtomicU64::new(0),
             pending_load_generation: AtomicU64::new(0),
             warm_up_release: Mutex::new(None),
@@ -450,11 +456,27 @@ impl CastManager {
             session.public = None;
             session.session_id.take()
         };
+        // G1/F6.1.1 : toute tâche de lancement/préchauffage en vol
+        // devient périmée — sinon, réveillée par sa porte, elle
+        // lancerait un mpv orphelin et le hook streaming_started
+        // couperait la source qui vient d'être démarrée.
+        self.invalidate_pending_loads().await;
         self.player.stop().await;
         if session_id.is_some() {
             *self.pending_idle.lock().await = session_id;
         }
         let _ = self.events.send(crate::api::ws::Event::SourceChanged);
+    }
+
+    /// Rend périmées toutes les tâches de lancement/préchauffage en
+    /// vol (G1/F6.1.1) : la génération avance (les gardes échouent),
+    /// la fenêtre de lancement se referme et les commandes
+    /// mémorisées tombent. **Tout chemin qui vide la session doit
+    /// passer par ici** (grep : `clear_session`, `stop_playback`).
+    async fn invalidate_pending_loads(&self) {
+        self.load_generation.fetch_add(1, Ordering::Relaxed);
+        self.pending_load_generation.store(0, Ordering::Relaxed);
+        self.session.lock().await.pending = PendingWarmCommands::default();
     }
 
     async fn clear_session(&self) {
@@ -465,13 +487,11 @@ impl CastManager {
             let mut session = self.session.lock().await;
             session.public = None;
             session.session_id = None;
-            session.pending = PendingWarmCommands::default();
         }
         // Rend périmée toute tâche de lecture/préchauffage en vol
         // (elle ne lancera pas de mpv orphelin) et referme la
-        // fenêtre de préchauffage.
-        self.load_generation.fetch_add(1, Ordering::Relaxed);
-        self.pending_load_generation.store(0, Ordering::Relaxed);
+        // fenêtre de lancement.
+        self.invalidate_pending_loads().await;
         self.player.stop().await;
     }
 
@@ -1043,16 +1063,46 @@ impl CastManager {
                             Ok(()) => {}
                             Err(err) => {
                                 tracing::warn!(error = %err, "Cast : lancement de mpv impossible");
+                                // G2/F6.1.4 : une tâche périmée (un load
+                                // plus récent est arrivé) n'efface ni la
+                                // session ni le lecteur de la tâche
+                                // récente.
+                                if manager.load_generation.load(Ordering::Relaxed) != generation {
+                                    tracing::debug!(
+                                        "Cast : lancement périmé échoué — session récente préservée"
+                                    );
+                                    return;
+                                }
                                 if manager.pending_load_generation.load(Ordering::Relaxed)
                                     == generation
                                 {
                                     manager.pending_load_generation.store(0, Ordering::Relaxed);
+                                }
+                                // G3/F6.1.6 : le handler a déjà répondu
+                                // PLAYING — mémoriser l'échec pour que le
+                                // prochain tick envoie LOAD_FAILED au
+                                // sender, au lieu d'un PLAYING éternel.
+                                let session_id = manager.session.lock().await.session_id.clone();
+                                if let Some(session_id) = session_id {
+                                    *manager.pending_error.lock().await =
+                                        Some((session_id, err.to_string()));
                                 }
                                 manager.clear_session().await;
                                 let _ = manager.events.send(crate::api::ws::Event::SourceChanged);
                                 return;
                             }
                         }
+                    }
+                    // G2/F6.1.3 : la garde est évaluée *avant*
+                    // play() — un load plus récent a pu arriver
+                    // *pendant* (play() tient le verrou de
+                    // lancement, pas la queue). Ne toucher l'état
+                    // que si la génération est encore la nôtre.
+                    if manager.load_generation.load(Ordering::Relaxed) != generation {
+                        tracing::debug!(
+                            "Cast : load remplacé pendant le lancement — état préservé"
+                        );
+                        return;
                     }
                     // Fermer la fenêtre de lancement de cette
                     // génération : les pause/seek suivants iront
@@ -1180,6 +1230,14 @@ impl CastManager {
         self: &Arc<Self>,
         sink: &mut (impl SinkExt<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin),
     ) {
+        // Échec de lancement (G3/F6.1.6) : le handler a déjà répondu
+        // PLAYING — le sender doit voir LOAD_FAILED au lieu d'un
+        // PLAYING éternel.
+        if let Some((session_id, message)) = self.pending_error.lock().await.take() {
+            let _ = send_error(sink, &session_id, "LOAD_FAILED", &message).await;
+            let _ = self.events.send(crate::api::ws::Event::SourceChanged);
+            return;
+        }
         // Arrêt demandé hors du pont (exclusivité, veille) : le
         // rapport IDLE est dû pour la session enregistrée.
         if let Some(session_id) = self.pending_idle.lock().await.take() {
@@ -1589,6 +1647,74 @@ mod tests {
         (manager, release_tx, recorded)
     }
 
+    /// Variante de `bridged_manager` sans enregistreur de lancement
+    /// (G2/F6.1.5) : le vrai chemin `CastPlayer::play` tourne, avec
+    /// un lanceur de test injecté — la course de lancement est
+    /// couverte sans mpv ni réseau.
+    async fn bridged_player_manager(tag: &str) -> (Arc<CastManager>, watch::Sender<bool>) {
+        let dir = isolated_dir(tag);
+        let mut config = crate::api::tests::test_config();
+        config.cast_enabled = true;
+        let (events, _rx) = broadcast::channel(16);
+        let manager = Arc::new(CastManager::new(
+            Arc::new(RwLock::new(config)),
+            dir.join("piondes.toml"),
+            events,
+        ));
+        let (release_tx, release_rx) = watch::channel(false);
+        *manager.warm_up_release.lock().await = Some(release_rx);
+        (manager, release_tx)
+    }
+
+    /// G2 (F6.0.3) : deux LOAD rapprochés — le 1er lancement est
+    /// lent puis échoue, le 2e réussit. La branche d'erreur de la
+    /// tâche périmée ne doit PAS détruire la session du lancement
+    /// le plus récent.
+    #[tokio::test]
+    async fn tache_perimee_ne_detruit_pas_la_session_recente() {
+        let (manager, _release) = bridged_player_manager("g2-race").await;
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_hook = std::sync::Arc::clone(&calls);
+        manager
+            .player
+            .set_test_launcher(std::sync::Arc::new(move || {
+                let hook = std::sync::Arc::clone(&calls_hook);
+                Box::pin(async move {
+                    let n = hook.fetch_add(1, Ordering::Relaxed);
+                    if n == 0 {
+                        // Premier lancement : lent, puis échec — la
+                        // tâche de la 2e URL aura déjà pris le dessus.
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        Err(PlayerError::Spawn("lent et échoué".into()))
+                    } else {
+                        Ok(())
+                    }
+                })
+            }))
+            .await;
+        let mut sink = RecordingSink::default();
+        manager
+            .handle_bridge_message(&mut sink, &load_message("https://stream.example/a.mp3"))
+            .await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        manager
+            .handle_bridge_message(&mut sink, &load_message("https://stream.example/b.mp3"))
+            .await;
+        // Laisse le lancement lent échouer APRÈS le succès du 2e.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            2,
+            "les deux lancements ont eu lieu"
+        );
+        let session = manager.session.lock().await;
+        assert!(
+            session.public.is_some(),
+            "la session du 2e load a été détruite par la branche d'erreur de la tâche périmée"
+        );
+        assert_eq!(manager.load_generation.load(Ordering::Relaxed), 2);
+    }
+
     fn load_message(url: &str) -> String {
         serde_json::json!({
             "type": "load",
@@ -1619,6 +1745,102 @@ mod tests {
         assert_eq!(recorded.len(), 1, "une seule lecture : {recorded:?}");
         assert_eq!(recorded[0].0, "https://r2.googlevideo.com/v2");
         assert_eq!(manager.pending_load_generation.load(Ordering::Relaxed), 0);
+    }
+
+    /// G1 (F6.0.2) : stop_playback (exclusivité des sources,
+    /// POST /api/cast/stop) pendant un préchauffage ne doit rien
+    /// lancer une fois la porte ouverte — sinon la tâche réveillée
+    /// lancerait un mpv orphelin et le hook streaming_started
+    /// couperait la source qui vient d'être démarrée.
+    #[tokio::test]
+    async fn stop_playback_pendant_prechauffage_ne_lance_rien() {
+        let (manager, release, recorded) = bridged_manager("f6-stop-playback").await;
+        let mut sink = RecordingSink::default();
+        manager
+            .handle_bridge_message(&mut sink, &load_message("https://r1.googlevideo.com/v1"))
+            .await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        manager.stop_playback().await;
+        let _ = release.send(true);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let recorded = recorded.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert!(
+            recorded.is_empty(),
+            "lancement après stop_playback : {recorded:?}"
+        );
+        assert_eq!(manager.pending_load_generation.load(Ordering::Relaxed), 0);
+    }
+
+    /// G1 (F6.1.2) : `apply()` (reconfiguration, désactivation de la
+    /// source) vide la session pendant un préchauffage — rien ne
+    /// doit être lancé ensuite. Le chemin passe par `clear_session`,
+    /// comme la chute du pont dans `bridge_session` et la
+    /// désactivation dans `watch` (grep-vérifié).
+    #[tokio::test]
+    async fn apply_pendant_prechauffage_ne_lance_rien() {
+        let (manager, release, recorded) = bridged_manager("f6-apply").await;
+        let mut sink = RecordingSink::default();
+        manager
+            .handle_bridge_message(&mut sink, &load_message("https://r1.googlevideo.com/v1"))
+            .await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // Binaire factice : spawn_daemon ne fait que journaliser.
+        manager.apply().await;
+        let _ = release.send(true);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let recorded = recorded.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert!(recorded.is_empty(), "lancement après apply : {recorded:?}");
+        assert_eq!(manager.pending_load_generation.load(Ordering::Relaxed), 0);
+    }
+
+    /// G3 (F6.1.6) : échec de lancement sur le chemin immédiat — le
+    /// handler a déjà répondu PLAYING, le prochain tick doit envoyer
+    /// LOAD_FAILED au sender pour le bon sessionId, pas un PLAYING
+    /// éternel.
+    #[tokio::test]
+    async fn echec_de_lancement_rapporte_load_failed_au_sender() {
+        let (manager, _release) = bridged_player_manager("g3-load-failed").await;
+        manager
+            .player
+            .set_test_launcher(std::sync::Arc::new(|| {
+                Box::pin(async { Err(PlayerError::Spawn("mpv introuvable".into())) })
+            }))
+            .await;
+        let mut sink = RecordingSink::default();
+        manager
+            .handle_bridge_message(&mut sink, &load_message("https://stream.example/a.mp3"))
+            .await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(manager.session.lock().await.session_id.is_none());
+        assert!(
+            manager.pending_error.lock().await.is_some(),
+            "l'échec doit être mémorisé pour le tick"
+        );
+        let mut tick_sink = RecordingSink::default();
+        manager.report_tick(&mut tick_sink).await;
+        assert_eq!(
+            tick_sink.sent.len(),
+            1,
+            "un seul rapport : {:?}",
+            tick_sink.sent
+        );
+        let report = tick_sink.sent[0].as_str();
+        assert!(
+            report.contains("\"LOAD_FAILED\""),
+            "code attendu : {report}"
+        );
+        assert!(
+            report.contains("session-constante"),
+            "sessionId attendu : {report}"
+        );
+        // L'erreur est consommée : pas de double rapport.
+        let mut tick2 = RecordingSink::default();
+        manager.report_tick(&mut tick2).await;
+        assert!(
+            tick2.sent.is_empty(),
+            "l'erreur doit être consommée : {:?}",
+            tick2.sent
+        );
     }
 
     /// (b) STOP pendant un préchauffage : aucun mpv lancé, la

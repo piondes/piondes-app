@@ -1025,3 +1025,67 @@ F4.1 matrice terrain : PASSÉE. F4.3/F4.4 (release) : non déclenchées —
 accord du mainteneur requis. La série v2 thématique (F5.4) est dans
 `install/vibecast/patches-v2/` (PR #163) — la production reste sur
 `patches/`.
+
+## §30. Revue F6 — constats G1-G8 et correctifs (F6.0 + F6.1)
+
+Revue du travail F0-F5 (`plans/CAST_F6_PLAN.md`) : une régression
+reproduite (G1), deux risques de course (G2, G3), des écarts de test
+et de documentation.
+
+### Reproductions (F6.0, base 29e0dd4)
+
+- **G1** : test `stop_playback_pendant_prechauffage_ne_lance_rien` —
+  ÉCHEC pour la bonne raison : « lancement après stop_playback :
+  [("https://r1.googlevideo.com/v1", …)] ». `stop_playback` vidait la
+  session sans invalider les lancements en vol : la tâche se
+  réveillait, la garde passait, lançait un mpv orphelin.
+- **G2** : test `tache_perimee_ne_detruit_pas_la_session_recente`
+  (lanceur injecté : 1er lancement lent puis échoue, 2e réussit) —
+  ÉCHEC : « la session du 2e load a été détruite par la branche
+  d'erreur de la tâche périmée ». La branche `Err` appelait
+  `clear_session()` sans garde de génération.
+
+### Correctifs (F6.1, même PR que F6.0)
+
+- **G1/F6.1.1** : helper unique `invalidate_pending_loads()` —
+  `load_generation += 1`, `pending_load_generation = 0`, vidage de
+  `session.pending`. Appelé par `clear_session()` ET
+  `stop_playback()`. Grep-vérifié : les seuls endroits qui vident
+  directement la session sont ces deux-là ; tous les autres chemins
+  (`apply()`, désactivation dans `watch()`, chute du pont dans
+  `bridge_session`, STOP du sender) passent par `clear_session()`.
+- **G2/F6.1.3** : verrou de lancement `launch_lock` dans
+  `CastPlayer` pris en tête de `play()` (jamais pendant le
+  préchauffage HTTP) ; après `play()`, la tâche **re-teste** la
+  génération avant de toucher l'état (un load plus récent a pu
+  arriver pendant le lancement).
+- **G2/F6.1.4** : la branche d'erreur ne fait `clear_session()` que
+  si la génération est encore la sienne ; sinon `debug` et sortie
+  sans rien toucher.
+- **G3/F6.1.6** : échec de lancement mémorisé dans
+  `pending_error (sessionId, message)` ; `report_tick` l'envoie en
+  `send_error(..., "LOAD_FAILED", ...)` — le sender voit l'échec au
+  lieu d'un PLAYING éternel. Décision mainteneur : LOAD_FAILED
+  explicite (pas IDLE seul).
+
+### Décisions du mainteneur (rappel)
+
+1. G2 : verrou dans `CastPlayer::play` + re-test de génération par
+   l'appelant.
+2. G3 : `LOAD_FAILED` explicite.
+3. G4 : champ de statut dédié `update_note` (F6.2).
+4. G8 : seams `#[cfg(test)]` (F6.2) ; le `test_launcher` de G2 est
+   déjà `#[cfg(test)]`.
+5. F6.3.2 : la CI vérifie `patches-v2/` seule, pas l'archive
+   `patches/`.
+
+### Tests
+
+`stop_playback_pendant_prechauffage_ne_lance_rien` (G1),
+`tache_perimee_ne_detruit_pas_la_session_recente` (G2, lanceur
+injecté), `apply_pendant_prechauffage_ne_lance_rien` (F6.1.2 — la
+chute du pont et la désactivation passent par le même
+`clear_session`, couvert par grep),
+`echec_de_lancement_rapporte_load_failed_au_sender` (G3 : LOAD_FAILED
+pour le bon sessionId, consommé au premier tick). Base : 357 tests
+verts, clippy 0, fmt OK.
