@@ -27,6 +27,7 @@ use crate::sources::SourceKind;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NodeValue {
     U8(u8),
+    U16(u16),
     U32(u32),
     I32(i32),
     C8(String),
@@ -36,6 +37,7 @@ impl NodeValue {
     fn xml(&self) -> String {
         match self {
             Self::U8(v) => format!("<u8>{v}</u8>"),
+            Self::U16(v) => format!("<u16>{v}</u16>"),
             Self::U32(v) => format!("<u32>{v}</u32>"),
             Self::I32(v) => format!("<s32>{v}</s32>"),
             Self::C8(v) => format!("<c8_array>{}</c8_array>", xml_escape(v)),
@@ -917,6 +919,15 @@ async fn node_value(state: &FsapiState, node: &str) -> Option<NodeValue> {
         "netRemote.multiroom.caps.protocolVersion" => return Some(NodeValue::U32(2)),
         "netRemote.multiroom.caps.maxClients" => return Some(NodeValue::U8(0)),
         "netRemote.sys.caps.fsdca" => return Some(NodeValue::U32(0)),
+        // Tuner FM (mode maison) : bornes de bande et pas d'accord en
+        // kHz (87500 = 87,5 MHz, pas de 50 kHz, cf. FSAPI.md).
+        "netRemote.sys.caps.fmFreqRange.lower" => {
+            return Some(NodeValue::U32((config.fm_min_freq_mhz * 1000.0) as u32));
+        }
+        "netRemote.sys.caps.fmFreqRange.upper" => {
+            return Some(NodeValue::U32((config.fm_max_freq_mhz * 1000.0) as u32));
+        }
+        "netRemote.sys.caps.fmFreqRange.stepSize" => return Some(NodeValue::U32(50)),
         "netRemote.avs.hastoken" => return Some(NodeValue::U8(0)),
         "netRemote.cast.appName" => return Some(NodeValue::C8(String::new())),
         "netRemote.cast.tos" => return Some(NodeValue::U8(0)),
@@ -969,6 +980,24 @@ async fn node_value(state: &FsapiState, node: &str) -> Option<NodeValue> {
         // Nombre d'entrées du niveau courant du Parcourir (s32, cf.
         // FSAPI.md) : dossiers à la racine, éléments jouables ensuite.
         "netRemote.nav.numItems" => Some(NodeValue::I32(nav_items(state).await.len() as i32)),
+        // Tuner FM : fréquence accordée en kHz (96700 = 96,70 MHz,
+        // cf. FSAPI.md) et identifiants de service — PI RDS en u16
+        // (hexadécimal « 0xD3C2 » côté redsea), ECC non applicable.
+        "netRemote.play.frequency" => {
+            let status = state.app.fm.status().await;
+            Some(NodeValue::U32((status.freq_mhz * 1000.0).round() as u32))
+        }
+        "netRemote.play.serviceIds.fmRdsPi" => {
+            let status = state.app.fm.status().await;
+            let pi = status
+                .rds
+                .pi
+                .as_deref()
+                .and_then(|pi| u16::from_str_radix(pi.trim_start_matches("0x"), 16).ok())
+                .unwrap_or(0);
+            Some(NodeValue::U16(pi))
+        }
+        "netRemote.play.serviceIds.ecc" => Some(NodeValue::U8(0)),
         // Lecture courante : statut et métadonnées de la source active.
         "netRemote.play.status" => Some(NodeValue::U8(play_status(state).await)),
         "netRemote.play.info.name" | "netRemote.play.info.text" => {
@@ -1296,6 +1325,30 @@ async fn set_node(state: &FsapiState, node: &str, value: Option<&str>) -> SetRes
         }
         "netRemote.nav.action.selectItem" => {
             select_nav_item(state, value).await;
+        }
+        // Tuner FM : l'app envoie la fréquence cible en kHz
+        // (106400 = 106,4 MHz, cf. FSAPI.md) ; l'accord EST la
+        // lecture, comme pour un preset.
+        "netRemote.play.frequency" => {
+            if let Ok(khz) = value.parse::<u32>() {
+                let freq_mhz = f64::from(khz) / 1000.0;
+                let op = SourceOp::FmStart {
+                    freq_mhz: Some(freq_mhz),
+                };
+                match state.app.coordinator.transition(op).await {
+                    Ok(_) => {
+                        tracing::info!(freq_mhz, "FSAPI : accord FM (tuner)");
+                        state.shared.push_notifications();
+                        let _ = state.app.events.send(crate::api::ws::Event::SourceChanged);
+                    }
+                    // Hors bande (ex. 0 envoyé avec un cadran vide) :
+                    // sans effet, l'app relit la fréquence au prochain
+                    // GET.
+                    Err(err) => {
+                        tracing::warn!(error = %err, freq_mhz, "FSAPI : accord FM refusé");
+                    }
+                }
+            }
         }
         // Nœuds de configuration que l'app écrit à la connexion : acceptés
         // sans effet (le nom du contrôleur est journalisé).
@@ -1922,6 +1975,25 @@ mod tests {
         assert_eq!(presets.len(), 2, "presets FM exposés : {presets:?}");
         assert!(presets[0].contains("FIP"));
         assert!(presets[1].contains("France Musique"));
+        // Tuner du mode FM : bornes de bande, pas d'accord et fréquence
+        // courante en kHz, puis accord via SET play.frequency.
+        assert_eq!(
+            node_value(&state, "netRemote.sys.caps.fmFreqRange.lower").await,
+            Some(NodeValue::U32(87500))
+        );
+        assert_eq!(
+            node_value(&state, "netRemote.sys.caps.fmFreqRange.upper").await,
+            Some(NodeValue::U32(108000))
+        );
+        assert_eq!(
+            node_value(&state, "netRemote.sys.caps.fmFreqRange.stepSize").await,
+            Some(NodeValue::U32(50))
+        );
+        // Fréquence courante (config par défaut du state de test).
+        let current = node_value(&state, "netRemote.play.frequency").await;
+        assert!(matches!(current, Some(NodeValue::U32(_))));
+        // Accord : valeur en kHz acceptée sans erreur.
+        set_node(&state, "netRemote.play.frequency", Some("105700")).await;
     }
 
     #[tokio::test]
