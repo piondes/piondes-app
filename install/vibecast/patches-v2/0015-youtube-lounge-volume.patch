@@ -1,0 +1,418 @@
+diff --git a/crates/vibecast-apps-youtube/src/lib.rs b/crates/vibecast-apps-youtube/src/lib.rs
+index c3d3eae..48240fa 100644
+--- a/crates/vibecast-apps-youtube/src/lib.rs
++++ b/crates/vibecast-apps-youtube/src/lib.rs
+@@ -335,6 +335,12 @@ async fn run_commands(
+         };
+ 
+         let load = match command {
++            LoungeCommand::SetVolume { level, muted } => {
++                // [piondes patch] YTM's in-app volume slider: same device
++                // volume as the system cast slider.
++                playback.set_volume(level as f32, muted).await;
++                None
++            }
+             LoungeCommand::SetPlaylist {
+                 video_ids,
+                 current_index,
+@@ -471,6 +477,12 @@ mod tests {
+         async fn pause(&self) {
+             self.operations.lock().unwrap().push("pause".into());
+         }
++        async fn set_volume(&self, level: f32, muted: bool) {
++            self.operations
++                .lock()
++                .unwrap()
++                .push(format!("volume:{level}:{muted}"));
++        }
+         async fn seek(&self, position: f64) {
+             self.operations
+                 .lock()
+@@ -571,12 +583,18 @@ mod tests {
+         tx.send(LoungeCommand::Seek(42.0)).await.unwrap();
+         tx.send(LoungeCommand::Play).await.unwrap();
+         tx.send(LoungeCommand::Stop).await.unwrap();
++        tx.send(LoungeCommand::SetVolume {
++            level: 0.42,
++            muted: false,
++        })
++        .await
++        .unwrap();
+         drop(tx);
+         worker.await.unwrap();
+ 
+         assert_eq!(
+             *playback.operations.lock().unwrap(),
+-            ["pause", "seek:42", "play", "stop"]
++            ["pause", "seek:42", "play", "stop", "volume:0.42:false"]
+         );
+     }
+ 
+diff --git a/crates/vibecast-apps-youtube/src/lounge.rs b/crates/vibecast-apps-youtube/src/lounge.rs
+index 08d5f1b..6b0a066 100644
+--- a/crates/vibecast-apps-youtube/src/lounge.rs
++++ b/crates/vibecast-apps-youtube/src/lounge.rs
+@@ -42,6 +42,10 @@ pub(crate) enum LoungeCommand {
+     Next,
+     Previous,
+     Stop,
++    // [piondes patch] device volume from the lounge (YTM slider): level
++    // 0-1, resolved against the last known state when the message only
++    // carries one of the two.
++    SetVolume { level: f64, muted: bool },
+ }
+ 
+ pub(crate) struct LoungeConnection {
+@@ -58,6 +62,9 @@ pub(crate) struct LoungeConnection {
+     discovery_device_id: String,
+     current: CurrentMedia,
+     pending_incoming: Vec<Incoming>,
++    // [piondes patch] last known device volume (level 0-1, muted): the
++    // lounge volume UI reads and writes it via getVolume/setVolume.
++    volume: (f64, bool),
+ }
+ 
+ #[derive(Clone)]
+@@ -201,6 +208,7 @@ impl LoungeConnection {
+             discovery_device_id,
+             current: CurrentMedia::default(),
+             pending_incoming,
++            volume: (1.0, false),
+         })
+     }
+ 
+@@ -345,18 +353,42 @@ impl LoungeConnection {
+         // view of the queue depends on what we answer here. Bodies
+         // carry URLs and tokens: trace only.
+         tracing::trace!(incoming = ?incoming, "lounge incoming");
++        // Resolve a volume update against the last known state BEFORE
++        // replying: the onVolumeChanged echo must carry the new value.
++        let mut volume_command = None;
++        if let Incoming::SetVolume { level, muted } = incoming {
++            volume_command = Some(self.resolve_volume(*level, *muted));
++        }
+         let outbound = self.handle_internal(incoming);
+         if !outbound.is_empty() {
+             self.post(&outbound).await?;
+         }
+-        if let Incoming::Command(command) = incoming {
+-            if command_tx.send(command.clone()).await.is_err() {
++        let forward = match incoming {
++            Incoming::Command(command) => Some(command.clone()),
++            Incoming::SetVolume { .. } => volume_command,
++            _ => None,
++        };
++        if let Some(command) = forward {
++            if command_tx.send(command).await.is_err() {
+                 return Ok(std::ops::ControlFlow::Break(()));
+             }
+         }
+         Ok(std::ops::ControlFlow::Continue(()))
+     }
+ 
++    /// [piondes patch] Resolves a lounge setVolume against the last known
++    /// state (the remote may send only the level or only the mute toggle),
++    /// stores it, and returns the command for the app runtime.
++    fn resolve_volume(&mut self, level: Option<f64>, muted: Option<bool>) -> LoungeCommand {
++        let (last_level, last_muted) = self.volume;
++        let level = level
++            .map(|level| (level / 100.0).clamp(0.0, 1.0))
++            .unwrap_or(last_level);
++        let muted = muted.unwrap_or(last_muted);
++        self.volume = (level, muted);
++        LoungeCommand::SetVolume { level, muted }
++    }
++
+     fn handle_internal(&mut self, incoming: &Incoming) -> Vec<Outbound> {
+         match incoming {
+             Incoming::Command(LoungeCommand::SetPlaylist {
+@@ -412,7 +444,14 @@ impl LoungeConnection {
+             }
+             Incoming::GetNowPlaying => vec![Outbound::NowPlaying, Outbound::NowPlayingShorts],
+             Incoming::GetPlaybackSpeed => vec![Outbound::PlaybackSpeed],
+-            Incoming::GetVolume => vec![Outbound::Volume],
++            Incoming::GetVolume => vec![Outbound::Volume {
++                level: self.volume.0,
++                muted: self.volume.1,
++            }],
++            Incoming::SetVolume { .. } => vec![Outbound::Volume {
++                level: self.volume.0,
++                muted: self.volume.1,
++            }],
+             Incoming::GetPartyGamesMode => vec![Outbound::PartyGamesMode],
+             Incoming::SetDiscoveryDeviceId => vec![Outbound::DiscoveryDeviceId],
+             // The Shield answers a remote joining with its queue state and
+@@ -496,7 +535,7 @@ enum Outbound {
+     HasPreviousNext,
+     CastMatchResolved,
+     PlaybackSpeed,
+-    Volume,
++    Volume { level: f64, muted: bool },
+     PartyGamesMode,
+     DiscoveryDeviceId,
+ }
+@@ -535,7 +574,7 @@ impl Outbound {
+             Self::HasPreviousNext => "onHasPreviousNextChanged",
+             Self::CastMatchResolved => "castMatchResolved",
+             Self::PlaybackSpeed => "onPlaybackSpeedChanged",
+-            Self::Volume => "onVolumeChanged",
++            Self::Volume { .. } => "onVolumeChanged",
+             Self::PartyGamesMode => "onPartyGamesModeChanged",
+             Self::DiscoveryDeviceId => "setDiscoveryDeviceId",
+         }
+@@ -603,10 +642,13 @@ impl Outbound {
+                         r#"{"playbackSpeed":1,"isContentSupportVSP":false}"#,
+                     );
+             }
+-            Self::Volume => {
++            Self::Volume { level, muted } => {
++                // [piondes patch] the real device volume (0-100 like the
++                // TV client), not a hardcoded 100.
++                let percent = (level.clamp(0.0, 1.0) * 100.0).round() as u64;
+                 form.append_pair(&key("_sc"), "onVolumeChanged")
+-                    .append_pair(&key("volume"), "100")
+-                    .append_pair(&key("muted"), "false");
++                    .append_pair(&key("volume"), &percent.to_string())
++                    .append_pair(&key("muted"), &muted.to_string());
+             }
+             Self::PartyGamesMode => {
+                 form.append_pair(&key("_sc"), "onPartyGamesModeChanged")
+@@ -768,6 +810,9 @@ enum Incoming {
+     GetNowPlaying,
+     GetPlaybackSpeed,
+     GetVolume,
++    // [piondes patch] lounge volume UI (YouTube Music slider): previously
++    // ignored, the remote showed 0 and could not adjust anything.
++    SetVolume { level: Option<f64>, muted: Option<bool> },
+     GetPartyGamesMode,
+     SetDiscoveryDeviceId,
+     RemoteConnected,
+@@ -795,6 +840,28 @@ fn parse_incoming(bytes: &[u8]) -> Result<IncomingBatch, LoungeError> {
+     Ok(IncomingBatch { aid, messages })
+ }
+ 
++/// [piondes patch] Lounge setVolume carries the level as 0-100, as a
++/// number or a string.
++fn parse_volume_level(params: Option<&Value>) -> Option<f64> {
++    let value = params?.get("volume")?;
++    value
++        .as_f64()
++        .or_else(|| value.as_str().and_then(|raw| raw.parse::<f64>().ok()))
++}
++
++/// [piondes patch] The mute toggle rides the same message ("muted": bool
++/// or "true"/"false").
++fn parse_volume_muted(params: Option<&Value>) -> Option<bool> {
++    let value = params?.get("muted")?;
++    value
++        .as_bool()
++        .or_else(|| {
++            value
++                .as_str()
++                .and_then(|raw| raw.parse::<bool>().ok())
++        })
++}
++
+ fn parse_message(message: &[Value]) -> Incoming {
+     let Some(name) = message.first().and_then(Value::as_str) else {
+         return Incoming::Ignored;
+@@ -820,6 +887,10 @@ fn parse_message(message: &[Value]) -> Incoming {
+         "getNowPlaying" => Incoming::GetNowPlaying,
+         "getPlaybackSpeed" => Incoming::GetPlaybackSpeed,
+         "getVolume" => Incoming::GetVolume,
++        "setVolume" => Incoming::SetVolume {
++            level: parse_volume_level(params),
++            muted: parse_volume_muted(params),
++        },
+         "getPartyGamesMode" => Incoming::GetPartyGamesMode,
+         "getDiscoveryDeviceId" => Incoming::SetDiscoveryDeviceId,
+         "remoteConnected" => Incoming::RemoteConnected,
+@@ -1339,6 +1410,7 @@ mod tests {
+             discovery_device_id: String::new(),
+             current: CurrentMedia::default(),
+             pending_incoming: Vec::new(),
++            volume: (1.0, false),
+         }
+     }
+ 
+@@ -1374,6 +1446,75 @@ mod tests {
+         assert!(outbound.is_empty());
+     }
+ 
++    // [piondes patch] the lounge volume UI (YouTube Music slider).
++    #[test]
++    fn set_volume_parses_resolves_and_echoes() {
++        let mut connection = test_connection();
++        // ["setVolume", {"volume": "42"}] — the remote sends 0-100,
++        // captured frames carry it as a string like the other fields.
++        let body = frame(r#"[[0,["setVolume",{"volume":"42"}]]]"#);
++        let batch = parse_incoming(body.as_bytes()).unwrap();
++        assert_eq!(batch.messages.len(), 1);
++        let Incoming::SetVolume { level, muted } = &batch.messages[0] else {
++            panic!("setVolume must parse as Incoming::SetVolume");
++        };
++        assert_eq!(*level, Some(42.0));
++        assert_eq!(*muted, None);
++        let command = connection.resolve_volume(*level, *muted);
++        assert_eq!(
++            command,
++            LoungeCommand::SetVolume {
++                level: 0.42,
++                muted: false
++            }
++        );
++        // The echo carries the resolved values, not a hardcoded 100.
++        let echo = connection.handle_internal(&batch.messages[0]);
++        let [Outbound::Volume { level, muted }] = echo.as_slice() else {
++            panic!("setVolume must echo onVolumeChanged");
++        };
++        assert_eq!((*level, *muted), (0.42, false));
++        // getVolume now reports the stored state.
++        let answer = connection.handle_internal(&Incoming::GetVolume);
++        let [Outbound::Volume { level, muted }] = answer.as_slice() else {
++            panic!("getVolume must answer onVolumeChanged");
++        };
++        assert_eq!((*level, *muted), (0.42, false));
++        // A mute toggle without a level keeps the last level.
++        let body = frame(r#"[[0,["setVolume",{"muted":"true"}]]]"#);
++        let batch = parse_incoming(body.as_bytes()).unwrap();
++        let Incoming::SetVolume { level, muted } = &batch.messages[0] else {
++            panic!("setVolume must parse as Incoming::SetVolume");
++        };
++        let command = connection.resolve_volume(*level, *muted);
++        assert_eq!(
++            command,
++            LoungeCommand::SetVolume {
++                level: 0.42,
++                muted: true
++            }
++        );
++    }
++
++    #[test]
++    fn volume_outbound_encodes_percent() {
++        let mut connection = test_connection();
++        connection.volume = (0.42, true);
++        let body = form_body(
++            &connection.handle_internal(&Incoming::GetVolume),
++            0,
++            &connection.current,
++            "device",
++            "lounge-device",
++        );
++        let values: std::collections::HashMap<_, _> = url::form_urlencoded::parse(body.as_bytes())
++            .into_owned()
++            .collect();
++        assert_eq!(values.get("req0__sc").map(String::as_str), Some("onVolumeChanged"));
++        assert_eq!(values.get("req0_volume").map(String::as_str), Some("42"));
++        assert_eq!(values.get("req0_muted").map(String::as_str), Some("true"));
++    }
++
+     #[test]
+     fn playback_reports_announce_transitions_and_known_duration() {
+         let mut connection = test_connection();
+@@ -1637,6 +1778,7 @@ mod tests {
+             discovery_device_id: "CAST-ID".to_string(),
+             current: CurrentMedia::default(),
+             pending_incoming: Vec::new(),
++            volume: (1.0, false),
+         };
+         let (command_tx, _command_rx) = mpsc::channel(1);
+         let (_playback_tx, mut playback_rx) = mpsc::channel(1);
+@@ -1717,6 +1859,7 @@ mod tests {
+             discovery_device_id: "CAST-ID".to_string(),
+             current: CurrentMedia::default(),
+             pending_incoming: Vec::new(),
++            volume: (1.0, false),
+         };
+         let (command_tx, _command_rx) = mpsc::channel(1);
+         let (_playback_tx, mut playback_rx) = mpsc::channel(1);
+diff --git a/crates/vibecast-core/src/hub.rs b/crates/vibecast-core/src/hub.rs
+index ecd86ee..b9358fa 100644
+--- a/crates/vibecast-core/src/hub.rs
++++ b/crates/vibecast-core/src/hub.rs
+@@ -109,6 +109,19 @@ impl PlaybackController for HubPlaybackController {
+     async fn stop(&self) {
+         self.send(AppPlaybackCommand::Stop).await;
+     }
++
++    async fn set_volume(&self, level: f32, muted: bool) {
++        let _ = self
++            .tx
++            .send(HubEvent::AppPlayback(AppPlaybackEvent {
++                session_id: self.session_id.clone(),
++                command: AppPlaybackCommand::SetVolume {
++                    level: level as f64,
++                    muted,
++                },
++            }))
++            .await;
++    }
+ }
+ 
+ impl HubPlaybackController {
+@@ -152,6 +165,10 @@ enum AppPlaybackCommand {
+     Pause,
+     Seek(f64),
+     Stop,
++    // [piondes patch] device-wide volume from an app transport (YouTube
++    // lounge setVolume): routes to the same volume as the receiver
++    // namespace SET_VOLUME.
++    SetVolume { level: f64, muted: bool },
+ }
+ 
+ /// The (spawned) result of resolving media for one LOAD request.
+@@ -1416,6 +1433,38 @@ impl DeviceHub {
+                 }
+                 self.start_resolved_media(&session_id, 0, media).await;
+             }
++            AppPlaybackCommand::SetVolume { level, muted } => {
++                // [piondes patch] same path as ReceiverRequest::SetVolume:
++                // apply device-wide, mirror into live sessions, forward to
++                // the player and tell the apps so their own volume UI
++                // tracks it.
++                self.volume
++                    .apply_update(&vibecast_messages::VolumeUpdate {
++                        level: vibecast_messages::Patch::Set(level),
++                        muted: vibecast_messages::Patch::Set(muted),
++                        ..Default::default()
++                    });
++                for (session_id, session) in self.sessions.iter_mut() {
++                    session.coordinator.volume.apply_update(&vibecast_messages::VolumeUpdate {
++                        level: vibecast_messages::Patch::Set(level),
++                        muted: vibecast_messages::Patch::Set(muted),
++                        ..Default::default()
++                    });
++                    self.player
++                        .send(PlayerCommand::Volume {
++                            session_id: session_id.to_string(),
++                            level: session.coordinator.volume.level,
++                            muted: session.coordinator.volume.muted,
++                        })
++                        .await;
++                }
++                let response = self.receiver_status(0);
++                self.broadcast(RECEIVER_0, ns::RECEIVER, &response).await;
++                let session_ids: Vec<String> = self.sessions.keys().cloned().collect();
++                for session_id in &session_ids {
++                    self.notify_app(session_id).await;
++                }
++            }
+             AppPlaybackCommand::Play => self.play(&session_id, 0).await,
+             AppPlaybackCommand::Pause => self.pause(&session_id, 0).await,
+             AppPlaybackCommand::Seek(position) => self.seek(&session_id, 0, position).await,
+diff --git a/crates/vibecast-sdk/src/context.rs b/crates/vibecast-sdk/src/context.rs
+index f14bb6b..ace8203 100644
+--- a/crates/vibecast-sdk/src/context.rs
++++ b/crates/vibecast-sdk/src/context.rs
+@@ -47,6 +47,10 @@ pub trait PlaybackController: Send + Sync {
+     async fn seek(&self, position: f64);
+     /// Stop playback and clear the current media.
+     async fn stop(&self);
++    /// [piondes patch] Set the device-wide volume (level 0-1). Apps whose
++    /// transport carries its own volume UI (the YouTube lounge) route it
++    /// here; controllers that cannot change the volume ignore it.
++    async fn set_volume(&self, _level: f32, _muted: bool) {}
+ }
+ 
+ struct NoopPlaybackController;

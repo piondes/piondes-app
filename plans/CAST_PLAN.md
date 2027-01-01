@@ -862,3 +862,166 @@ fantôme (slider 0, touches mortes). Validé : volume YTM sur les deux
 profils, Radio France liste toujours l'alias (ca=463365), Chrome garde
 les deux entrées. Limite documentée : un client qui dédupliquerait par
 id fusionnerait les deux profils — accepté.
+
+## §27. vibecast --version et mise à jour automatique (1er janv., 0.7.20, dmr14)
+
+Trois changements (PR #158) :
+
+1. **Patch 0018** : vibecast expose `--version` (version de build
+   injectée par le workflow via `VIBECAST_BUILD_VERSION`). Le serveur
+   lit la version installée par ce drapeau ; une build sans le
+   drapeau (binaire local de dev) est traitée comme « obsolète ».
+2. **Auto-update au démarrage** : `CastManager::watch()` appelle
+   `ensure_current_vibecast()` avant tout lancement — si la version
+   installée diffère de `VIBECAST_VERSION`, la release épinglée
+   (empreintes SHA-256, build dmr14 avec `--version`) est
+   téléchargée/installée, `vibecast_path` persisté, événement
+   SourceChanged. Échec réseau : `warn`, l'ancien binaire continue.
+   Le bouton « Installer » de la vue Cast reste le chemin explicite
+   quand le binaire est absent.
+3. **Badge version + i18n** : `CastStatus` expose
+   `installed_version`/`expected_version` ; la vue Cast affiche un
+   badge (ambre si obsolète). Les clés manquantes fr/en de la vue
+   (disabled, devices.*, advanced.*, version.*) sont ajoutées — elles
+   manquaient symétriquement, le garde-fou `satisfies typeof fr` ne
+   les voyait pas.
+
+Piège test : le faux vibecast des tests compte ses lancements ; la
+sonde `--version` doit répondre la version attendue et sortir sans
+compter, sinon « watch sans certs » voit un spawn fantôme.
+
+## §28. Revue critique : constats F0 (1er janv., 9998eaf)
+
+**R1 confirmé par test d'intégration** (vrai mpv 0.41, ignorable si mpv
+absent du PATH) : `mpv_args` émettait un `--http-header-fields=` par
+en-tête ; or une option-liste mpv répétée **remplace** la précédente et
+la virgule **découpe** la valeur — deux en-têtes + une valeur à virgule
+ne survivaient pas (`["X-Extra: a","b"]` seulement).
+
+**F0.3 — sessionId constant entre deux LOAD.** Lu dans
+`vibecast-core/src/hub.rs` (amont v0.2.2, l.530-547) : le `session_id`
+est un `Uuid::new_v4()` forgé **une fois par LAUNCH** ; un LOAD ultérieur
+du même sender rejoint la session existante (« app already running;
+joining session »). YTM enchaînant deux pistes envoie donc deux LOAD
+avec le **même** sessionId : la garde de la tâche de préchauffage qui ne
+teste que `session_id` ne distingue pas les deux chargements, et le
+booléen `warming` unique laisse une tâche périmée écraser l'état de la
+nouvelle. **Conséquence : compteur de génération obligatoire (F1.3) et
+le correctif doit arrêter l'ancien mpv dès qu'un LOAD le remplace.**
+
+**F1 — correctifs appliqués (R1, R2, R12, R14).** R1 : les en-têtes
+passent par un `--http-header-fields-append=` par en-tête — vérifié
+contre mpv 0.41 : l'option de base répétée **remplace** (seul le
+dernier survit), la virgule y **découpe** les valeurs, et l'échappement
+`%n%` n'y est **pas honoré** ; seul `-append` cumule et préserve les
+virgules. R2 : compteur de génération (`load_generation` +
+`pending_load_generation`) — la garde porte sur la génération (le
+sessionId ne change pas entre LOAD), l'ancien mpv est arrêté dès qu'un
+LOAD le remplace, et pause/seek reçus pendant la fenêtre sont
+mémorisés puis appliqués au lancement (rien n'est perdu). Le
+préchauffage et le lancement vivent dans une tâche dédiée (R14 : la
+boucle du pont n'attend plus la socket IPC de la branche immédiate).
+R12 : `needs_warm_up` teste le nom d'hôte (`googlevideo.com` ou
+sous-domaine direct). Tests F1.4 : pont mocké via deux seams
+(`warm_up_release`, `play_recorder`), aucun réseau ni mpv.
+
+**F2 — installation/cycle de vie (R3, R15, R4).** R3 :
+l'auto-update ne touche que le binaire installé par PiOndes
+(`~/.local/bin/vibecast`, comparaison canonique) — un chemin
+personnalisé n'est ni remplacé ni réécrit ; jamais de rétrogradation
+(`is_outdated` : strictement plus ancien seulement, illisible =
+obsolète) ; client HTTP borné (connexion 10 s, total 120 s) et sonde
+`--version` bornée (5 s) ; la tâche est **détachée** — le daemon
+démarre immédiatement sur l'ancien binaire, l'installation réussie
+l'arrête et la boucle de surveillance le relance sur le nouveau ;
+une seule tentative par démarrage, et si la release publiée
+n'annonce pas `VIBECAST_VERSION`, l'écart va dans `last_error` au
+lieu de re-télécharger en boucle. R15 : les réglages du récepteur
+(grâces, ids DMR, alias) ne sont passés qu'au-dessus de
+`0.2.2-dmr11` (`VIBECAST_SETTINGS_MIN_VERSION`) ; sinon le daemon
+démarre sur ses défauts et le statut expose `cast_daemon_old`
+(i18n fr/en). Mort-né < 2 s : la première ligne du stderr du daemon
+(capturée par le superviseur, bornée à 300 caractères) remonte dans
+`last_error`. R4 : `stale.rs` reconnaît et tue l'orphelin vibecast
+(`--data-dir <config>/cast`, ports fixes 8009/8008/8443) et le mpv
+Cast (`--ytdl=no` + IPC `cast-*`, lancé sans `--really-quiet` donc
+invisible à la règle générique). Décision mainteneur : PDEATHSIG
+refusé — seul le nettoyage `stale.rs` (moindre risque pour les
+autres sources supervisées).
+
+**F3 — config/API/interface (R5, R11, R13, R9).** R5 : validation
+Cast centralisée dans `Config::validate_cast_settings` (grâces finies
+0–3600, ids 8 hex majuscules, pas de doublon, ≤ 16, port non nul),
+appelée par `validate()` (donc `PUT /api/config`) et par
+`PUT /api/cast` (plus de duplication, application à une copie
+candidate : rien n'écrit tant que la copie n'est pas saine). À la
+**lecture** d'une config existante, `sanitize_cast_settings` corrige
+en avertissant au lieu d'empêcher le démarrage. R11 : le volume Cast
+passe par `debounced_volume_worker` (audio) — un seul worker
+séquentiel (ordre des applications garanti, plus de spawn par valeur)
+et persistance regroupée 2 s après la dernière valeur d'une rafale
+(décision mainteneur : debounce 2 s). R13 : grâces normalisées en
+**entiers** côté API (`normalize_cast_graces`) — vibecast attend des
+secondes entières, l'UI affiche sans perte (`step="1"`). R9 : boucle
+d'attente du DAC extraite (`wait_camilla_target_with`, résolution
+injectable, testée à l'horloge virtuelle) et rattrapage borné au
+démarrage (5 essais / 30 s, arrêté si la config change, `detail`
+expose l'échec) — l'IHM ne croit plus camillaDSP activé quand le DAC
+n'est pas apparu.
+
+**F5 — patchs & documentation (R6, R7, R8).** R7 : README
+d'`install/vibecast/` complété (table 0001→0018), `vibecast-dmr.patch`
+monolithique **supprimé** (décision mainteneur : la série est la
+source de vérité unique — il datait d'avant 0013-0018) ; la
+vérification de la série est automatisée par le workflow
+`vibecast-series.yml` (clone v0.2.2 + application dans l'ordre, sans
+compiler, à chaque modification du dossier). R8 : `vibecast.yml` n'a
+plus qu'**une** occurrence littérale de la version (le défaut
+d'input, `required: true` — les 7 replis `|| '0.2.2-dmr14'`
+supprimés) ; le test Rust échoue si une seconde ligne porte un
+`0.2.2-dmrN`. R6/F5.4 : redécoupage thématique de la série produit
+sur la branche `recut/vibecast-thematic`
+(`install/vibecast/patches-v2/`) — lot dmr11 éclaté en 8 patchs
+thématiques, 0013/0014 fusionnés dans 0009, paire 0010/0011 fusionnée
+au niveau `trace`, 0016/0017 dans leur thème ; **arbre final
+identique à l'octet près** (`git write-tree` = `a89081a…` pour les
+deux séries) et 315 tests verts sur l'arbre patché. Contraintes
+d'ordre consignées dans le README de la branche : 0015 (lounge
+volume) ne peut pas fusionner dans 0009 (son contexte exige les
+traces ET les hunks hub du lot dmr11). CAST_HARDENING_PLAN : cases
+cochées (S0-S4, S5.1-S5.3, S5.5), S2.8 écarté et S5.4 qualifié.
+
+## §29. Validation terrain F4 (1er janv., Salon .180 + Cuisine .38, build 95c2b69)
+
+Automatisé, validé depuis le poste de dev :
+
+- **Déploiement** : build aarch64 (`cross`), installé sur les deux Pi,
+  service actif, pont vibecast connecté, vibecast 0.2.2-dmr14
+  (= expected), bundle de certificats couvert jusqu'à fin 2030.
+- **R4 (orphelins)** : `kill -9` du serveur sur le Salon — systemd a
+  redémarré le service et le nettoyage `stale.rs` a fait son office :
+  exactement **un** vibecast après redémarrage, daemon vivant, pont
+  connecté (sans le correctif, l'orphelin gardait 8009/8008/8443 et le
+  nouveau daemon crash-loopait — `connected` serait resté faux).
+  NB : pas de journal utilisateur persistant sur le Pi, la preuve est
+  fonctionnelle (bind + pont), pas la ligne de log.
+- **R3 (chemin personnalisé)** : `vibecast_path` pointé sur
+  `/tmp/vibecast-custom` puis redémarrage — le chemin **n'a pas été
+  réécrit**, le binaire est intact, le daemon tourne dessus
+  (`connected: true`) ; config restaurée ensuite.
+
+Validation manuelle du mainteneur (Cuisine .38, 1er janv.) : **tous
+les scénarios OK** —
+
+- YTM : enchaînement de pistes sans ancienne piste qui ressort ni saut
+  (R2/génération) ; pause pendant le chargement appliquée au
+  lancement (parking F1.3).
+- Radio France via l'alias : découverte + lecture.
+- Podcast Addict : épisode + file, navigation sans blocage.
+- Volume slider YTM sur les deux profils : pas de retour à zéro
+  (R11 : persistance regroupée).
+
+F4.1 matrice terrain : PASSÉE. F4.3/F4.4 (release) : non déclenchées —
+accord du mainteneur requis. La série v2 thématique (F5.4) est dans
+`install/vibecast/patches-v2/` (PR #163) — la production reste sur
+`patches/`.

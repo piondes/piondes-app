@@ -1,0 +1,284 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 16344cf..aa345de 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -3264,6 +3264,17 @@ dependencies = [
+  "wiremock",
+ ]
+ 
++[[package]]
++name = "vibecast-apps-dmr"
++version = "0.2.2"
++dependencies = [
++ "async-trait",
++ "serde_json",
++ "tracing",
++ "url",
++ "vibecast-sdk",
++]
++
+ [[package]]
+ name = "vibecast-apps-primevideo"
+ version = "0.2.2"
+diff --git a/Cargo.lock b/Cargo.lock
+index 16344cf..aa345de 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -3484,6 +3495,7 @@ dependencies = [
+  "tracing",
+  "uuid",
+  "vibecast-apps-dazn",
++ "vibecast-apps-dmr",
+  "vibecast-apps-primevideo",
+  "vibecast-apps-svtplay",
+  "vibecast-apps-tv4play",
+diff --git a/Cargo.toml b/Cargo.toml
+index ce06c4c..f8d1128 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -18,6 +18,7 @@ members = [
+     "crates/vibecast-apps-primevideo",
+     "crates/vibecast-apps-youtube",
+     "crates/vibecast-apps-dazn",
++    "crates/vibecast-apps-dmr",
+     "crates/vibecast-core",
+     "crates/vibecast-receiver",
+     "crates/vibecast-platform",
+diff --git a/crates/vibecast-apps-dmr/Cargo.toml b/crates/vibecast-apps-dmr/Cargo.toml
+new file mode 100644
+index 0000000..5d00c64
+--- /dev/null
++++ b/crates/vibecast-apps-dmr/Cargo.toml
+@@ -0,0 +1,19 @@
++[package]
++name = "vibecast-apps-dmr"
++description = "Default Media Receiver Cast application"
++version.workspace = true
++edition.workspace = true
++rust-version.workspace = true
++license.workspace = true
++repository.workspace = true
++publish.workspace = true
++
++[dependencies]
++vibecast-sdk = { path = "../vibecast-sdk" }
++
++async-trait = { workspace = true }
++serde_json = { workspace = true }
++url = { workspace = true }
++tracing = { workspace = true }
++
++[dev-dependencies]
+diff --git a/crates/vibecast-apps-dmr/src/lib.rs b/crates/vibecast-apps-dmr/src/lib.rs
+new file mode 100644
+index 0000000..41ac021
+--- /dev/null
++++ b/crates/vibecast-apps-dmr/src/lib.rs
+@@ -0,0 +1,171 @@
++//! Bundled Default Media Receiver app.
++//!
++//! The Default Media Receiver (`CC1AD845`) is the app sender frameworks fall
++//! back to when they have no service-specific receiver: podcast apps, Home
++//! Assistant `play_media`, file browsers and the like all launch it with a
++//! direct, playable media URL as the `contentId`. Resolution is therefore
++//! trivial: validate the URL and hand it to the player as-is. Plain audio
++//! files are delivered directly (mpv-range-seekable); HLS/DASH manifests are
++//! routed through the runtime's manifest proxy by content type, exactly like
++//! the service apps.
++
++#![forbid(unsafe_code)]
++
++use std::sync::Arc;
++
++use async_trait::async_trait;
++use url::Url;
++use vibecast_sdk::{
++    normalize_stream_type, AppContext, AppManifest, AppProvider, AppSession, LaunchCredentials,
++    LaunchError, LoadRequest, MediaResolveError, PlaybackMedia, PlaybackStream, StreamSource,
++};
++
++/// Cast application ids handled by this app: the Default Media Receiver
++/// (`CC1AD845`, the framework fallback) plus the known custom receiver ids of
++/// third-party podcast/audio/radio senders that speak the standard Cast media
++/// namespace (`com.google.cast.media`), notably Podcast Addict (`7A6D1924`)
++/// and Radio France (`0A236DD3`).
++const APP_IDS: &[&str] = &["CC1AD845", "7A6D1924", "0A236DD3"];
++
++/// Default Media Receiver app provider.
++#[derive(Debug, Default)]
++pub struct DefaultMediaReceiver;
++
++impl DefaultMediaReceiver {
++    /// Construct the provider.
++    #[must_use]
++    pub fn new() -> Self {
++        Self
++    }
++}
++
++#[async_trait]
++impl AppProvider for DefaultMediaReceiver {
++    fn manifest(&self) -> AppManifest {
++        AppManifest::without_settings("default_media", APP_IDS, "Default Media Receiver")
++    }
++
++    async fn launch(
++        &self,
++        _ctx: &AppContext,
++        _credentials: LaunchCredentials,
++    ) -> Result<Arc<dyn AppSession>, LaunchError> {
++        Ok(Arc::new(DefaultMediaSession))
++    }
++}
++
++/// A running Default Media Receiver session.
++struct DefaultMediaSession;
++
++#[async_trait]
++impl AppSession for DefaultMediaSession {
++    async fn resolve_media(
++        &self,
++        ctx: &AppContext,
++        request: &LoadRequest,
++    ) -> Result<PlaybackMedia, MediaResolveError> {
++        let media = &request.media;
++        // Some senders (e.g. Podcast Addict) put an internal episode id in
++        // `contentId` and the playable stream in the standard `contentUrl`;
++        // others (frameworks using the Default Media Receiver) put the URL
++        // directly in `contentId`. Prefer `contentUrl`, fall back to
++        // `contentId`.
++        let candidate = media
++            .content_url
++            .as_deref()
++            .filter(|url| !url.trim().is_empty())
++            .unwrap_or(&media.content_id);
++        let content_url = candidate.trim();
++        let url = Url::parse(content_url)
++            .map_err(|_| MediaResolveError::invalid_request("INVALID_CONTENT_ID"))?;
++        if !matches!(url.scheme(), "http" | "https") {
++            return Err(MediaResolveError::invalid_request("INVALID_CONTENT_ID"));
++        }
++        let sender_type = media.content_type.trim();
++        let content_type = if sender_type.is_empty() {
++            infer_content_type(content_url).to_string()
++        } else {
++            sender_type.to_string()
++        };
++
++        tracing::info!(
++            session_id = %ctx.session_id,
++            url = %content_url,
++            content_type = %content_type,
++            "default media receiver: loading direct url"
++        );
++
++        let metadata = media.metadata.as_ref();
++        Ok(PlaybackMedia {
++            session_id: ctx.session_id.clone(),
++            streams: vec![PlaybackStream {
++                source: StreamSource::Url(content_url.to_string()),
++                content_type,
++                drm: None,
++                segment_query: None,
++                request_headers: Default::default(),
++            }],
++            stream_type: normalize_stream_type(media.stream_type),
++            content_id: Some(media.content_id.clone()),
++            title: metadata.and_then(|m| m.title.clone()),
++            subtitle: metadata.and_then(|m| m.subtitle.clone()),
++            images: metadata.map(|m| m.images.clone()).unwrap_or_default(),
++            duration: media.duration,
++            autoplay: request.autoplay,
++            start_time: request.current_time,
++            custom_data: media.custom_data.clone(),
++        })
++    }
++}
++
++/// Guess a MIME type from the URL's extension when the sender did not send
++/// one. Only types the runtime's manifest proxy keys on (HLS, DASH) and the
++/// common audio codecs matter; anything else falls back to a neutral type and
++/// is streamed as a direct URL.
++fn infer_content_type(url: &str) -> &'static str {
++    let path = Url::parse(url)
++        .map(|parsed| parsed.path().to_ascii_lowercase())
++        .unwrap_or_default();
++    for (extension, mime) in [
++        (".m3u8", "application/vnd.apple.mpegurl"),
++        (".mpd", "application/dash+xml"),
++        (".mp3", "audio/mpeg"),
++        (".m4a", "audio/mp4"),
++        (".aac", "audio/aac"),
++        (".ogg", "audio/ogg"),
++        (".opus", "audio/ogg"),
++        (".flac", "audio/flac"),
++        (".wav", "audio/wav"),
++    ] {
++        if path.ends_with(extension) {
++            return mime;
++        }
++    }
++    "application/octet-stream"
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn rejects_non_http_content_id() {
++        assert!(Url::parse("not a url").is_err());
++    }
++
++    #[test]
++    fn infers_mime_from_extension() {
++        assert_eq!(
++            infer_content_type("https://example.com/live/playlist.M3U8"),
++            "application/vnd.apple.mpegurl"
++        );
++        assert_eq!(
++            infer_content_type("https://example.com/episode.mp3?token=1"),
++            "audio/mpeg"
++        );
++        assert_eq!(
++            infer_content_type("https://example.com/stream"),
++            "application/octet-stream"
++        );
++    }
++}
+diff --git a/crates/vibecast-platform/Cargo.toml b/crates/vibecast-platform/Cargo.toml
+index 8f80d23..fae86e4 100644
+--- a/crates/vibecast-platform/Cargo.toml
++++ b/crates/vibecast-platform/Cargo.toml
+@@ -26,6 +26,7 @@ vibecast-sdk = { path = "../vibecast-sdk" }
+ vibecast-settings = { path = "../vibecast-settings" }
+ vibecast-messages = { path = "../vibecast-messages" }
+ vibecast-apps-svtplay = { path = "../vibecast-apps-svtplay" }
++vibecast-apps-dmr = { path = "../vibecast-apps-dmr" }
+ vibecast-apps-tv4play = { path = "../vibecast-apps-tv4play" }
+ vibecast-apps-viaplay = { path = "../vibecast-apps-viaplay" }
+ vibecast-apps-primevideo = { path = "../vibecast-apps-primevideo" }
+diff --git a/crates/vibecast-platform/src/lib.rs b/crates/vibecast-platform/src/lib.rs
+index c243d93..9d53b28 100644
+--- a/crates/vibecast-platform/src/lib.rs
++++ b/crates/vibecast-platform/src/lib.rs
+@@ -33,6 +33,7 @@ use tokio::sync::mpsc;
+ use tokio_util::sync::CancellationToken;
+ 
+ use vibecast_apps_dazn::Dazn;
++use vibecast_apps_dmr::DefaultMediaReceiver;
+ use vibecast_apps_primevideo::PrimeVideo;
+ use vibecast_apps_svtplay::SvtPlay;
+ use vibecast_apps_tv4play::Tv4Play;
+diff --git a/crates/vibecast-platform/src/lib.rs b/crates/vibecast-platform/src/lib.rs
+index c243d93..9d53b28 100644
+--- a/crates/vibecast-platform/src/lib.rs
++++ b/crates/vibecast-platform/src/lib.rs
+@@ -398,6 +399,7 @@ fn build_app_providers() -> Vec<Arc<dyn AppProvider>> {
+         Arc::new(PrimeVideo::new()),
+         Arc::new(YouTube::new()),
+         Arc::new(Dazn::new()),
++        Arc::new(DefaultMediaReceiver::new()),
+     ]
+ }
+ 

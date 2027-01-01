@@ -1,0 +1,52 @@
+# PiOndes — vérification de la série de patchs vibecast.
+#
+# Léger et sans compilation (F5.2/R7) : clone le tag amont, applique
+# la série install/vibecast/patches/ dans l'ordre lexical et échoue si
+# un patch ne s'applique pas. Se déclenche à chaque modification du
+# dossier (patchs, README) — le workflow vibecast.yml (release) reste
+# manuel.
+#
+# Le tag amont est épinglé ici en doublon volontaire du défaut
+# `upstream_version` de vibecast.yml : le test Rust
+# `patch_series_is_present_numbered_and_used_by_workflow` garantit la
+# cohérence de la numérotation ; un rebasage sur un nouveau tag amont
+# se fait aux deux endroits (cf. install/vibecast/README.md).
+
+name: vibecast-series
+
+on:
+  push:
+    paths:
+      - "install/vibecast/**"
+      - ".github/workflows/vibecast-series.yml"
+  pull_request:
+    paths:
+      - "install/vibecast/**"
+      - ".github/workflows/vibecast-series.yml"
+
+permissions:
+  contents: read
+
+env:
+  VIBECAST_UPSTREAM_TAG: "v0.2.2"
+
+jobs:
+  apply:
+    name: Série applicable sur v0.2.2
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Clone amont + application de la série
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/vibecast-series
+          git clone --branch "$VIBECAST_UPSTREAM_TAG" --depth 1 \
+            https://github.com/emilsvennesson/vibecast.git /tmp/vibecast-series
+          count=0
+          for patch in "$GITHUB_WORKSPACE"/install/vibecast/patches-v2/*.patch; do
+            echo "-- $(basename "$patch")"
+            git -C /tmp/vibecast-series apply "$patch"
+            count=$((count + 1))
+          done
+          echo "Série appliquée : $count patchs sur $VIBECAST_UPSTREAM_TAG."

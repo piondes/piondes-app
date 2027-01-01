@@ -1,0 +1,27 @@
+diff --git a/crates/vibecast-security/src/tls.rs b/crates/vibecast-security/src/tls.rs
+index 1d07661..6b61e20 100644
+--- a/crates/vibecast-security/src/tls.rs
++++ b/crates/vibecast-security/src/tls.rs
+@@ -52,8 +52,20 @@ impl ResolvesServerCert for CertResolver {
+ ///
+ /// No client authentication is required (matching a real Cast receiver).
+ pub fn server_config(resolver: Arc<dyn ResolvesServerCert>) -> Result<ServerConfig, SecurityError> {
+-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+-    let config = ServerConfig::builder_with_provider(provider)
++    // [piondes patch] Classic key-exchange groups only. The default
++    // provider puts the hybrid post-quantum X25519MLKEM768 group first,
++    // so the server picks it whenever a sender offers it; some Android
++    // Cast clients then abort the TLS 1.3 handshake (seen in the wild:
++    // endless "tls handshake eof" retries while other senders succeed).
++    // Classic groups interop with every Cast sender, real Chromecasts
++    // included, and the Cast protocol's security does not rest on TLS
++    // key exchange anyway (device auth happens after the handshake).
++    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
++    provider.kx_groups = vec![
++        rustls::crypto::aws_lc_rs::kx_group::X25519,
++        rustls::crypto::aws_lc_rs::kx_group::SECP256R1,
++    ];
++    let config = ServerConfig::builder_with_provider(Arc::new(provider))
+         .with_safe_default_protocol_versions()
+         .map_err(|e| SecurityError::Tls(e.to_string()))?
+         .with_no_client_auth()

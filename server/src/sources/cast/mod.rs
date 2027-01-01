@@ -20,7 +20,7 @@
 //! rapport d'état chaque seconde (position réelle lue par l'IPC mpv).
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -150,11 +150,26 @@ pub struct CastManager {
     /// Identifiant de session pour lequel un rapport IDLE est dû
     /// (arrêt demandé hors du pont : exclusivité, veille UNDOK).
     pending_idle: Mutex<Option<String>>,
-    /// Un `load` est en cours de préchauffage (l'URL attend son
-    /// activation sur le CDN) ou de lancement : mpv ne tourne pas
-    /// encore, mais la session vit — le tick ne doit pas la déclarer
-    /// morte (IDLE) pendant cette fenêtre.
-    warming: AtomicBool,
+    /// Génération du dernier `load` reçu (commence à 1) : chaque
+    /// tâche de lecture/préchauffage capture sa génération et n'agit
+    /// que si elle est encore la dernière. Le sessionId Cast est
+    /// CONSTANT entre deux LOAD d'une même session (CAST_PLAN §28) :
+    /// c'est la génération, et non le sessionId, qui distingue deux
+    /// chargements consécutifs.
+    load_generation: AtomicU64,
+    /// Génération dont le lancement (préchauffage OU lecture
+    /// immédiate) est en vol (0 = aucune) : le tick traite la session
+    /// comme vivante et pause/seek sont mémorisés jusqu'à la fin du
+    /// lancement. Une tâche périmée ne peut jamais l'effacer : la
+    /// remise à zéro est gardée par comparaison de génération.
+    pending_load_generation: AtomicU64,
+    /// Seam de test : quand présent, chaque préchauffage attend
+    /// `true` sur ce canal au lieu de sonder l'URL par HTTP (les
+    /// tests contrôlent la durée de propagation, sans réseau).
+    warm_up_release: Mutex<Option<tokio::sync::watch::Receiver<bool>>>,
+    /// Seam de test : quand présent, remplace le lancement de mpv —
+    /// enregistre (URL, commandes mémorisées) sans lecteur.
+    play_recorder: Mutex<Option<PlayRecorder>>,
     /// Déclenché quand un `load` arrive : coupe les autres sources.
     /// Câblé par main.rs.
     streaming_started_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -168,6 +183,9 @@ pub struct CastManager {
     /// Récepteur pas encore consommé par la tâche d'application
     /// (démarrée dans `watch()`).
     volume_rx: Mutex<Option<watch::Receiver<CastVolumeUpdate>>>,
+    /// Une tentative d'auto-mise à jour par démarrage (F2.4/R3e) :
+    /// jamais deux téléchargements dans la même vie du serveur.
+    auto_update_attempted: AtomicBool,
     last_error: RwLock<Option<String>>,
 }
 
@@ -182,6 +200,10 @@ struct CastVolumeUpdate {
 /// PiOndes, câblé par main.rs.
 type VolumeHook = Arc<dyn Fn(u8, bool) + Send + Sync>;
 
+/// Seam de test : enregistre (URL, commandes mémorisées) à la place
+/// du lancement de mpv (F1.4).
+type PlayRecorder = Arc<dyn Fn(&str, PendingWarmCommands) + Send + Sync>;
+
 /// État interne de la session : ce que le pont connaît (sessionId
 /// vibecast) plus ce que l'API expose.
 #[derive(Default)]
@@ -190,6 +212,17 @@ struct CastInternal {
     session_id: Option<String>,
     /// Session exposée (None = rien en lecture).
     public: Option<CastSession>,
+    /// Pause/seek reçus pendant un préchauffage : mpv ne tourne pas
+    /// encore, la commande est mémorisée puis appliquée au
+    /// lancement du média concerné (remise à zéro à chaque `load`).
+    pending: PendingWarmCommands,
+}
+
+/// Commande à appliquer au mpv lancé en fin de préchauffage.
+#[derive(Default, Clone, Copy, Debug)]
+struct PendingWarmCommands {
+    paused: Option<bool>,
+    seek: Option<f64>,
 }
 
 impl CastManager {
@@ -216,7 +249,11 @@ impl CastManager {
             last_daemon_spawn: Mutex::new(Instant::now() - Duration::from_secs(10)),
             spawn_backoff: Mutex::new(SPAWN_BACKOFF_MIN),
             pending_idle: Mutex::new(None),
-            warming: AtomicBool::new(false),
+            load_generation: AtomicU64::new(0),
+            pending_load_generation: AtomicU64::new(0),
+            warm_up_release: Mutex::new(None),
+            play_recorder: Mutex::new(None),
+            auto_update_attempted: AtomicBool::new(false),
             streaming_started_hook: Mutex::new(None),
             volume_hook: Mutex::new(None),
             volume_updates,
@@ -331,6 +368,26 @@ impl CastManager {
             *self.last_error.write().await = Some(err.to_string());
             return;
         }
+        // R15/F2.5 : les réglages du récepteur (grâces, ids DMR,
+        // alias) n'existent que depuis 0.2.2-dmr11 — un binaire plus
+        // ancien (chemin personnalisé, mise à jour réseau échouée)
+        // les refuse et meurt aussitôt. Ne pas les passer, le
+        // récepteur démarre alors sur ses défauts ; le statut expose
+        // cast_daemon_old pour le signaler.
+        let supports_settings = !install::is_outdated(
+            tokio::time::timeout(Duration::from_secs(5), install::installed_version(&binary))
+                .await
+                .ok()
+                .flatten()
+                .as_deref(),
+            install::VIBECAST_SETTINGS_MIN_VERSION,
+        );
+        if !supports_settings {
+            tracing::warn!(
+                binary = %binary,
+                "Cast : vibecast trop ancien pour les réglages du récepteur (dmr11 requis) — lancement avec les défauts"
+            );
+        }
         if let Err(err) = self
             .daemon
             .spawn(move || {
@@ -339,18 +396,21 @@ impl CastManager {
                     .arg("--data-dir")
                     .arg(&data_dir)
                     .arg("--player-port")
-                    .arg(port.to_string())
+                    .arg(port.to_string());
+                if supports_settings {
                     // Réglages du récepteur (patch dmr11) : grâces de
                     // reconnexion, ids d'apps DMR supplémentaires, alias.
-                    .arg("--sender-grace-secs")
-                    .arg(sender_grace.to_string())
-                    .arg("--media-grace-secs")
-                    .arg(media_grace.to_string());
-                if !dmr_ids.is_empty() {
-                    command.arg("--dmr-app-ids").arg(&dmr_ids);
-                }
-                if !alias_enabled {
-                    command.arg("--no-alias");
+                    command
+                        .arg("--sender-grace-secs")
+                        .arg(sender_grace.to_string())
+                        .arg("--media-grace-secs")
+                        .arg(media_grace.to_string());
+                    if !dmr_ids.is_empty() {
+                        command.arg("--dmr-app-ids").arg(&dmr_ids);
+                    }
+                    if !alias_enabled {
+                        command.arg("--no-alias");
+                    }
                 }
                 command
                     .stdin(std::process::Stdio::null())
@@ -398,9 +458,20 @@ impl CastManager {
     }
 
     async fn clear_session(&self) {
-        let mut session = self.session.lock().await;
-        session.public = None;
-        session.session_id = None;
+        // Le verrou n'est tenu ni pendant l'arrêt SIGTERM de mpv ni
+        // pendant la suppression de la socket (R14/F1.6) : report_tick
+        // et le pont restent servis pendant l'arrêt.
+        {
+            let mut session = self.session.lock().await;
+            session.public = None;
+            session.session_id = None;
+            session.pending = PendingWarmCommands::default();
+        }
+        // Rend périmée toute tâche de lecture/préchauffage en vol
+        // (elle ne lancera pas de mpv orphelin) et referme la
+        // fenêtre de préchauffage.
+        self.load_generation.fetch_add(1, Ordering::Relaxed);
+        self.pending_load_generation.store(0, Ordering::Relaxed);
         self.player.stop().await;
     }
 
@@ -479,11 +550,24 @@ impl CastManager {
     }
 
     /// Compare le binaire installé à la version attendue et installe
-    /// la release épinglée s'ils diffèrent (`--version` manquant = pas
-    /// à jour). Met à jour `vibecast_path` et persiste la config, comme
-    /// le bouton d'installation de la vue Cast.
+    /// la release épinglée s'il est **strictement plus ancien**
+    /// (F2.1–F2.4/R3) :
+    /// - seuls les binaires que PiOndes a installés
+    ///   (`~/.local/bin/vibecast`) sont mis à jour : un chemin
+    ///   personnalisé (playbook, build locale) n'est ni remplacé ni
+    ///   réécrit — le badge de la vue Cast reste la seule signalétique ;
+    /// - une version plus récente n'est jamais rétrogradée ;
+    /// - client HTTP borné (connexion 10 s, total 120 s) et sonde
+    ///   `--version` bornée (5 s) : un réseau bloqué ne gèle pas le
+    ///   superviseur ;
+    /// - une seule tentative par démarrage : si la release publiée
+    ///   n'annonce pas `VIBECAST_VERSION`, l'écart remonte dans
+    ///   `last_error` au lieu de re-télécharger en boucle.
     async fn ensure_current_vibecast(self: &Arc<Self>) -> Result<(), VibecastInstallError> {
         if !self.config.read().await.cast_enabled {
+            return Ok(());
+        }
+        if self.auto_update_attempted.swap(true, Ordering::Relaxed) {
             return Ok(());
         }
         let binary = self.config.read().await.vibecast_path.clone();
@@ -492,24 +576,66 @@ impl CastManager {
             // chemin explicite — rien à mettre à jour.
             return Ok(());
         }
-        let expected = install::VIBECAST_VERSION;
-        if install::installed_version(&binary).await.as_deref() == Some(expected) {
+        // Chemin personnalisé : hors de portée de l'auto-update.
+        let managed_path = install::install_path();
+        let same_path = tokio::task::block_in_place(|| {
+            std::fs::canonicalize(&binary).ok() == std::fs::canonicalize(&managed_path).ok()
+                || binary == managed_path.display().to_string()
+        });
+        if !same_path {
+            tracing::info!(
+                path = %binary,
+                "Cast : vibecast hors de ~/.local/bin — mise à jour automatique désactivée (bouton d'installation manuel)"
+            );
             return Ok(());
         }
-        let installed = install::installed_version(&binary)
-            .await
-            .unwrap_or_else(|| String::from("inconnue"));
-        tracing::info!(expected, %installed, "Cast : vibecast obsolète — mise à jour automatique");
-        let http = reqwest::Client::new();
-        let path = install::install(&http).await?;
-        let config_path = self.config_path.clone();
-        {
-            let mut config = self.config.write().await;
-            if config.vibecast_path != path.to_string_lossy() {
-                config.vibecast_path = path.to_string_lossy().to_string();
-                let _ = config.save(&config_path);
+        let expected = install::VIBECAST_VERSION;
+        let probe =
+            tokio::time::timeout(Duration::from_secs(5), install::installed_version(&binary))
+                .await
+                .ok()
+                .flatten();
+        if !install::is_outdated(probe.as_deref(), expected) {
+            if probe.as_deref() != Some(expected) {
+                tracing::info!(
+                    installed = probe.as_deref().unwrap_or("inconnue"),
+                    expected,
+                    "Cast : vibecast installé plus récent que la version épinglée — laissé en place"
+                );
             }
+            return Ok(());
         }
+        let installed = probe.unwrap_or_else(|| String::from("inconnue"));
+        tracing::info!(expected, %installed, "Cast : vibecast obsolète — mise à jour automatique");
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(120))
+            .build()
+            .map_err(|err| VibecastInstallError::Download(err.to_string()))?;
+        install::install(&http).await?;
+        // Anti-boucle (F2.4) : si la release publiée n'annonce pas la
+        // version attendue, le dire une fois pour toutes au lieu de
+        // re-télécharger à chaque démarrage.
+        let now_installed = tokio::time::timeout(
+            Duration::from_secs(5),
+            install::installed_version(&managed_path.display().to_string()),
+        )
+        .await
+        .ok()
+        .flatten();
+        if now_installed.as_deref() != Some(expected) {
+            let message = format!(
+                "la release publiée annonce {}, attendu {} — empreintes ou release à corriger",
+                now_installed.as_deref().unwrap_or("une version illisible"),
+                expected
+            );
+            tracing::error!("Cast : {message}");
+            *self.last_error.write().await = Some(message);
+            return Ok(());
+        }
+        // Le daemon tourne peut-être sur l'ancien binaire : l'arrêter,
+        // la boucle de surveillance le relance sur le nouveau.
+        self.daemon.stop().await;
         let _ = self.events.send(crate::api::ws::Event::SourceChanged);
         Ok(())
     }
@@ -519,14 +645,19 @@ impl CastManager {
     /// écoute (reconnexion automatique, y compris après un crash du
     /// daemon relayé par le superviseur).
     pub async fn watch(self: Arc<Self>) {
-        // Mise à jour automatique : si le binaire installé n'est pas la
-        // version attendue (absente du drapeau --version = build
-        // ancienne), la release épinglée est téléchargée et installée
-        // AVANT le premier lancement du daemon — au prochain démarrage
-        // du serveur. Échec réseau : simple avertissement, l'ancien
-        // binaire continue de servir.
-        if let Err(err) = self.ensure_current_vibecast().await {
-            tracing::warn!(error = %err, "Cast : mise à jour automatique de vibecast impossible");
+        // Mise à jour automatique (détachée, F2.1/R3c) : un
+        // téléchargement lent ou bloqué ne retarde PAS le démarrage du
+        // daemon — il démarre sur l'ancien binaire ; l'installation
+        // réussie l'arrête et la boucle ci-dessous le relance sur le
+        // nouveau. Échec réseau : avertissement, l'ancien binaire
+        // continue de servir.
+        {
+            let manager = Arc::clone(&self);
+            tokio::spawn(async move {
+                if let Err(err) = manager.ensure_current_vibecast().await {
+                    tracing::warn!(error = %err, "Cast : mise à jour automatique de vibecast impossible");
+                }
+            });
         }
         self.spawn_volume_applier().await;
         let mut interval = tokio::time::interval(Duration::from_secs(2));
@@ -559,6 +690,24 @@ impl CastManager {
                 continue;
             }
             if !daemon_alive {
+                // Mort-né (R15/F2.5) : le daemon est mort en moins de
+                // 2 s — exposer la cause (première ligne de son
+                // stderr) au lieu d'une boucle de relance muette.
+                if let Some(exit) = self.daemon.last_exit().await {
+                    let last_spawn = *self.last_daemon_spawn.lock().await;
+                    if !exit.intentional && last_spawn.elapsed() < Duration::from_secs(2) {
+                        let stderr = self
+                            .daemon
+                            .first_stderr_line()
+                            .await
+                            .map(|line| format!(" : {line}"))
+                            .unwrap_or_default();
+                        let message =
+                            format!("vibecast mort aussitôt lancé ({}){stderr}", exit.detail);
+                        tracing::warn!("Cast : {message}");
+                        *self.last_error.write().await = Some(message);
+                    }
+                }
                 // Backoff exponentiel en cas de crashs répétés (5 s → 60 s),
                 // remis au minimum après SPAWN_HEALTHY_LIFETIME de vie. Un
                 // daemon mort d'un crash récent n'est relancé qu'après le
@@ -611,8 +760,39 @@ impl CastManager {
     /// internet, podcast, fichier local — répond dès la première sonde
     /// ou refuse pour une autre raison (en-têtes, géoblocage) : attendre
     /// 75 s ne ferait que laisser le sender abandonner (Radio France).
+    /// L'URL vise-t-elle le CDN googlevideo (jeton à propagation
+    /// différée) ? Le test porte sur le **nom d'hôte** (R12/F1.5) :
+    /// `url.contains(".googlevideo.com/")` laissait passer
+    /// `http://x/?a=.googlevideo.com/` et tout argument contenant
+    /// la chaîne.
     fn needs_warm_up(url: &str) -> bool {
-        url.contains(".googlevideo.com/")
+        let Ok(parsed) = reqwest::Url::parse(url) else {
+            return false;
+        };
+        parsed.host_str().is_some_and(|host| {
+            host.eq_ignore_ascii_case("googlevideo.com")
+                || host
+                    .strip_suffix(".googlevideo.com")
+                    .is_some_and(|sub| !sub.is_empty() && !sub.contains('.'))
+        })
+    }
+
+    /// Préchauffage : sonde HTTP réelle, ou porte de test si un
+    /// canal de libération est installé (F1.4 : les tests contrôlent
+    /// la durée de propagation sans réseau ni CDN).
+    async fn run_warm_up(&self, url: &str, headers: &[(String, String)]) {
+        let gate = self.warm_up_release.lock().await.clone();
+        if let Some(mut gate) = gate {
+            loop {
+                if *gate.borrow_and_update() {
+                    return;
+                }
+                if gate.changed().await.is_err() {
+                    return;
+                }
+            }
+        }
+        self.warm_up_media(url, headers).await;
     }
 
     /// Sonde l'URL jusqu'à ce que le CDN la serve. Les URL fraîchement
@@ -801,91 +981,119 @@ impl CastManager {
                 // avant le premier octet. Le préchauffage ne concerne QUE
                 // ces URL : toute autre source (radio, podcast, fichier
                 // local) doit partir immédiatement — l'attendre 75 s
-                // déclenche l'abandon côté sender (Radio France). La sonde
-                // ne doit pas bloquer la boucle du pont (P8) : elle vit
-                // dans sa propre tâche.
-                if !Self::needs_warm_up(url) {
-                    // Lecture immédiate, réponse au pont sans délai.
-                    match self
-                        .player
-                        .play(&mpv_path, url, start_time, title.as_deref(), &headers)
-                        .await
-                    {
-                        Ok(()) => {}
-                        Err(err) => {
-                            tracing::warn!(error = %err, "Cast : lancement de mpv impossible");
-                            self.clear_session().await;
-                            let _ = self.events.send(crate::api::ws::Event::SourceChanged);
-                            return;
-                        }
+                // déclenche l'abandon côté sender (Radio France).
+                //
+                // Le lancement vit dans sa propre tâche (P8/F1.6) : même
+                // la branche immédiate attend la socket IPC (jusqu'à 5 s)
+                // et ne doit pas bloquer la boucle du pont (pause, seek,
+                // stop, tick). Chaque tâche capture sa génération : si
+                // un `load` plus récent arrive entre-temps, la tâche
+                // périmée ne lance RIEN (le sessionId est constant entre
+                // deux LOAD, CAST_PLAN §28 — c'est la génération qui
+                // protège).
+                let generation = self.load_generation.fetch_add(1, Ordering::Relaxed) + 1;
+                {
+                    let mut session = self.session.lock().await;
+                    session.pending = PendingWarmCommands::default();
+                }
+                if Self::needs_warm_up(url) {
+                    // Pendant la fenêtre de propagation (30-75 s),
+                    // l'ancien mpv continuerait de jouer l'ancienne
+                    // piste : l'arrêter immédiatement.
+                    self.player.stop().await;
+                }
+                // Génération en vol (préchauffage OU lancement
+                // immédiat) : le tick la traitera comme vivante et
+                // pause/seek seront mémorisés tant qu'elle n'a pas
+                // fini.
+                self.pending_load_generation
+                    .store(generation, Ordering::Relaxed);
+                let manager = Arc::clone(self);
+                let load_url = url.to_string();
+                let load_headers = headers.clone();
+                let load_title = title.clone();
+                tokio::spawn(async move {
+                    if Self::needs_warm_up(&load_url) {
+                        manager.run_warm_up(&load_url, &load_headers).await;
                     }
-                    if let Some(hook) = self.streaming_started_hook.lock().await.clone() {
-                        hook();
+                    // Garde de génération : une tâche périmée ne doit
+                    // ni lancer un mpv orphelin, ni toucher l'état
+                    // d'une tâche plus récente (pending_load_generation
+                    // compris). Le test porte sur la génération, pas
+                    // sur le sessionId.
+                    if manager.load_generation.load(Ordering::Relaxed) != generation {
+                        tracing::debug!("Cast : load remplacé avant le lancement, lecture annulée");
+                        return;
                     }
-                } else {
-                    let manager = Arc::clone(self);
-                    let warm_url = url.to_string();
-                    let warm_headers = headers.clone();
-                    let warm_title = title.clone();
-                    let warm_session = session_id.clone();
-                    self.warming.store(true, Ordering::Relaxed);
-                    tokio::spawn(async move {
-                        manager.warm_up_media(&warm_url, &warm_headers).await;
-                        // La session a pu être arrêtée ou remplacée pendant le
-                        // préchauffage : ne pas lancer un mpv orphelin.
-                        let still_current = manager
-                            .session
-                            .lock()
-                            .await
-                            .session_id
-                            .as_deref()
-                            .is_some_and(|id| id == warm_session);
-                        if !still_current {
-                            tracing::debug!(
-                                "Cast : session remplacée pendant le préchauffage, lecture annulée"
-                            );
-                            manager.warming.store(false, Ordering::Relaxed);
-                            return;
-                        }
+                    // Seam de test : lecteur remplacé par un
+                    // enregistreur, sans mpv (cf. tests F1.4).
+                    let recording = manager.play_recorder.lock().await.clone().is_some();
+                    if !recording {
                         match manager
                             .player
                             .play(
                                 &mpv_path,
-                                &warm_url,
+                                &load_url,
                                 start_time,
-                                warm_title.as_deref(),
-                                &warm_headers,
+                                load_title.as_deref(),
+                                &load_headers,
                             )
                             .await
                         {
-                            Ok(()) => {
-                                manager.warming.store(false, Ordering::Relaxed);
-                            }
+                            Ok(()) => {}
                             Err(err) => {
                                 tracing::warn!(error = %err, "Cast : lancement de mpv impossible");
-                                manager.warming.store(false, Ordering::Relaxed);
+                                if manager.pending_load_generation.load(Ordering::Relaxed)
+                                    == generation
+                                {
+                                    manager.pending_load_generation.store(0, Ordering::Relaxed);
+                                }
                                 manager.clear_session().await;
                                 let _ = manager.events.send(crate::api::ws::Event::SourceChanged);
                                 return;
                             }
                         }
-                        if let Some(hook) = manager.streaming_started_hook.lock().await.clone() {
-                            hook();
+                    }
+                    // Fermer la fenêtre de lancement de cette
+                    // génération : les pause/seek suivants iront
+                    // directement au lecteur. La remise à zéro
+                    // reste gardée par génération — une tâche
+                    // périmée ne peut pas refermer celle d'une autre.
+                    if manager.pending_load_generation.load(Ordering::Relaxed) == generation {
+                        manager.pending_load_generation.store(0, Ordering::Relaxed);
+                    }
+                    // Pause/seek reçus pendant le préchauffage : les
+                    // appliquer maintenant, pas de commande perdue.
+                    let pending = {
+                        let mut session = manager.session.lock().await;
+                        std::mem::take(&mut session.pending)
+                    };
+                    if let Some(recorder) = manager.play_recorder.lock().await.clone() {
+                        recorder(&load_url, pending);
+                    } else {
+                        if let Some(paused) = pending.paused {
+                            let _ = manager.player.set_paused(paused).await;
                         }
-                        let _ = manager.events.send(crate::api::ws::Event::SourceChanged);
-                    });
-                }
+                        if let Some(position) = pending.seek {
+                            let _ = manager.player.seek(position).await;
+                        }
+                    }
+                    if let Some(hook) = manager.streaming_started_hook.lock().await.clone() {
+                        hook();
+                    }
+                    let _ = manager.events.send(crate::api::ws::Event::SourceChanged);
+                });
                 let _ = send_state(sink, &session_id, "PLAYING", Some(start_time), duration).await;
                 let _ = self.events.send(crate::api::ws::Event::SourceChanged);
             }
             "play" => {
-                let _ = self.player.set_paused(false).await;
+                self.park_or_apply_paused(false).await;
                 self.set_session_state("playing").await;
                 let _ = send_state(sink, &session_id, "PLAYING", None, None).await;
                 let _ = self.events.send(crate::api::ws::Event::SourceChanged);
             }
             "pause" => {
-                let _ = self.player.set_paused(true).await;
+                self.park_or_apply_paused(true).await;
                 self.set_session_state("paused").await;
                 let _ = send_state(sink, &session_id, "PAUSED", None, None).await;
                 let _ = self.events.send(crate::api::ws::Event::SourceChanged);
@@ -895,7 +1103,7 @@ impl CastManager {
                     .get("position")
                     .and_then(|p| p.as_f64())
                     .unwrap_or_default();
-                let _ = self.player.seek(position).await;
+                self.park_or_apply_seek(position).await;
                 // État réel observé, pas une constante : un seek en
                 // lecture en pause reste PAUSED (P11).
                 let state = if self.player.paused().await {
@@ -945,6 +1153,27 @@ impl CastManager {
         }
     }
 
+    /// Pause/reprise : direct si un mpv tourne, mémorisée si un
+    /// préchauffage est en cours (mpv pas encore lancé — la commande
+    /// sera appliquée au lancement, F1.3/R2).
+    async fn park_or_apply_paused(&self, paused: bool) {
+        if self.pending_load_generation.load(Ordering::Relaxed) != 0 {
+            self.session.lock().await.pending.paused = Some(paused);
+        } else {
+            let _ = self.player.set_paused(paused).await;
+        }
+    }
+
+    /// Seek : direct si un mpv tourne, mémorisé pendant un
+    /// préchauffage (F1.3/R2).
+    async fn park_or_apply_seek(&self, position: f64) {
+        if self.pending_load_generation.load(Ordering::Relaxed) != 0 {
+            self.session.lock().await.pending.seek = Some(position);
+        } else {
+            let _ = self.player.seek(position).await;
+        }
+    }
+
     /// Tick d'état : rapport de position pendant la lecture, IDLE à
     /// l'arrêt externe (exclusivité), IDLE à la fin naturelle.
     async fn report_tick(
@@ -964,7 +1193,7 @@ impl CastManager {
         let Some(session_id) = session_id else {
             return;
         };
-        if self.warming.load(Ordering::Relaxed) {
+        if self.pending_load_generation.load(Ordering::Relaxed) != 0 {
             // Préchauffage en cours : mpv ne tourne pas encore mais la
             // session vit. Rapporter l'état courant sans le déclarer
             // mort — vibecast croirait la chanson finie et le sender
@@ -1102,6 +1331,13 @@ impl CastManager {
             "cast_playing"
         } else if status.connected {
             "cast_waiting"
+        } else if install::is_outdated(
+            status.installed_version.as_deref(),
+            install::VIBECAST_SETTINGS_MIN_VERSION,
+        ) {
+            // R15 : le daemon tourne (ou va tourner) sur ses défauts,
+            // trop ancien pour les réglages du récepteur.
+            "cast_daemon_old"
         } else {
             "cast_starting"
         };
@@ -1281,6 +1517,185 @@ impl From<PlayerError> for String {
 mod tests {
     use super::*;
 
+    /// Sink de test pour le pont : enregistre les messages texte
+    /// envoyés à vibecast, sans réseau (F1.4).
+    #[derive(Default)]
+    struct RecordingSink {
+        sent: Vec<String>,
+    }
+
+    impl futures_util::Sink<Message> for RecordingSink {
+        type Error = tokio_tungstenite::tungstenite::Error;
+
+        fn poll_ready(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), Self::Error>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn start_send(self: std::pin::Pin<&mut Self>, item: Message) -> Result<(), Self::Error> {
+            if let Message::Text(text) = item {
+                self.get_mut().sent.push(text.to_string());
+            }
+            Ok(())
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), Self::Error>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn poll_close(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), Self::Error>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    /// Manager de pont de test : préchauffage piloté par une porte
+    /// `watch` (aucun réseau), lecteur remplacé par un enregistreur
+    /// (aucun mpv). Retourne le manager, l'émetteur de libération et
+    /// les lancements enregistrés (url, commandes mémorisées).
+    async fn bridged_manager(
+        tag: &str,
+    ) -> (
+        Arc<CastManager>,
+        watch::Sender<bool>,
+        std::sync::Arc<std::sync::Mutex<Vec<(String, PendingWarmCommands)>>>,
+    ) {
+        let dir = isolated_dir(tag);
+        let mut config = crate::api::tests::test_config();
+        config.cast_enabled = true;
+        let (events, _rx) = broadcast::channel(16);
+        let manager = Arc::new(CastManager::new(
+            Arc::new(RwLock::new(config)),
+            dir.join("piondes.toml"),
+            events,
+        ));
+        let (release_tx, release_rx) = watch::channel(false);
+        *manager.warm_up_release.lock().await = Some(release_rx);
+        let recorded: std::sync::Arc<std::sync::Mutex<Vec<(String, PendingWarmCommands)>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let rec = std::sync::Arc::clone(&recorded);
+        *manager.play_recorder.lock().await = Some(Arc::new(move |url, pending| {
+            rec.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((url.to_string(), pending));
+        }));
+        (manager, release_tx, recorded)
+    }
+
+    fn load_message(url: &str) -> String {
+        serde_json::json!({
+            "type": "load",
+            "sessionId": "session-constante",
+            "media": {"streams": [{"url": url, "contentType": "audio/mp4"}]},
+        })
+        .to_string()
+    }
+
+    /// (a) Deux LOAD googlevideo enchaînés (même sessionId, cf.
+    /// CAST_PLAN §28) : seule l'URL du second doit être lancée — la
+    /// garde de génération invalide la première tâche.
+    #[tokio::test]
+    async fn deux_loads_googlevideo_seule_la_derniere_url_est_jouee() {
+        let (manager, release, recorded) = bridged_manager("gen-two-loads").await;
+        let mut sink = RecordingSink::default();
+        manager
+            .handle_bridge_message(&mut sink, &load_message("https://r1.googlevideo.com/v1"))
+            .await;
+        // Laisser la première tâche entrer dans son préchauffage.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        manager
+            .handle_bridge_message(&mut sink, &load_message("https://r2.googlevideo.com/v2"))
+            .await;
+        let _ = release.send(true);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let recorded = recorded.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert_eq!(recorded.len(), 1, "une seule lecture : {recorded:?}");
+        assert_eq!(recorded[0].0, "https://r2.googlevideo.com/v2");
+        assert_eq!(manager.pending_load_generation.load(Ordering::Relaxed), 0);
+    }
+
+    /// (b) STOP pendant un préchauffage : aucun mpv lancé, la
+    /// fenêtre de préchauffage est refermée.
+    #[tokio::test]
+    async fn stop_pendant_prechauffage_ne_lance_rien() {
+        let (manager, release, recorded) = bridged_manager("gen-stop").await;
+        let mut sink = RecordingSink::default();
+        manager
+            .handle_bridge_message(&mut sink, &load_message("https://r1.googlevideo.com/v1"))
+            .await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        manager
+            .handle_bridge_message(
+                &mut sink,
+                &serde_json::json!({"type": "stop", "sessionId": "session-constante"}).to_string(),
+            )
+            .await;
+        let _ = release.send(true);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let recorded = recorded.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert!(recorded.is_empty(), "aucun lancement : {recorded:?}");
+        assert_eq!(manager.pending_load_generation.load(Ordering::Relaxed), 0);
+        assert!(manager.session.lock().await.session_id.is_none());
+    }
+
+    /// (c) PAUSE pendant un préchauffage : mémorisée, appliquée au
+    /// lancement — pas de commande perdue.
+    #[tokio::test]
+    async fn pause_pendant_prechauffage_est_memoorisee() {
+        let (manager, release, recorded) = bridged_manager("gen-pause").await;
+        let mut sink = RecordingSink::default();
+        manager
+            .handle_bridge_message(&mut sink, &load_message("https://r1.googlevideo.com/v1"))
+            .await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        manager
+            .handle_bridge_message(
+                &mut sink,
+                &serde_json::json!({"type": "pause", "sessionId": "session-constante"}).to_string(),
+            )
+            .await;
+        let _ = release.send(true);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let recorded = recorded.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].1.paused, Some(true));
+    }
+
+    /// (d) Une tâche périmée (préchauffage d'un LOAD remplacé par un
+    /// LOAD immédiat) ne referme pas la fenêtre d'une tâche plus
+    /// récente : la génération en vol reste cohérente.
+    #[tokio::test]
+    async fn tache_périmee_ne_remet_pas_la_generation_a_zero() {
+        let (manager, release, recorded) = bridged_manager("gen-stale").await;
+        let mut sink = RecordingSink::default();
+        manager
+            .handle_bridge_message(&mut sink, &load_message("https://r1.googlevideo.com/v1"))
+            .await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // LOAD immédiat : la deuxième tâche joue et referme la
+        // fenêtre ; la première attend toujours sa porte.
+        manager
+            .handle_bridge_message(&mut sink, &load_message("https://stream.radio.fr/x.aac"))
+            .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(manager.pending_load_generation.load(Ordering::Relaxed), 0);
+        // La tâche périmée se réveille : elle ne doit ni jouer ni
+        // rouvrir/toucher la fenêtre.
+        let _ = release.send(true);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let recorded = recorded.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].0, "https://stream.radio.fr/x.aac");
+        assert_eq!(manager.pending_load_generation.load(Ordering::Relaxed), 0);
+    }
+
     /// Les sondes de préchauffage acceptent les succès, les plages
     /// partielles et les redirections ; refusent les erreurs client
     /// (403 pendant la propagation du jeton) et serveur.
@@ -1292,6 +1707,34 @@ mod tests {
         for ko in [403u16, 404, 429, 500, 503] {
             assert!(!CastManager::warm_up_probe_ready(ko), "{ko} doit refuser");
         }
+    }
+
+    /// F1.5/R12 : le préchauffage se décide sur le nom d'hôte, pas
+    /// sur une sous-chaîne de l'URL.
+    #[test]
+    fn needs_warm_up_teste_le_nom_d_hote() {
+        assert!(CastManager::needs_warm_up(
+            "https://r1---sn-4g5ed.googlevideo.com/videoplayback?mime=audio"
+        ));
+        assert!(CastManager::needs_warm_up(
+            "https://googlevideo.com/videoplayback?x=1"
+        ));
+        // Le domaine dans un paramètre, pas dans l'hôte.
+        assert!(!CastManager::needs_warm_up("http://x/?a=.googlevideo.com/"));
+        assert!(!CastManager::needs_warm_up(
+            "https://evil.example/video?url=.googlevideo.com/"
+        ));
+        // Domaine ressemblant, autre hôte.
+        assert!(!CastManager::needs_warm_up(
+            "https://googlevideo.com.evil.tld/videoplayback"
+        ));
+        assert!(!CastManager::needs_warm_up("https://evilgooglevideo.com/v"));
+        // Flux ordinaires : jamais de préchauffage.
+        assert!(!CastManager::needs_warm_up(
+            "https://stream.radio.fr/fip.aac"
+        ));
+        assert!(!CastManager::needs_warm_up("file:///tmp/x.mp3"));
+        assert!(!CastManager::needs_warm_up("pas une url"));
     }
 
     /// Répertoire temporaire unique par test : les tests qui touchent

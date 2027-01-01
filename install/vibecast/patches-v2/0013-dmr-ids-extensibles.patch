@@ -1,0 +1,182 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index aa345de..4b59255 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -3270,6 +3270,7 @@ version = "0.2.2"
+ dependencies = [
+  "async-trait",
+  "serde_json",
++ "thiserror",
+  "tracing",
+  "url",
+  "vibecast-sdk",
+diff --git a/crates/vibecast-apps-dmr/Cargo.toml b/crates/vibecast-apps-dmr/Cargo.toml
+index 5d00c64..b2dcef0 100644
+--- a/crates/vibecast-apps-dmr/Cargo.toml
++++ b/crates/vibecast-apps-dmr/Cargo.toml
+@@ -9,6 +9,7 @@ repository.workspace = true
+ publish.workspace = true
+ 
+ [dependencies]
++thiserror = { workspace = true }
+ vibecast-sdk = { path = "../vibecast-sdk" }
+ 
+ async-trait = { workspace = true }
+diff --git a/crates/vibecast-apps-dmr/src/lib.rs b/crates/vibecast-apps-dmr/src/lib.rs
+index 41ac021..63226cb 100644
+--- a/crates/vibecast-apps-dmr/src/lib.rs
++++ b/crates/vibecast-apps-dmr/src/lib.rs
+@@ -24,25 +24,73 @@ use vibecast_sdk::{
+ /// (`CC1AD845`, the framework fallback) plus the known custom receiver ids of
+ /// third-party podcast/audio/radio senders that speak the standard Cast media
+ /// namespace (`com.google.cast.media`), notably Podcast Addict (`7A6D1924`)
+-/// and Radio France (`0A236DD3`).
+-const APP_IDS: &[&str] = &["CC1AD845", "7A6D1924", "0A236DD3"];
++/// and Radio France (`0A236DD3`). Additional ids can be merged at startup
++/// ([`DefaultMediaReceiver::with_extra_app_ids`]) for senders not known here.
++pub const APP_IDS: &[&str] = &["CC1AD845", "7A6D1924", "0A236DD3"];
+ 
+-/// Default Media Receiver app provider.
+-#[derive(Debug, Default)]
+-pub struct DefaultMediaReceiver;
++/// A Cast app id is invalid (must be 8 uppercase hex characters).
++#[derive(Debug, thiserror::Error)]
++#[error("id d'app Cast invalide : {0:?} (8 caractères hexadécimaux majuscules attendus)")]
++pub struct InvalidAppId(String);
++
++/// Default Media Receiver app provider, serving a fixed set of app ids
++/// (built-ins + any extra ids merged at startup).
++#[derive(Debug)]
++pub struct DefaultMediaReceiver {
++    app_ids: &'static [&'static str],
++}
++
++impl Default for DefaultMediaReceiver {
++    fn default() -> Self {
++        Self::new()
++    }
++}
+ 
+ impl DefaultMediaReceiver {
+-    /// Construct the provider.
++    /// Construct the provider with the built-in app ids.
+     #[must_use]
+     pub fn new() -> Self {
+-        Self
++        Self { app_ids: APP_IDS }
++    }
++
++    /// Construct the provider with additional Cast app ids (third-party
++    /// podcast/radio senders not in [`APP_IDS`]). Ids are validated (8
++    /// uppercase hex characters), duplicates are collapsed, order is
++    /// preserved. The id list leaks for the process lifetime: it feeds
++    /// the static [`AppManifest`].
++    pub fn with_extra_app_ids(extra: &[String]) -> Result<Self, InvalidAppId> {
++        let mut ids: Vec<&'static str> = APP_IDS.to_vec();
++        for id in extra {
++            let id = id.trim();
++            if id.len() != 8
++                || !id
++                    .chars()
++                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_lowercase())
++            {
++                return Err(InvalidAppId(id.to_string()));
++            }
++            if !ids.contains(&id) {
++                ids.push(Box::leak(id.to_string().into_boxed_str()));
++            }
++        }
++        Ok(Self {
++            app_ids: Box::leak(ids.into_boxed_slice()),
++        })
++    }
++
++    /// All app ids served (built-ins + extras) — the platform passes
++    /// them to the hub as the media-app set for the longer reconnect
++    /// grace.
++    #[must_use]
++    pub fn app_ids(&self) -> &[&'static str] {
++        self.app_ids
+     }
+ }
+ 
+ #[async_trait]
+ impl AppProvider for DefaultMediaReceiver {
+     fn manifest(&self) -> AppManifest {
+-        AppManifest::without_settings("default_media", APP_IDS, "Default Media Receiver")
++        AppManifest::without_settings("default_media", self.app_ids, "Default Media Receiver")
+     }
+ 
+     async fn launch(
+diff --git a/crates/vibecast-ffi/src/lib.rs b/crates/vibecast-ffi/src/lib.rs
+index 4fd01c1..65e002e 100644
+--- a/crates/vibecast-ffi/src/lib.rs
++++ b/crates/vibecast-ffi/src/lib.rs
+@@ -310,7 +310,8 @@ impl From<PlatformError> for ReceiverError {
+             }
+             PlatformError::Registry(_)
+             | PlatformError::SettingsCatalog(_)
+-            | PlatformError::Settings(_) => ReceiverError::Config { reason: message },
++            | PlatformError::Settings(_)
++            | PlatformError::InvalidAppId(_) => ReceiverError::Config { reason: message },
+             PlatformError::Discovery(_)
+             | PlatformError::HttpClient(_)
+             | PlatformError::BridgeStart(_)
+diff --git a/crates/vibecast-platform/src/lib.rs b/crates/vibecast-platform/src/lib.rs
+index 9d53b28..2928397 100644
+--- a/crates/vibecast-platform/src/lib.rs
++++ b/crates/vibecast-platform/src/lib.rs
+@@ -91,6 +91,9 @@ pub struct PlatformInputs {
+ /// Errors assembling or starting the receiver.
+ #[derive(Debug, thiserror::Error)]
+ pub enum PlatformError {
++    /// A configured Cast app id is invalid (8 uppercase hex expected).
++    #[error("invalid Cast app id: {0}")]
++    InvalidAppId(#[from] vibecast_apps_dmr::InvalidAppId),
+     /// Reading persistent receiver state failed.
+     #[error("reading receiver state {path}")]
+     StateRead {
+@@ -234,7 +237,13 @@ pub async fn run(
+     let resolver = CertResolver::new(&bundle)?;
+ 
+     // --- apps ---
+-    let registry = AppRegistry::new(build_app_providers())?;
++    // DMR with the configured extra ids — validated early: a malformed id
++    // must fail startup with a clear error, not a silent ignore.
++    let dmr = DefaultMediaReceiver::with_extra_app_ids(&config.receiver.dmr_app_ids)
++        .map_err(PlatformError::InvalidAppId)?;
++    let media_app_ids: Vec<String> =
++        dmr.app_ids().iter().map(|id| id.to_string()).collect();
++    let registry = AppRegistry::new(build_app_providers_with_dmr(dmr))?;
+     tracing::info!(
+         apps = ?registry
+             .all()
+@@ -391,7 +404,9 @@ pub fn install_default_crypto_provider() {
+ }
+ 
+ /// The compiled-in app providers.
+-fn build_app_providers() -> Vec<Arc<dyn AppProvider>> {
++/// App providers with the Default Media Receiver built from the
++/// configured extra ids (validated: 8 uppercase hex characters each).
++fn build_app_providers_with_dmr(dmr: DefaultMediaReceiver) -> Vec<Arc<dyn AppProvider>> {
+     vec![
+         Arc::new(SvtPlay::new()),
+         Arc::new(Tv4Play::new()),
+@@ -399,7 +414,7 @@ fn build_app_providers() -> Vec<Arc<dyn AppProvider>> {
+         Arc::new(PrimeVideo::new()),
+         Arc::new(YouTube::new()),
+         Arc::new(Dazn::new()),
+-        Arc::new(DefaultMediaReceiver::new()),
++        Arc::new(dmr),
+     ]
+ }
+ 
+@@ -690,7 +705,7 @@ mod tests {
+ 
+     #[test]
+     fn app_providers_are_registered() {
+-        let providers = build_app_providers();
++        let providers = build_app_providers_with_dmr(DefaultMediaReceiver::new());
+         let keys: Vec<&str> = providers.iter().map(|app| app.manifest().app_key).collect();
+         assert!(keys.contains(&"svtplay"));
+         assert!(keys.contains(&"tv4play"));

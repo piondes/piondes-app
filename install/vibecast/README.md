@@ -4,9 +4,21 @@ Le récepteur Google Cast de PiOndes est
 [vibecast](https://github.com/emilsvennesson/vibecast) (MIT, Rust pur),
 patché pour nos besoins. Le workflow `.github/workflows/vibecast.yml`
 clone le tag amont **v0.2.2** puis applique la série
-`patches/NNNN-*.patch` **dans l'ordre lexical**.
+`patches-v2/NNNN-*.patch` **dans l'ordre lexical** (redécoupage
+thématique validé : arbre identique à l'octet près à l'ancienne série,
+cf. `patches-v2/README.md`). L'ancienne série `patches/` est conservée
+en archive (celle des releases dmr14 et antérieures).
 
-## Série
+## Série v2 (production, dmr15+)
+
+La table complète de correspondance v2 vit dans
+`patches-v2/README.md`. Les grandes lignes : 0001-0008 inchangés,
+0009-youtube (+= lecture audio directe, User-Agent), 0010-traces
+(0010+0011 fusionnés), lot dmr11 éclaté en patchs thématiques
+(0011-0014, 0016-0018), 0015-youtube-lounge-volume et
+0019-version-build dédiés.
+
+## Série historique (`patches/`, dmr14 et antérieur)
 
 | Patch | Thème |
 |---|---|
@@ -22,15 +34,23 @@ clone le tag amont **v0.2.2** puis applique la série
 | `0010-traces-debug` | Traces de protocole (payload Cast en debug, lounge en debug) — à passer en `trace` si remontée upstream. |
 | `0011-redaction-logs` | Les payloads Cast et lounge ne se journalisent plus qu'au niveau `trace` (jamais de jeton signé en info/debug). |
 | `0012-dmr11` | Lot de durcissement S3 du plan CAST_HARDENING : `redact_url` (jetons masqués dans le log DMR) ; grâce de reconnexion **configurable** (`[receiver]` du config.toml : `sender_grace_secs` défaut 10, `media_grace_secs` défaut 120 pour les apps média/podcast — décision mainteneur), options CLI/env `--sender-grace-secs`/`--media-grace-secs`/`--dmr-app-ids`/`--no-alias` ; ids d'apps DMR **extensibles** (validés 8 hex majuscules, doublons repliés, conflit inter-apps refusé au démarrage) ; alias « speaker » désactivable ; `QueueItem.item_id` **conservés** (QUEUE_GET_ITEM_IDS, currentItemId, QUEUE_UPDATE accepte `currentItemId`) ; `repeatMode` honoré par l'auto-avance (SINGLE rejoue, ALL boucle, ALL_AND_SHUFFLE traité comme ALL) ; mDNS **republié** quand l'IPv4 primaire change (sondage 30 s, unregister+register) ; analyse TLS consignée (rustls choisit par `rank()`, le groupe hybride ne peut pas être un repli — groupes classiques conservés) ; `AppJob::Stop` jamais jeté (abort de la tâche d'app en repli), heartbeat non silencieux sur file pleine. |
+| `0013-youtube-audio-direct` | YouTube : lecture audio **directe** (l'URL googlevideo passe au joueur au lieu du flux HLS vidéo complet). |
+| `0014-youtube-user-agent` | YouTube : User-Agent de libmpv accepté par googlevideo (403 sinon). |
+| `0015-youtube-lounge-volume` | YouTube Music : volume du lounge miroité vers le joueur (le slider du sender pilote le volume PiOndes, décision S2.5). |
+| `0016-vibecast-logs-stderr` | Logs vibecast sur **stderr** (stdout est jeté par piondes — `Stdio::null`) : désormais pompés dans le journal du superviseur. |
+| `0017-alias-id-primaire` | Alias « speaker » : **même device id** que le profil primaire (GET_DEVICE_INFO répond toujours l'UUID primaire ; un id différent rendait le slider YTM fantôme sur l'alias), service mDNS distinct par suffixe d'instance. |
+| `0018-version-build` | `--version` : version de build cuite dans le binaire (env `VIBECAST_BUILD_VERSION` du workflow) — permet à piondes de comparer installé/attendu (auto-update, badge). |
 
 L'ordre 0004 (volume) avant 0005 (owner/grâce) suit l'ordre du fichier
 de tests amont, dont le gros append fin de fichier mêlait les deux : il
 est scindé en deux hunks recalculés (volume d'abord, grâce ensuite).
 
-## Vérification d'équivalence
+## Vérification de la série
 
-La série doit produire l'**arbre final à l'octet près** (hérité de
-`vibecast-dmr.patch`, conservé le temps de la validation terrain) :
+La série doit s'appliquer **dans l'ordre lexical** sur un clone vierge
+du tag amont — vérifiée automatiquement par le workflow
+`vibecast-series.yml` à chaque modification de `install/vibecast/`
+(sans compiler) :
 
 ```sh
 git clone --branch v0.2.2 --depth 1 \
@@ -38,9 +58,12 @@ git clone --branch v0.2.2 --depth 1 \
 for p in install/vibecast/patches/*.patch; do
   git -C /tmp/vibecast-series apply "$p" || exit 1
 done
-# arbre de référence : appliquer vibecast-dmr.patch à un second clone,
-# puis comparer les write-tree — ils doivent être égaux.
 ```
+
+L'ancien `vibecast-dmr.patch` monolithique a été **supprimé** (décision
+mainteneur, F5.1) : la série `patches/` est la source de vérité unique —
+il datait d'avant les correctifs 0013-0018 et ne pouvait plus servir
+d'arbre de référence.
 
 ## Régénérer / modifier la série
 

@@ -15,10 +15,11 @@
 # (workflow_dispatch) : la version vibecast est une constante côté
 # module d'installation, pas la version du serveur.
 #
-# La build applique install/vibecast/vibecast-dmr.patch : app Default
-# Media Receiver (CC1AD845) absente d'upstream, qui donne le Cast aux
-# apps tierces (podcasts, Home Assistant…). La version de release
-# (ex. « 0.2.2-dmr14 ») distingue la build patchée du tag amont
+# La build applique la série install/vibecast/patches-v2/ (cf. README du
+# dossier) : app Default Media Receiver (CC1AD845) absente d'upstream,
+# qui donne le Cast aux apps tierces (podcasts, Home Assistant…).
+# La version de release
+# (ex. « 0.2.2-dmrN ») distingue la build patchée du tag amont
 # (« upstream_version », ex. « 0.2.2 »).
 #
 # glibc : le runner Ubuntu 24.04 fournit glibc 2.39, Trixie en a 2.41
@@ -30,9 +31,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version de la release (ex. 0.2.2-dmr14)"
+        description: "Version de la release (ex. 0.2.2-dmrN)"
         required: true
-        default: "0.2.2-dmr14"
+        default: "0.2.2-dmr15"
       upstream_version:
         description: "Tag amont vibecast à compiler (ex. 0.2.2)"
         required: true
@@ -90,10 +91,10 @@ jobs:
           triple_up="$(echo '${{ matrix.target }}' | tr 'a-z-' 'A-Z_')"
           echo "CARGO_TARGET_${triple_up}_LINKER=${{ matrix.gcc }}-gcc" >> "$GITHUB_ENV"
 
-      - name: Sources vibecast v${{ inputs.upstream_version || '0.2.2' }}
+      - name: Sources vibecast v${{ inputs.upstream_version }}
         run: |
           rm -rf /tmp/vibecast
-          git clone --branch v${{ inputs.upstream_version || '0.2.2' }} --depth 1 \
+          git clone --branch v${{ inputs.upstream_version }} --depth 1 \
             https://github.com/emilsvennesson/vibecast.git /tmp/vibecast
 
       # Patchs PiOndes : série thématique (cf. install/vibecast/
@@ -105,7 +106,7 @@ jobs:
       - name: Série de patchs PiOndes
         run: |
           set -e
-          for patch in "${GITHUB_WORKSPACE}"/install/vibecast/patches/*.patch; do
+          for patch in "${GITHUB_WORKSPACE}"/install/vibecast/patches-v2/*.patch; do
             echo "-- $(basename "$patch")"
             git -C /tmp/vibecast apply "$patch"
           done
@@ -127,7 +128,7 @@ jobs:
         # --version la révèle et permet aux superviseurs (piondes) de
         # comparer la release attendue avec l'installée.
         env:
-          VIBECAST_BUILD_VERSION: ${{ inputs.version || '0.2.2-dmr14' }}
+          VIBECAST_BUILD_VERSION: ${{ inputs.version }}
         working-directory: /tmp/vibecast
         run: cargo build --release -p vibecast-cli --target ${{ matrix.target }}
 
@@ -143,10 +144,10 @@ jobs:
             strip="${{ matrix.gcc }}-strip"
           fi
           "$strip" "/tmp/vibecast/target/${{ matrix.target }}/release/vibecast"
-          tar -czf "$out/vibecast-${{ inputs.version || '0.2.2-dmr14' }}-${{ matrix.arch }}.tar.gz" \
+          tar -czf "$out/vibecast-${{ inputs.version }}-${{ matrix.arch }}.tar.gz" \
             -C "/tmp/vibecast/target/${{ matrix.target }}/release" vibecast
-          sha256sum "$out/vibecast-${{ inputs.version || '0.2.2-dmr14' }}-${{ matrix.arch }}.tar.gz" \
-            > "$out/vibecast-${{ inputs.version || '0.2.2-dmr14' }}-${{ matrix.arch }}.tar.gz.sha256"
+          sha256sum "$out/vibecast-${{ inputs.version }}-${{ matrix.arch }}.tar.gz" \
+            > "$out/vibecast-${{ inputs.version }}-${{ matrix.arch }}.tar.gz.sha256"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -155,7 +156,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    name: GitHub Release vibecast-v${{ inputs.version || '0.2.2-dmr14' }}
+    name: GitHub Release vibecast-v${{ inputs.version }}
     needs: build
     runs-on: ubuntu-24.04
     permissions:
@@ -172,8 +173,8 @@ jobs:
 
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: vibecast-v${{ inputs.version || '0.2.2-dmr14' }}
-          name: vibecast ${{ inputs.version || '0.2.2-dmr14' }} (récepteur Google Cast)
+          tag_name: vibecast-v${{ inputs.version }}
+          name: vibecast ${{ inputs.version }} (récepteur Google Cast)
           body: |
             vibecast (emilsvennesson/vibecast, MIT) cross-compilé pour
             PiOndes : aarch64, armv7 et x86_64. Installation depuis la vue

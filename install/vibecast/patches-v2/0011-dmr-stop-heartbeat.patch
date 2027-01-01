@@ -1,0 +1,80 @@
+diff --git a/crates/vibecast-core/src/hub.rs b/crates/vibecast-core/src/hub.rs
+index 36d3bd9..ecd86ee 100644
+--- a/crates/vibecast-core/src/hub.rs
++++ b/crates/vibecast-core/src/hub.rs
+@@ -269,6 +270,9 @@ struct Session {
+     coordinator: Coordinator,
+     /// Ordered mailbox for this session's app callbacks (run off the hub task).
+     jobs: mpsc::Sender<AppJob>,
++    /// The session's callback task — aborted if its job queue is too
++    /// full to take the final `Stop` (never leak a stuck app).
++    app_task: tokio::task::JoinHandle<()>,
+     /// [piondes patch] Owning sender of the session, as
+     /// `(connection id, sender id)`: the launcher, transferred on every
+     /// sender CONNECT to the transport (a returning phone re-attaches and
+@@ -698,7 +714,7 @@ impl DeviceHub {
+         // Per-session callback task: app callbacks run here, in order, so a slow
+         // app never blocks the hub mailbox.
+         let (jobs_tx, jobs_rx) = mpsc::channel(32);
+-        tokio::spawn(run_app_session(app.clone(), jobs_rx));
++        let app_task = tokio::spawn(run_app_session(app.clone(), jobs_rx));
+ 
+         let session = Session {
+             app_id: request.app_id.clone(),
+@@ -711,6 +727,7 @@ impl DeviceHub {
+             ctx,
+             coordinator: Coordinator::new(self.volume.clone()),
+             jobs: jobs_tx,
++            app_task,
+             owner: Some((conn_id, source.to_string())),
+             last_conn: conn_id,
+             last_sender: source.to_string(),
+@@ -741,20 +758,42 @@ impl DeviceHub {
+         // job has drained.
+         let ctx = self.callback_context(&session, None);
+         // [piondes patch] non-blocking: a stalled app task must not wedge
+-        // the hub loop.
++        // the hub loop. The final Stop must not be silently dropped
++        // either: if the queue cannot take it, the task is wedged on a
++        // job — abort it so the app's resources are released.
+         if session.jobs.try_send(AppJob::Stop { ctx }).is_err() {
+-            tracing::warn!("app job queue full; dropping Stop job");
++            tracing::warn!(
++                app_key = %session.app_key,
++                "app job queue full; aborting the app task (Stop could not be delivered)"
++            );
++            session.app_task.abort();
+         }
+         self.subscriptions
+             .retain(|(_, _, transport)| transport != session_id);
+     }
+ 
+-    /// Start (or replace) the ten-second reconnect grace for a session whose
+-    /// last sender socket vanished: the timer wakes the hub once, and a
++    /// Start (or replace) the reconnect grace for a session whose last
++    /// sender socket vanished: the timer wakes the hub once, and a
+     /// sender CONNECTing on the transport before expiry cancels it.
++    /// Media apps (podcast/radio players, cf. [`HubConfig::media_app_ids`])
++    /// get the extended grace: their senders routinely come back long
++    /// after a Wi-Fi blip.
+     fn arm_sender_deadline(&mut self, session_id: String) {
+-        tracing::info!(session_id = %session_id, "last sender socket lost; grace started");
+-        let expiry = tokio::time::Instant::now() + self.sender_grace;
++        let is_media = self
++            .sessions
++            .get(&session_id)
++            .is_some_and(|session| self.media_app_ids.contains(&session.app_id));
++        let grace = if is_media {
++            self.media_grace
++        } else {
++            self.sender_grace
++        };
++        tracing::info!(
++            session_id = %session_id,
++            media = is_media,
++            "last sender socket lost; grace started"
++        );
++        let expiry = tokio::time::Instant::now() + grace;
+         self.sender_deadlines.insert(session_id.clone(), expiry);
+         let tx = self.self_tx.clone();
+         tokio::spawn(async move {
