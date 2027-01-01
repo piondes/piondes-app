@@ -1,0 +1,32 @@
+diff --git a/crates/vibecast-cli/src/main.rs b/crates/vibecast-cli/src/main.rs
+index 7d7d5ab..43f92eb 100644
+--- a/crates/vibecast-cli/src/main.rs
++++ b/crates/vibecast-cli/src/main.rs
+@@ -19,6 +19,11 @@ use vibecast_platform::{Config, PlatformInputs};
+ #[derive(Debug, Parser)]
+ #[command(name = "vibecast", about = "A native Google Cast receiver")]
+ struct Args {
++    /// Print the build version and exit. The workflow bakes the release
++    /// tag in via VIBECAST_BUILD_VERSION (falls back to the crate
++    /// version for local builds).
++    #[arg(long, global = true)]
++    version: bool,
+     /// Certificate manifest path (overrides `[device].certs`; relative paths
+     /// resolve from the data dir).
+     #[arg(long, global = true)]
+@@ -98,6 +103,15 @@ fn env_flag(name: &str) -> bool {
+ #[tokio::main]
+ async fn main() -> anyhow::Result<()> {
+     let args = Args::parse();
++    if args.version {
++        // [piondes patch] supervisors (piondes) compare this with the
++        // expected release to auto-update the receiver.
++        println!(
++            "vibecast {}",
++            option_env!("VIBECAST_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
++        );
++        return Ok(());
++    }
+     init_tracing(args.log_level.as_deref());
+     vibecast_platform::install_default_crypto_provider();
+ 

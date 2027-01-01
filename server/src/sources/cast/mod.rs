@@ -34,6 +34,7 @@ use super::{binary_available, SourceKind, SourceStatus};
 use crate::config::Config;
 
 pub mod install;
+use install::VibecastInstallError;
 mod player;
 
 use player::{choose_stream, CastPlayer, PlayerError};
@@ -114,6 +115,11 @@ pub struct CastStatus {
     pub dmr_app_ids: Vec<String>,
     /// L'alias « speaker » est-il annoncé ?
     pub alias_enabled: bool,
+    /// Version du binaire vibecast installé (drapeau --version) ;
+    /// `None` si absent ou d'une build sans le drapeau.
+    pub installed_version: Option<String>,
+    /// Version attendue (constante VIBECAST_VERSION, release publiée).
+    pub expected_version: String,
     /// Session en cours (média en lecture ou en pause).
     pub session: Option<CastSession>,
     /// Nom annoncé sur le réseau (configuration ou hostname).
@@ -472,11 +478,56 @@ impl CastManager {
         Ok(self.certs_state())
     }
 
+    /// Compare le binaire installé à la version attendue et installe
+    /// la release épinglée s'ils diffèrent (`--version` manquant = pas
+    /// à jour). Met à jour `vibecast_path` et persiste la config, comme
+    /// le bouton d'installation de la vue Cast.
+    async fn ensure_current_vibecast(self: &Arc<Self>) -> Result<(), VibecastInstallError> {
+        if !self.config.read().await.cast_enabled {
+            return Ok(());
+        }
+        let binary = self.config.read().await.vibecast_path.clone();
+        if !binary_available(&binary) {
+            // Absent : le bouton d'installation de la vue reste le
+            // chemin explicite — rien à mettre à jour.
+            return Ok(());
+        }
+        let expected = install::VIBECAST_VERSION;
+        if install::installed_version(&binary).await.as_deref() == Some(expected) {
+            return Ok(());
+        }
+        let installed = install::installed_version(&binary)
+            .await
+            .unwrap_or_else(|| String::from("inconnue"));
+        tracing::info!(expected, %installed, "Cast : vibecast obsolète — mise à jour automatique");
+        let http = reqwest::Client::new();
+        let path = install::install(&http).await?;
+        let config_path = self.config_path.clone();
+        {
+            let mut config = self.config.write().await;
+            if config.vibecast_path != path.to_string_lossy() {
+                config.vibecast_path = path.to_string_lossy().to_string();
+                let _ = config.save(&config_path);
+            }
+        }
+        let _ = self.events.send(crate::api::ws::Event::SourceChanged);
+        Ok(())
+    }
+
     /// Boucle de surveillance : maintient le daemon vivant tant que la
     /// source est activée, et connecte le pont joueur dès que le daemon
     /// écoute (reconnexion automatique, y compris après un crash du
     /// daemon relayé par le superviseur).
     pub async fn watch(self: Arc<Self>) {
+        // Mise à jour automatique : si le binaire installé n'est pas la
+        // version attendue (absente du drapeau --version = build
+        // ancienne), la release épinglée est téléchargée et installée
+        // AVANT le premier lancement du daemon — au prochain démarrage
+        // du serveur. Échec réseau : simple avertissement, l'ancien
+        // binaire continue de servir.
+        if let Err(err) = self.ensure_current_vibecast().await {
+            tracing::warn!(error = %err, "Cast : mise à jour automatique de vibecast impossible");
+        }
         self.spawn_volume_applier().await;
         let mut interval = tokio::time::interval(Duration::from_secs(2));
         loop {
@@ -982,6 +1033,11 @@ impl CastManager {
         let alias_enabled = config.cast_alias_enabled;
         drop(config);
         let available = binary_available(&binary);
+        let installed_version = if available {
+            install::installed_version(&binary).await
+        } else {
+            None
+        };
         let running = self.daemon.running().await;
         let connected = self.connected.load(Ordering::Relaxed);
         let certs = self.certs_state();
@@ -1024,6 +1080,8 @@ impl CastManager {
             media_grace_secs,
             dmr_app_ids,
             alias_enabled,
+            installed_version,
+            expected_version: install::VIBECAST_VERSION.to_string(),
             session,
             device_name,
             detail,
@@ -1282,7 +1340,17 @@ mod tests {
         let script = dir.join("fake-vibecast.sh");
         std::fs::write(
             &script,
-            format!("#!/bin/sh\necho spawn >> {counter:?}\nsleep 30\n"),
+            format!(
+                "#!/bin/sh\n\
+                 if [ \"$1\" = \"--version\" ]; then\n\
+                 \techo \"vibecast {version}\"\n\
+                 \texit 0\n\
+                 fi\n\
+                 echo spawn >> {counter:?}\n\
+                 sleep 30\n",
+                version = super::install::VIBECAST_VERSION,
+                counter = counter,
+            ),
         )
         .unwrap();
         #[cfg(unix)]

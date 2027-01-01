@@ -17,6 +17,9 @@ const error = ref<string | null>(null)
 const pending = ref(false)
 const installing = ref(false)
 const deviceName = ref('')
+const versionOutdated = computed(
+  () => !!status.value?.installed_version && status.value.installed_version !== status.value.expected_version,
+)
 const senderGrace = ref(10)
 const mediaGrace = ref(120)
 const dmrIds = ref('')
@@ -226,6 +229,20 @@ function formatSeconds(value: number | null): string {
       </p>
       <p v-if="status.enabled" class="mt-1 text-xs text-slate-500">
         {{ t('cast.announcedAs') }} « {{ status.device_name }} »
+      </p>
+      <p
+        v-if="status.installed_version"
+        class="mt-1 text-xs"
+        :class="versionOutdated ? 'text-amber-400' : 'text-slate-500'"
+      >
+        {{
+          versionOutdated
+            ? t('cast.version.outdated', { installed: status.installed_version, expected: status.expected_version })
+            : t('cast.version.current', { version: status.installed_version })
+        }}
+      </p>
+      <p v-if="versionOutdated" class="mt-1 text-xs text-slate-500">
+        {{ t('cast.version.hint') }}
       </p>
     </div>
 

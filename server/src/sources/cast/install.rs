@@ -43,15 +43,15 @@ const RELEASE_BASE: &str = "https://github.com/piondes/piondes-app/releases/down
 pub const VIBECAST_SHA256: &[(&str, &str)] = &[
     (
         "aarch64",
-        "b933cd8e89dab7b82c9219ca0249210fee6008939bc9182dbf2ae9ee0a27fe32",
+        "74ae3fd1e94945c5f534058a6249166709d70308d0b4a93abfc7225cbad0b093",
     ),
     (
         "armv7",
-        "e99c379d8ea2634699a1cf3ed5fde19f634828277ab788b8d9ccb81015987391",
+        "e80310dfd9de02e61ffe9af13f734e094b789083f316e1688abf842bed92f4b0",
     ),
     (
         "x86_64",
-        "2ff5af838a3902898b9545f2a45622c4770b410f435cafba5d30194c162bd65b",
+        "3adf523a8456b0ab27e320edda4b472ec88d2aaf57d5b6199d52da7c1de39d49",
     ),
 ];
 
@@ -249,6 +249,41 @@ pub async fn install_from(
     place_binary(&binary)
 }
 
+/// Extrait la version d'une ligne « vibecast X » imprimée par le
+/// drapeau `--version` (patch 0018). Fonction pure : `None` si la
+/// ligne n'a pas la forme attendue.
+pub fn parse_version_line(line: &str) -> Option<String> {
+    let mut token = line.split_whitespace().last()?.trim();
+    // « vibecast 0.2.2-dmr14 » (prise en charge des variantes de préfixe)
+    if let Some(stripped) = token.strip_prefix('v') {
+        if stripped.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            token = stripped;
+        }
+    }
+    if token.chars().any(|c| c.is_ascii_digit()) {
+        Some(token.to_string())
+    } else {
+        None
+    }
+}
+
+/// Version du binaire installé (`--version`), ou `None` si le binaire
+/// est absent, non exécutable, ou d'une build sans le drapeau (ce qui
+/// se lit comme « pas à jour »).
+pub async fn installed_version(binary: &str) -> Option<String> {
+    let output = tokio::process::Command::new(binary)
+        .arg("--version")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .await
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_version_line(&String::from_utf8_lossy(&output.stdout))
+}
+
 /// Télécharge et installe vibecast pour l'architecture courante.
 pub async fn install(http: &reqwest::Client) -> Result<PathBuf, VibecastInstallError> {
     let url = archive_url_for(std::env::consts::ARCH)?;
@@ -258,6 +293,27 @@ pub async fn install(http: &reqwest::Client) -> Result<PathBuf, VibecastInstallE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_version_line_extrait_la_version() {
+        assert_eq!(
+            parse_version_line("vibecast 0.2.2-dmr14"),
+            Some(String::from("0.2.2-dmr14"))
+        );
+        assert_eq!(
+            parse_version_line("vibecast 0.2.2"),
+            Some(String::from("0.2.2"))
+        );
+        assert_eq!(
+            parse_version_line("vibecast v1.2.3\n"),
+            Some(String::from("1.2.3"))
+        );
+        // Le drapeau échoue sur les builds anciennes : pas de ligne
+        // exploitable.
+        assert_eq!(parse_version_line("error: unexpected argument"), None);
+        assert_eq!(parse_version_line(""), None);
+        assert_eq!(parse_version_line("vibecast"), None);
+    }
 
     fn make_tarball(members: &[(&str, &[u8])]) -> Vec<u8> {
         let mut builder = tar::Builder::new(Vec::new());

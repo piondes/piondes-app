@@ -100,6 +100,33 @@ export default {
     certsExpired: 'Le certificat de device est expiré : les apps refuseront l’appareil. Renouvelez le bundle.',
     announcedAs: 'Annoncé sur le réseau comme',
     stop: 'Arrêter',
+    disabled: 'Source Cast désactivée.',
+    devices: {
+      title: 'Appareils annoncés sur le réseau',
+      detail:
+        'PiOndes se rend visible sous deux profils : les deux pointent sur le même récepteur, seule la classe d’appareil diffère (certaines applications filtrent). « {name} » ci-dessous est le nom de la machine si aucun nom n’est configuré.',
+      host: 'nom de la machine',
+      primary: '« {name} » — profil enceinte audio : YouTube Music, Podcast Addict, envois depuis Chrome.',
+      alias:
+        '« {name} speaker » — profil complet : les applications qui ignorent les enceintes audio-only (Radio France) le listent.',
+    },
+    advanced: {
+      title: 'Réglages avancés',
+      hint: 'Réglages du récepteur (grâces de reconnexion, apps DMR, alias). Un redémarrage du daemon peut s’ensuivre.',
+      alias: 'Annoncer aussi le profil « speaker »',
+      aliasHint:
+        'Profil complet (vidéo) publié en parallèle du profil principal : requis par les applications qui filtrent la classe enceinte (Radio France).',
+      senderGrace: 'Grâce sender (s)',
+      mediaGrace: 'Grâce apps média (s)',
+      dmrIds: 'Ids d’apps DMR supplémentaires (hex 8, séparés par des virgules)',
+      dmrIdsPlaceholder: '(ex. 0A236DD3, 7A6D1924)',
+      idError: 'Ids invalides : huit caractères hexadécimaux majuscules chacun.',
+    },
+    version: {
+      current: 'vibecast {version} — à jour',
+      outdated: 'vibecast {installed} installé — {expected} attendu',
+      hint: 'La mise à jour est automatique au prochain démarrage du serveur ; le bouton d’installation ci-dessous l’applique immédiatement.',
+    },
     certs: {
       title: 'Certificats de device',
       missing: 'Aucun certs.json importé — l’authentification Google Cast le requiert (cf. CAST_CERTS.md dans le dépôt).',
