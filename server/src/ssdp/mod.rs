@@ -75,6 +75,20 @@ enum Command {
 #[derive(Clone)]
 pub(crate) struct SsdpHandle {
     tx: tokio::sync::mpsc::Sender<Command>,
+    /// Santé du service : vraie dès que la socket 1900 est liée (la
+    /// découverte vit), fausse tant que le port est tenu par un
+    /// autre service (reprise 5 s puis 30 s — exposée par les
+    /// statuts : l'utilisateur voit la dégradation).
+    healthy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl SsdpHandle {
+    /// La socket SSDP 1900 est-elle liée ? (faux = découverte
+    /// dégradée, reprise en cours — pas un crash, pas de boucle
+    /// serrée.)
+    pub(crate) fn healthy(&self) -> bool {
+        self.healthy.load(std::sync::atomic::Ordering::Relaxed)
+    }
 }
 
 impl SsdpHandle {
@@ -97,8 +111,9 @@ impl SsdpHandle {
 /// d'annonce. Les annonceurs s'enregistrent via la poignée.
 pub(crate) fn spawn() -> SsdpHandle {
     let (tx, rx) = tokio::sync::mpsc::channel(16);
-    tokio::spawn(service_loop(rx));
-    SsdpHandle { tx }
+    let healthy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    tokio::spawn(service_loop(rx, std::sync::Arc::clone(&healthy)));
+    SsdpHandle { tx, healthy }
 }
 
 /// « Connecte » un UDP vers une adresse publique : révèle l'IP source
@@ -202,7 +217,10 @@ fn try_setup_socket(mcast: &Ipv4Addr) -> Result<tokio::net::UdpSocket, std::io::
 /// Boucle du service : socket (reprise indéfinie 5 s puis 30 s —
 /// comportement historique FSAPI), cycle alive (IP recalculée à
 /// chaque cycle), dispatch des M-SEARCH par annonceur.
-async fn service_loop(mut rx: tokio::sync::mpsc::Receiver<Command>) {
+async fn service_loop(
+    mut rx: tokio::sync::mpsc::Receiver<Command>,
+    healthy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
     let socket = loop {
         let setup = try_setup_socket(&MULTICAST_ADDR);
         match setup {
@@ -212,6 +230,7 @@ async fn service_loop(mut rx: tokio::sync::mpsc::Receiver<Command>) {
                     error = %err,
                     "SSDP : socket indisponible (port 1900 occupé par l'ancien processus ?), nouvel essai"
                 );
+                healthy.store(false, std::sync::atomic::Ordering::Relaxed);
                 tokio::time::sleep(Duration::from_secs(5)).await;
                 let setup = try_setup_socket(&MULTICAST_ADDR);
                 match setup {
@@ -228,6 +247,7 @@ async fn service_loop(mut rx: tokio::sync::mpsc::Receiver<Command>) {
             }
         }
     };
+    healthy.store(true, std::sync::atomic::Ordering::Relaxed);
     let socket = Arc::new(socket);
     let alive_socket = match tokio::net::UdpSocket::bind("0.0.0.0:0").await {
         Ok(socket) => socket,

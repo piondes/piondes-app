@@ -166,6 +166,8 @@ export default {
     stop: 'Arrêter',
     portBusy:
       'Le port {port} du rendu est occupé par un autre service : le rendu n’est pas joignable. Libérez le port ou changez-le dans la configuration.',
+    ssdpDegraded:
+      'Découverte dégradée : le port UDP 1900 (SSDP) est tenu par un autre service. Le rendu reste pilotable en direct mais les applications ne le découvrent pas.',
     listeningOn: 'à l’écoute sur le port {port}',
     announcedAs: 'Annoncé sur le réseau comme',
     subscribers:

@@ -132,6 +132,10 @@ pub struct UpnpStatus {
     /// Le port HTTP du renderer est occupé par un autre service :
     /// le renderer n'est pas joignable (message explicite de l'IHM).
     pub port_busy: bool,
+    /// Le service SSDP partagé a-t-il la main sur le port 1900 ?
+    /// (faux = découverte dégradée, reprise en cours — le renderer
+    /// reste pilotable en direct.)
+    pub ssdp_healthy: bool,
 }
 
 /// Volume du renderer : volume global PiOndes (décision D9), même
@@ -626,6 +630,7 @@ impl UpnpManager {
             error: inner.error.clone(),
             subscribers: self.eventing.subscriber_count().await,
             port_busy: inner.port_busy,
+            ssdp_healthy: self.ssdp.healthy(),
         }
     }
 }

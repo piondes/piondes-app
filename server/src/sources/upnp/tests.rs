@@ -1062,3 +1062,210 @@ async fn set_uri_didl_sans_artiste_decode_le_titre() {
     let position = manager.avt_get_position_info().await.unwrap();
     assert!(position.contains("La bagarre"), "{position}");
 }
+
+// ---------------------------------------------------------------------------
+// U5 : intégration avec un vrai mpv (ignoré proprement s'il est absent
+// du PATH — la CI n'en a pas). Le flux est servi par le test en HTTP
+// local ; la sortie audio est détournée (--ao=null) pour ne rien jouer.
+
+/// Premier `mpv` du PATH, s'il existe.
+fn mpv_binary() -> Option<std::path::PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join("mpv"))
+        .find(|candidate| candidate.is_file())
+}
+
+/// WAV silencieux PCM 16 bits stéréo 44,1 kHz de `seconds` secondes.
+fn wav_bytes(seconds: u32) -> Vec<u8> {
+    let sample_rate = 44_100u32;
+    let channels = 2u16;
+    let data_len = seconds * sample_rate * channels as u32 * 2;
+    let mut out = Vec::with_capacity(44 + data_len as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&channels.to_le_bytes());
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&(sample_rate * channels as u32 * 2).to_le_bytes());
+    out.extend_from_slice(&(channels * 2).to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    out.resize(44 + data_len as usize, 0);
+    out
+}
+
+/// Serveur HTTP local : sert `content` à chaque connexion (mpv peut
+/// se reconnecter, ré-émettre des requêtes de progression…).
+async fn serve_locally(content: Vec<u8>) -> std::net::SocketAddr {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let content = content.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let _ =
+                    tokio::time::timeout(std::time::Duration::from_secs(1), stream.read(&mut buf))
+                        .await;
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    content.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(&content).await;
+            });
+        }
+    });
+    addr
+}
+
+/// mpv réel : Play sur un flux HTTP local → position observée qui
+/// avance, Seek absolu qui répond, durée observée du WAV, Stop.
+#[tokio::test]
+async fn mpv_reel_lecture_seek_arret_sur_flux_http() {
+    let Some(mpv) = mpv_binary() else {
+        eprintln!("mpv absent du PATH : test d'intégration ignoré");
+        return;
+    };
+    let addr = serve_locally(wav_bytes(4)).await;
+    let socket = crate::sources::mpv_ipc::test_support::temp_socket("upnp-reel");
+    let _ = std::fs::remove_file(&socket);
+    let mut args = super::player::mpv_args(&socket, &format!("http://{addr}/tone.wav"), 0.0);
+    args.push("--ao=null".into());
+    args.push("--vo=null".into());
+    let mut child = std::process::Command::new(&mpv)
+        .args(&args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let channel = wait_for_channel(&socket).await;
+    channel
+        .observe_properties_list(&crate::sources::mpv_ipc::UPNP_OBSERVED)
+        .await;
+    // La position avance (mpv décode le WAV servi en local).
+    let mut position = None;
+    for _ in 0..80 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        position = channel.observed(|state| state.position);
+        if position.is_some_and(|p| p > 0.3) {
+            break;
+        }
+    }
+    assert!(position.is_some_and(|p| p > 0.3), "la lecture démarre");
+    // Durée observée : celle du WAV.
+    for _ in 0..40 {
+        if channel.observed(|state| state.duration).is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(channel.observed(|state| state.duration), Some(4.0));
+    // Seek absolu : commande acceptée, position recentrée.
+    channel
+        .command(vec!["seek".into(), 1.0.into(), "absolute".into()])
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    let after = channel.observed(|state| state.position).unwrap_or(0.0);
+    assert!(
+        (0.8..=1.6).contains(&after),
+        "seek absolu respecté (position {after})"
+    );
+    // Arrêt : mpv meurt, la socket disparaît avec lui (le lecteur
+    // retire le fichier à l'arrêt — vérifié via le retrait du test).
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_file(&socket);
+}
+
+/// mpv réel, barrière de sécurité (U2, vérification E2E U5) : une
+/// playlist **distante** (HTTP) qui vise un fichier local
+/// `file:///…` n'est PAS suivie — mpv refuse les entrées locales
+/// d'une playlist réseau (unsafe playlist). Le piège est un vrai
+/// WAV : s'il était joué, la durée observée serait 2 s.
+#[tokio::test]
+async fn mpv_reel_refuse_une_playlist_distante_vers_file() {
+    let Some(mpv) = mpv_binary() else {
+        eprintln!("mpv absent du PATH : test d'intégration ignoré");
+        return;
+    };
+    // Le piège : un WAV local bien réel, référencé par la playlist.
+    let trap_dir = std::env::temp_dir().join(format!("piondes-upnp-trap-{}", std::process::id()));
+    std::fs::create_dir_all(&trap_dir).unwrap();
+    let trap = trap_dir.join("piege.wav");
+    std::fs::write(&trap, wav_bytes(2)).unwrap();
+    let playlist = format!("#EXTM3U\nfile://{}\n", trap.display());
+    let addr = serve_locally(playlist.into_bytes()).await;
+
+    let socket = crate::sources::mpv_ipc::test_support::temp_socket("upnp-piege");
+    let _ = std::fs::remove_file(&socket);
+    let mut args = super::player::mpv_args(&socket, &format!("http://{addr}/liste.m3u"), 0.0);
+    args.push("--ao=null".into());
+    args.push("--vo=null".into());
+    let mut child = std::process::Command::new(&mpv)
+        .args(&args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // Deux issues prouvent que le piège n'est pas joué :
+    // - mpv sort vite : aucune entrée valide n'a été chargée (un
+    //   piège joué tiendrait 2 s avec --keep-open, la lecture
+    //   visible sur le canal IPC) ;
+    // - mpv vit mais le canal IPC n'observe ni durée ni position.
+    let mut refused = false;
+    for _ in 0..70 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            refused = true;
+            break;
+        }
+    }
+    if !refused {
+        // mpv vit : s'il avait joué le piège (2 s), la lecture serait
+        // observable — position/durée non nulles.
+        if let Ok(channel) = crate::sources::mpv_ipc::PlayerChannel::open(&socket).await {
+            channel
+                .observe_properties_list(&crate::sources::mpv_ipc::UPNP_OBSERVED)
+                .await;
+            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+            let duration = channel.observed(|state| state.duration);
+            assert_ne!(
+                duration,
+                Some(2.0),
+                "la playlist distante a suivi file:/// — le piège a été joué !"
+            );
+            let position = channel.observed(|state| state.position);
+            assert!(
+                position.is_none(),
+                "aucun média local ne démarre via la playlist piégée"
+            );
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_file(&socket);
+    let _ = std::fs::remove_dir_all(&trap_dir);
+}
+
+/// Attend la socket IPC de mpv (borné à 5 s) et ouvre le canal.
+async fn wait_for_channel(socket: &std::path::Path) -> crate::sources::mpv_ipc::PlayerChannel {
+    for _ in 0..50 {
+        if socket.exists() {
+            if let Ok(channel) = crate::sources::mpv_ipc::PlayerChannel::open(socket).await {
+                return channel;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("mpv n'a pas ouvert sa socket IPC");
+}
