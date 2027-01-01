@@ -1166,3 +1166,47 @@ Tests : `update_decision_couvre_tous_les_cas`,
 - **F6.3.6** : `plans/CAST_REVIEW_FIXES_PLAN.md` — cases F0-F5
   cochées, F2.7 « refusé (décision mainteneur) », F5.5 « en attente
   d'accord », renvoi vers `plans/CAST_F6_PLAN.md` et cette section.
+
+## §31. Régression 0.7.22 : LOAD_FAILED (F6.1.6) — constat, A/B, correctif (1er janv.)
+
+**Symptôme** (mainteneur, YTM uniquement, « parfois ») : la piste va
+directement à sa fin puis s'arrête ; rechargement de la même piste
+sans son ; piste suivante manuelle OK. Pas reproduit avec Radio
+France/podcasts. Impression (non confirmée) d'une corrélation avec
+le profil choisi (« speaker » vs primaire) — impossible côté
+piondes/vibecast : l'alias publie le même device id, mêmes
+capacités, même certificat (patch 0017) ; si l'effet existe, il
+est côté app.
+
+**Diff comportemental exact 0.7.21 → 0.7.22** (chemin de lecture,
+hors tests) : (1) verrou de lancement dans `CastPlayer::play`
+(F6.1.3) ; (2) re-test de génération post-`play()` avec retour
+anticipé (F6.1.3) ; (3) rapport `error LOAD_FAILED` au sender sur
+échec de lancement (F6.1.6). Les branches IDLE/eof de
+`report_tick`, le parking pause/seek et le stop-au-préchauffage
+sont identiques entre les deux versions.
+
+**A/B terrain** (vibecast 0.2.2-dmr15 partout) :
+- Cuisine .38 : 0.7.21 → aucun problème ; 0.7.22 → bug.
+- Salon (moodesalon) : build 0.7.22 **sans F6.1.6** (branche
+  `diag/cast-no-loadfailed`, sha256 3d3080fba0144445…) → « tout se
+  passe bien » (mainteneur).
+- Verdict : F6.1.6 est la cause.
+
+**Mécanisme** : tout échec de `play()` — même transitoire (socket
+IPC > 5 s, URL googlevideo refusée) — partait en LOAD_FAILED ; YTM
+marque la piste finie et l'expérience casse. Avant F6, l'échec
+était silencieux (clear_session seule) et le sender gardait son
+état.
+
+**Correctif** (PR « retirer le rapport LOAD_FAILED ») : retour au
+comportement silencieux — échec journalisé en WARN, session
+libérée, rien d'envoyé au sender. G3 (PLAYING éternel si mpv ne
+démarre pas) redevient une limite assumée ; toute reprise doit
+éviter d'émettre un `error` sur un échec possiblement transitoire.
+
+**Leçon** : les correctifs d'un plan de revue peuvent créer des
+régressions de protocole invisibles aux tests (le pont mocké ne
+voit pas comment un sender réel réagit à un message légal) —
+valider sur le terrain avant release, et privilégier le silence
+sur les erreurs dont la permanence n'est pas prouvée.
