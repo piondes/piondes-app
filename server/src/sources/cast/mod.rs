@@ -160,11 +160,6 @@ pub struct CastManager {
     /// Identifiant de session pour lequel un rapport IDLE est dû
     /// (arrêt demandé hors du pont : exclusivité, veille UNDOK).
     pending_idle: Mutex<Option<String>>,
-    /// Échec de lancement à rapporter au sender au prochain tick
-    /// (G3/F6.1.6) : (sessionId, message) — le handler a déjà répondu
-    /// PLAYING, le sender doit voir LOAD_FAILED au lieu d'un PLAYING
-    /// éternel.
-    pending_error: Mutex<Option<(String, String)>>,
     /// Génération du dernier `load` reçu (commence à 1) : chaque
     /// tâche de lecture/préchauffage capture sa génération et n'agit
     /// que si elle est encore la dernière. Le sessionId Cast est
@@ -289,7 +284,6 @@ impl CastManager {
             last_daemon_spawn: Mutex::new(Instant::now() - Duration::from_secs(10)),
             spawn_backoff: Mutex::new(SPAWN_BACKOFF_MIN),
             pending_idle: Mutex::new(None),
-            pending_error: Mutex::new(None),
             load_generation: AtomicU64::new(0),
             pending_load_generation: AtomicU64::new(0),
             #[cfg(test)]
@@ -1179,15 +1173,13 @@ impl CastManager {
                                 {
                                     manager.pending_load_generation.store(0, Ordering::Relaxed);
                                 }
-                                // G3/F6.1.6 : le handler a déjà répondu
-                                // PLAYING — mémoriser l'échec pour que le
-                                // prochain tick envoie LOAD_FAILED au
-                                // sender, au lieu d'un PLAYING éternel.
-                                let session_id = manager.session.lock().await.session_id.clone();
-                                if let Some(session_id) = session_id {
-                                    *manager.pending_error.lock().await =
-                                        Some((session_id, err.to_string()));
-                                }
+                                // DIAG 0.7.22-noF6.1.6 : plus de
+                                // rapport LOAD_FAILED (G3/F6.1.6 retiré
+                                // — soupçon de régression YTM : le sender
+                                // sautait à la piste suivante sur un
+                                // échec même transitoire). L'échec reste
+                                // journalisé (warn), la session est
+                                // libérée, sans erreur envoyée.
                                 manager.clear_session().await;
                                 let _ = manager.events.send(crate::api::ws::Event::SourceChanged);
                                 return;
@@ -1329,14 +1321,10 @@ impl CastManager {
         self: &Arc<Self>,
         sink: &mut (impl SinkExt<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin),
     ) {
-        // Échec de lancement (G3/F6.1.6) : le handler a déjà répondu
-        // PLAYING — le sender doit voir LOAD_FAILED au lieu d'un
-        // PLAYING éternel.
-        if let Some((session_id, message)) = self.pending_error.lock().await.take() {
-            let _ = send_error(sink, &session_id, "LOAD_FAILED", &message).await;
-            let _ = self.events.send(crate::api::ws::Event::SourceChanged);
-            return;
-        }
+        // DIAG 0.7.22-noF6.1.6 : le rapport LOAD_FAILED (G3/F6.1.6)
+        // est retiré — soupçon de régression YTM (le sender sautait à
+        // la piste suivante sur un échec de lancement même
+        // transitoire, cf. section précédente).
         // Arrêt demandé hors du pont (exclusivité, veille) : le
         // rapport IDLE est dû pour la session enregistrée.
         if let Some(session_id) = self.pending_idle.lock().await.take() {
@@ -1892,56 +1880,6 @@ mod tests {
         let recorded = recorded.lock().unwrap_or_else(|e| e.into_inner()).clone();
         assert!(recorded.is_empty(), "lancement après apply : {recorded:?}");
         assert_eq!(manager.pending_load_generation.load(Ordering::Relaxed), 0);
-    }
-
-    /// G3 (F6.1.6) : échec de lancement sur le chemin immédiat — le
-    /// handler a déjà répondu PLAYING, le prochain tick doit envoyer
-    /// LOAD_FAILED au sender pour le bon sessionId, pas un PLAYING
-    /// éternel.
-    #[tokio::test]
-    async fn echec_de_lancement_rapporte_load_failed_au_sender() {
-        let (manager, _release) = bridged_player_manager("g3-load-failed").await;
-        manager
-            .player
-            .set_test_launcher(std::sync::Arc::new(|| {
-                Box::pin(async { Err(PlayerError::Spawn("mpv introuvable".into())) })
-            }))
-            .await;
-        let mut sink = RecordingSink::default();
-        manager
-            .handle_bridge_message(&mut sink, &load_message("https://stream.example/a.mp3"))
-            .await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(manager.session.lock().await.session_id.is_none());
-        assert!(
-            manager.pending_error.lock().await.is_some(),
-            "l'échec doit être mémorisé pour le tick"
-        );
-        let mut tick_sink = RecordingSink::default();
-        manager.report_tick(&mut tick_sink).await;
-        assert_eq!(
-            tick_sink.sent.len(),
-            1,
-            "un seul rapport : {:?}",
-            tick_sink.sent
-        );
-        let report = tick_sink.sent[0].as_str();
-        assert!(
-            report.contains("\"LOAD_FAILED\""),
-            "code attendu : {report}"
-        );
-        assert!(
-            report.contains("session-constante"),
-            "sessionId attendu : {report}"
-        );
-        // L'erreur est consommée : pas de double rapport.
-        let mut tick2 = RecordingSink::default();
-        manager.report_tick(&mut tick2).await;
-        assert!(
-            tick2.sent.is_empty(),
-            "l'erreur doit être consommée : {:?}",
-            tick2.sent
-        );
     }
 
     /// Binaire factice exécutable (G4/F6.2.1) : présent sur le
