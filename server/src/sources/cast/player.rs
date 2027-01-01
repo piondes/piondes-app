@@ -502,9 +502,12 @@ pub fn choose_stream(streams: &[serde_json::Value]) -> Option<(String, Vec<(Stri
 /// `--ytdl=no` neutralise le hook yt-dlp (l'URL vient d'un appareil du
 /// LAN), `--no-config` ignore la config utilisateur, `--audio-display=no`
 /// et `--no-video` garantissent l'audio seul, `--network-timeout` borne
-/// l'ouverture d'un flux mort. Les en-têtes du flux passent par
-/// `--http-header-fields` (un argument par en-tête : pas de découpe par
-/// virgule, les valeurs peuvent en contenir).
+/// l'ouverture d'un flux mort. Les en-têtes du flux passent par un
+/// `--http-header-fields-append=` **par en-tête** : vérifié contre un
+/// vrai mpv (R1), l'option de base `--http-header-fields=` répétée
+/// **remplace** la précédente, la virgule y **découpe** les valeurs,
+/// et l'échappement `%n%` n'y est pas honoré — seul `-append` cumule
+/// et préserve les valeurs telles quelles.
 pub fn mpv_args(
     socket_path: &Path,
     url: &str,
@@ -534,12 +537,14 @@ pub fn mpv_args(
     ];
     for (name, value) in headers {
         // User-Agent a son option dédiée : via --http-header-fields il
-        // doublerait l'agent par défaut de mpv (« libmpv »), que certains
-        // CDN (googlevideo) refusent d'un 403.
+        // doublerait l'agent par défaut de mpv (« libmpv »), que
+        // certains CDN (googlevideo) refusent d'un 403. Les autres
+        // passent par -append : un argument par en-tête, valeurs
+        // (virgules comprises) préservées.
         if name.eq_ignore_ascii_case("user-agent") {
             args.push(format!("--user-agent={value}"));
         } else {
-            args.push(format!("--http-header-fields={name}: {value}"));
+            args.push(format!("--http-header-fields-append={name}: {value}"));
         }
     }
     if let Some(title) = title.filter(|title| !title.is_empty()) {
@@ -604,8 +609,16 @@ mod tests {
         );
         assert!(args.contains(&"--start=42".to_string()));
         assert!(args.contains(&"--force-media-title=Mon titre".to_string()));
-        assert!(args.contains(&"--http-header-fields=Authorization: Bearer abc".to_string()));
-        assert!(args.contains(&"--http-header-fields=X-Extra: a,b".to_string()));
+        // Un -append par en-tête, jamais l'option de base (R1).
+        assert!(args
+            .iter()
+            .any(|arg| arg == "--http-header-fields-append=Authorization: Bearer abc"));
+        assert!(args
+            .iter()
+            .any(|arg| arg == "--http-header-fields-append=X-Extra: a,b"));
+        assert!(!args
+            .iter()
+            .any(|arg| arg.starts_with("--http-header-fields=")));
         // Position courte (< 5 s) : pas de reprise. Titre vide : absent.
         let args = mpv_args(Path::new("/s"), "https://x", 3.0, Some(""), &[]);
         assert!(!args.iter().any(|arg| arg.starts_with("--start=")));
@@ -628,10 +641,13 @@ mod tests {
         );
         assert!(args.contains(&"--user-agent=Mozilla/5.0 (test)".to_string()));
         // Jamais de doublon d'agent via --http-header-fields.
-        assert!(!args
+        assert!(!args.iter().any(
+            |arg| arg.starts_with("--http-header-fields-append=User-Agent")
+                || arg.starts_with("--http-header-fields-append=user-agent")
+        ));
+        assert!(args
             .iter()
-            .any(|arg| arg.starts_with("--http-header-fields=User-Agent")));
-        assert!(args.contains(&"--http-header-fields=Authorization: Bearer abc".to_string()));
+            .any(|arg| arg == "--http-header-fields-append=Authorization: Bearer abc"));
         // Insensible à la casse du nom d'en-tête.
         let args = mpv_args(
             Path::new("/s"),
@@ -641,6 +657,34 @@ mod tests {
             &[("user-agent".to_string(), "PiOndes/1".to_string())],
         );
         assert!(args.contains(&"--user-agent=PiOndes/1".to_string()));
+    }
+
+    /// F1.2 : la syntaxe -append cumule sans découpe, quel que soit
+    /// le contenu des valeurs.
+    #[test]
+    fn mpv_headers_use_one_append_per_header() {
+        // Zéro en-tête : aucun argument.
+        let args = mpv_args(Path::new("/s"), "https://x", 0.0, None, &[]);
+        assert!(!args
+            .iter()
+            .any(|arg| arg.starts_with("--http-header-fields")));
+        // Un en-tête, trois en-têtes, valeurs hostiles (virgule, %, :).
+        let hostile = [
+            ("Authorization".to_string(), "Bearer a,b".to_string()),
+            ("X-Percent".to_string(), "50%25%off".to_string()),
+            ("X-Colon".to_string(), "a:b:c".to_string()),
+        ];
+        let args = mpv_args(Path::new("/s"), "https://x", 0.0, None, &hostile);
+        for (name, value) in &hostile {
+            assert!(args
+                .iter()
+                .any(|arg| arg == &format!("--http-header-fields-append={name}: {value}")));
+        }
+        // Jamais l'option de base, qui remplace la liste au lieu
+        // d'ajouter.
+        assert!(!args
+            .iter()
+            .any(|arg| arg.starts_with("--http-header-fields=")));
     }
 
     #[test]
@@ -801,5 +845,83 @@ mod tests {
         server.abort();
         let _ = tokio::join!(server);
         let _ = std::fs::remove_file(&socket);
+    }
+
+    /// Premier `mpv` du PATH, s'il existe (test d'intégration
+    /// ignorable sur un poste sans mpv).
+    fn mpv_binary() -> Option<PathBuf> {
+        let path = std::env::var_os("PATH")?;
+        std::env::split_paths(&path)
+            .map(|dir| dir.join("mpv"))
+            .find(|candidate| candidate.is_file())
+    }
+
+    /// R1 (test d'intégration) : un vrai mpv doit comprendre TOUS
+    /// les en-têtes produits par `mpv_args`, y compris une valeur
+    /// contenant une virgule. Une option-liste répétée remplace la
+    /// précédente et une virgule découpe la valeur : tant que
+    /// `mpv_args` émet un argument `--http-header-fields` par
+    /// en-tête, ce test échoue pour la bonne raison.
+    #[tokio::test]
+    async fn mpv_headers_survive_real_mpv_parsing() {
+        let Some(mpv) = mpv_binary() else {
+            eprintln!("mpv absent du PATH : test d'intégration ignoré");
+            return;
+        };
+        let socket = temp_socket("headers-live");
+        let _ = std::fs::remove_file(&socket);
+        let headers = vec![
+            ("Authorization".to_string(), "Bearer abc".to_string()),
+            (
+                "Referer".to_string(),
+                "https://radio.example/app".to_string(),
+            ),
+            ("X-Extra".to_string(), "a,b".to_string()),
+        ];
+        // Arguments de production, sans l'URL positionnelle : mpv
+        // reste en idle et n'ouvre aucun flux.
+        let mut args = mpv_args(&socket, "https://x.invalid/stream", 0.0, None, &headers);
+        args.pop();
+        args.push("--idle=yes".into());
+        args.push("--vo=null".into());
+        args.push("--ao=null".into());
+        let mut child = std::process::Command::new(&mpv)
+            .args(&args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        // mpv crée la socket IPC à son démarrage : borné à 5 s.
+        let mut connected = false;
+        for _ in 0..50 {
+            if socket.exists() {
+                connected = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if !connected {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("mpv n'a pas ouvert sa socket IPC");
+        }
+        let channel = PlayerChannel::open(&socket).await.unwrap();
+        let reply = channel
+            .command(vec!["get_property".into(), "http-header-fields".into()])
+            .await
+            .unwrap()
+            .unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_file(&socket);
+        assert_eq!(
+            reply,
+            serde_json::json!([
+                "Authorization: Bearer abc",
+                "Referer: https://radio.example/app",
+                "X-Extra: a,b",
+            ]),
+            "mpv doit recevoir les trois en-têtes intacts, virgule comprise"
+        );
     }
 }
