@@ -339,12 +339,14 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             let multiroom = multiroom.clone();
             let events_apply = events.clone();
             let events_persist = events.clone();
+            let config_apply = config.clone();
             tokio::spawn(crate::audio::debounced_volume_worker(
                 volume_rx,
                 std::time::Duration::from_secs(2),
                 move |percent, muted| {
                     let dsp = dsp.clone();
                     let multiroom = multiroom.clone();
+                    let config = config_apply.clone();
                     let events = events_apply.clone();
                     async move {
                         // Cible = DAC : même résolution que FSAPI/MCP (le
@@ -359,6 +361,17 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                         if let Err(err) = crate::audio::set_mute(muted, sink.as_deref()).await {
                             tracing::warn!(error = %err, "Cast : muet non appliqué");
                         }
+                        // G7/F6.2.5 : config.volume en mémoire et
+                        // ConfigChanged IMMÉDIATEMENT — la persistance
+                        // seule reste regroupée (2 s). Sans cela, la
+                        // boucle apply_configured_volume_at_startup
+                        // (24 tours × 5 s au boot) et l'IHM comparaient
+                        // au volume périmé pendant la fenêtre et
+                        // « corrigeaient » vers l'ancienne valeur.
+                        {
+                            config.write().await.volume = percent;
+                        }
+                        let _ = events.send(crate::api::ws::Event::ConfigChanged);
                         let _ = events.send(crate::api::ws::Event::VolumeChanged);
                     }
                 },

@@ -304,9 +304,10 @@ pub(crate) async fn put_config(
         let mut new_config: Config =
             serde_json::from_value(serde_json::Value::Object(merged.clone()))
                 .map_err(|err| ApiError::Invalid(err.to_string()))?;
-        // Grâces Cast en entiers (R13/F3.4) : vibecast attend des
-        // secondes entières.
-        new_config.normalize_cast_graces();
+        // Réglages Cast normalisés (R13/F3.4 + G6/F6.2.4) : grâces
+        // en entiers, ids d'apps DMR trimés — vibecast attend les
+        // deux, un id avec espaces faisait échouer son lancement.
+        new_config.normalize_cast_settings();
         new_config.validate().map_err(ApiError::Invalid)?;
 
         *config = new_config;
@@ -884,6 +885,54 @@ pub mod tests {
         // Persisté sur disque.
         let reloaded = Config::load(&state.config_path).expect("rechargement du fichier");
         assert_eq!(reloaded.cast_sender_grace_secs, 13.0);
+        let _ = std::fs::remove_file(&state.config_path);
+    }
+
+    /// G6/F6.2.4 : les ids d'apps DMR sont trimés **à l'écriture** —
+    /// `validate` contrôlait la valeur trimée mais `PUT /api/config`
+    /// persistait la valeur brute, que vibecast refusait ensuite au
+    /// lancement (`--dmr-app-ids`).
+    #[tokio::test]
+    async fn put_config_trimme_les_ids_dmr() {
+        let state = test_state();
+        let app = router(state.clone());
+        let response = app
+            .oneshot_put_json(
+                "/api/config",
+                &serde_json::json!({
+                    "cast_dmr_app_ids": ["  ABCDEF12  "],
+                }),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            state.config.read().await.cast_dmr_app_ids,
+            vec![String::from("ABCDEF12")],
+            "la valeur trimée est stockée, pas la brute"
+        );
+        let reloaded = Config::load(&state.config_path).expect("rechargement du fichier");
+        assert_eq!(reloaded.cast_dmr_app_ids, vec![String::from("ABCDEF12")]);
+        let _ = std::fs::remove_file(&state.config_path);
+    }
+
+    /// G6/F6.2.4 : même normalisation côté `PUT /api/cast`.
+    #[tokio::test]
+    async fn cast_settings_trimme_les_ids_dmr() {
+        let state = test_state();
+        let app = router(state.clone());
+        let response = app
+            .oneshot_put_json(
+                "/api/cast",
+                &serde_json::json!({
+                    "dmr_app_ids": [" ABCDEF12 "],
+                }),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            state.config.read().await.cast_dmr_app_ids,
+            vec![String::from("ABCDEF12")]
+        );
         let _ = std::fs::remove_file(&state.config_path);
     }
 

@@ -250,7 +250,26 @@ fn warn_ipc_timeout(socket: &Path) {
 pub struct CastPlayer {
     supervisor: ProcessSupervisor,
     channel: Mutex<Option<PlayerChannel>>,
+    /// Sérialisation des lancements (G2/F6.1.3) : deux `load`
+    /// rapprochés ne doivent jamais être simultanément dans
+    /// `play()` — le `stop()` d'ouverture tuerait le mpv de
+    /// l'autre. La génération est re-testée par l'appelant après
+    /// la prise du verrou. Jamais tenu pendant le préchauffage.
+    launch_lock: tokio::sync::Mutex<()>,
+    /// Seam de test (G8) : lanceur injectable en dessous de
+    /// `play_recorder` pour couvrir la course de lancement sans
+    /// mpv (F6.1.5) — aucun coût en production.
+    #[cfg(test)]
+    test_launcher: tokio::sync::Mutex<Option<TestLauncher>>,
 }
+
+/// Lanceur de test (F6.1.5) : futureBoxée pour rester `dyn`.
+#[cfg(test)]
+pub(crate) type TestLauncher = std::sync::Arc<
+    dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), PlayerError>> + Send>>
+        + Send
+        + Sync,
+>;
 
 impl CastPlayer {
     pub fn new() -> Self {
@@ -260,7 +279,17 @@ impl CastPlayer {
             // la seule façon de voir pourquoi mpv s'arrête.
             supervisor: ProcessSupervisor::new("cast-mpv").with_stderr_trace(),
             channel: Mutex::new(None),
+            launch_lock: tokio::sync::Mutex::new(()),
+            #[cfg(test)]
+            test_launcher: tokio::sync::Mutex::new(None),
         }
+    }
+
+    /// Installe un lanceur de test (F6.1.5) : les `play()` suivants
+    /// l'appellent au lieu de lancer mpv. Aucun effet en production.
+    #[cfg(test)]
+    pub(crate) async fn set_test_launcher(&self, launcher: TestLauncher) {
+        *self.test_launcher.lock().await = Some(launcher);
     }
 
     /// Le lecteur vit-il ?
@@ -278,6 +307,14 @@ impl CastPlayer {
         title: Option<&str>,
         headers: &[(String, String)],
     ) -> Result<(), PlayerError> {
+        // Un seul lancement à la fois (G2/F6.1.3) : le verrou couvre
+        // l'arrêt du lecteur précédent, le spawn et l'attente de la
+        // socket (≤ 5 s) — jamais le préchauffage HTTP.
+        let _guard = self.launch_lock.lock().await;
+        #[cfg(test)]
+        if let Some(launcher) = self.test_launcher.lock().await.clone() {
+            return launcher().await;
+        }
         self.stop().await;
         // Socket IPC hors /tmp : $XDG_RUNTIME_DIR (0700, par utilisateur),
         // repli temporaire si indisponible ou non créable.

@@ -1,9 +1,11 @@
 # PiOndes — vérification de la série de patchs vibecast.
 #
 # Léger et sans compilation (F5.2/R7) : clone le tag amont, applique
-# la série install/vibecast/patches/ dans l'ordre lexical et échoue si
-# un patch ne s'applique pas. Se déclenche à chaque modification du
-# dossier (patchs, README) — le workflow vibecast.yml (release) reste
+# la série de production install/vibecast/patches-v2/ dans l'ordre
+# lexical et échoue si un patch ne s'applique pas. L'archive
+# patches/ (releases ≤ dmr14) n'est plus vérifiée (décision
+# mainteneur, F6.3.2). Se déclenche à chaque modification du dossier
+# (patchs, README) — le workflow vibecast.yml (release) reste
 # manuel.
 #
 # Le tag amont est épinglé ici en doublon volontaire du défaut

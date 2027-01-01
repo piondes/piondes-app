@@ -330,6 +330,97 @@ pub fn is_outdated(installed: Option<&str>, expected: &str) -> bool {
     installed_key < expected_key
 }
 
+/// Décision d'auto-mise-à-jour de vibecast (G4/F6.2.1) — pure,
+/// testée seule : le manager n'a plus qu'à l'exécuter.
+#[derive(Debug, PartialEq, Eq)]
+pub enum UpdateDecision {
+    /// Ne rien télécharger ; la raison (si matière à signaler dans
+    /// le statut `update_note`) explique pourquoi.
+    Skip(Option<String>),
+    /// Installer la release épinglée.
+    Install,
+}
+
+/// Décide de l'auto-mise-à-jour à partir de l'état du binaire
+/// (G4/F6.2.1) :
+/// - absent : le bouton d'installation de la vue reste le chemin
+///   explicite — rien à mettre à jour, rien à signaler ;
+/// - chemin personnalisé (hors `~/.local/bin`) : jamais touché ni
+///   réécrit, l'écart est signalé dans `update_note` ;
+/// - version illisible (sonde `--version` sans réponse) : traitée
+///   comme obsolète (F2.3) ;
+/// - version plus récente que l'épinglée : jamais rétrogradée,
+///   l'écart est signalé.
+pub fn update_decision(
+    available: bool,
+    managed: bool,
+    installed: Option<&str>,
+    expected: &str,
+) -> UpdateDecision {
+    if !available {
+        return UpdateDecision::Skip(None);
+    }
+    if !managed {
+        return UpdateDecision::Skip(Some(String::from(
+            "chemin personnalisé — mise à jour automatique désactivée (bouton d'installation manuel)",
+        )));
+    }
+    match installed {
+        None => UpdateDecision::Install,
+        Some(v) if v == expected => UpdateDecision::Skip(None),
+        Some(v) if !is_outdated(Some(v), expected) => UpdateDecision::Skip(Some(format!(
+            "version installée {v} plus récente que {expected} — laissée en place"
+        ))),
+        Some(_) => UpdateDecision::Install,
+    }
+}
+
+/// Résout un **nom nu** (sans `/`) dans les répertoires donnés :
+/// premier répertoire contenant un fichier exécutable de ce nom
+/// (G4/F6.2.3). Pur : le test passe ses propres répertoires.
+pub fn resolve_in_path(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    for dir in dirs {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Résout `vibecast_path` avant la décision « géré ou personnalisé »
+/// (G4/F6.2.3) : le défaut de configuration est le nom nu
+/// `vibecast`, traité jusqu'ici comme chemin personnalisé — donc
+/// jamais auto-mis-à-jour. Un nom nu est résolu via le `PATH`
+/// (premier répertoire qui le contient) ; un chemin absolu ou
+/// relatif avec `/` est laissé tel quel.
+pub fn resolve_binary_path(binary: &str) -> String {
+    let binary = binary.trim();
+    if binary.contains('/') {
+        return binary.to_string();
+    }
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return binary.to_string();
+    };
+    let dirs: Vec<PathBuf> = std::env::split_paths(&path_var).collect();
+    resolve_in_path(binary, &dirs)
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| binary.to_string())
+}
+
+/// Compare les chemins : après canonicalisation quand les deux
+/// existent (liens, `..`), sinon par chaîne. Deux chemins
+/// **différents** inexistants ne sont PAS identiques (l'ancienne
+/// comparaison `Option == Option` les confondait, G4/F6.2.1).
+/// Appelé via `spawn_blocking` — jamais `block_in_place`, qui
+/// panique sous le runtime `current_thread` des tests.
+pub fn same_path(a: &str, b: &str) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => a == b,
+    }
+}
+
 /// Télécharge et installe vibecast pour l'architecture courante.
 pub async fn install(http: &reqwest::Client) -> Result<PathBuf, VibecastInstallError> {
     let url = archive_url_for(std::env::consts::ARCH)?;
@@ -339,6 +430,70 @@ pub async fn install(http: &reqwest::Client) -> Result<PathBuf, VibecastInstallE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// G4/F6.2.1 : la décision d'auto-mise-à-jour, seule.
+    #[test]
+    fn update_decision_couvre_tous_les_cas() {
+        let expected = "0.2.2-dmr14";
+        // Binaire absent : rien à faire, rien à signaler.
+        assert_eq!(
+            update_decision(false, true, Some(expected), expected),
+            UpdateDecision::Skip(None)
+        );
+        // Chemin personnalisé : jamais touché, écart signalé.
+        let UpdateDecision::Skip(note) = update_decision(true, false, Some(expected), expected)
+        else {
+            panic!("chemin personnalisé : Skip attendu");
+        };
+        assert!(note.unwrap_or_default().contains("personnalisé"));
+        // Version illisible : traitée comme obsolète.
+        assert_eq!(
+            update_decision(true, true, None, expected),
+            UpdateDecision::Install
+        );
+        // Identique : rien à faire.
+        assert_eq!(
+            update_decision(true, true, Some(expected), expected),
+            UpdateDecision::Skip(None)
+        );
+        // Plus ancienne : installer.
+        assert_eq!(
+            update_decision(true, true, Some("0.2.2-dmr9"), expected),
+            UpdateDecision::Install
+        );
+        // Plus récente : jamais rétrogradée, écart signalé.
+        let UpdateDecision::Skip(note) = update_decision(true, true, Some("0.2.2-dmr15"), expected)
+        else {
+            panic!("plus récent : Skip attendu");
+        };
+        assert!(note.unwrap_or_default().contains("plus récente"));
+    }
+
+    /// G4/F6.2.3 : résolution d'un nom nu dans des répertoires.
+    #[test]
+    fn resolve_in_path_trouve_le_premier_repertoire() {
+        let tmp = std::env::temp_dir().join(format!("piondes-resolve-{}", std::process::id()));
+        let a = tmp.join("a");
+        let b = tmp.join("b");
+        let _ = std::fs::create_dir_all(&a);
+        let _ = std::fs::create_dir_all(&b);
+        let bin = b.join("vibecast");
+        std::fs::write(&bin, b"#!/bin/sh\n").ok();
+        let dirs = vec![a.clone(), b.clone()];
+        assert_eq!(resolve_in_path("vibecast", &dirs), Some(bin.clone()));
+        assert_eq!(resolve_in_path("absent", &dirs), None);
+        let _ = std::fs::remove_file(&bin);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Chaînes identiques : même chemin, même si les fichiers
+    /// n'existent pas (la comparaison string évite un faux « géré »
+    /// quand ni l'un ni l'autre n'existe sur le disque).
+    #[test]
+    fn same_path_compare_les_chaines() {
+        assert!(same_path("/tmp/x/vibecast", "/tmp/x/vibecast"));
+        assert!(!same_path("/tmp/a/vibecast", "/tmp/b/vibecast"));
+    }
 
     /// F2.3 : la comparaison ne rétrograde jamais et traite
     /// l'illisible comme obsolète.
