@@ -152,9 +152,15 @@ impl UpnpManager {
         Ok(String::new())
     }
 
-    /// `Pause` : uniquement depuis PLAYING (701 sinon).
+    /// `Pause` : depuis PLAYING ; **idempotent** depuis
+    /// PAUSED_PLAYBACK (des control points renvoient Pause quand
+    /// l'événement d'état n'est pas encore arrivé — gupnp-av-cp).
+    /// 701 depuis les autres états.
     pub(crate) async fn avt_pause(&self) -> Result<String, SoapError> {
         let transport = self.inner.lock().await.transport;
+        if transport == TransportState::PausedPlayback {
+            return Ok(String::new());
+        }
         if transport != TransportState::Playing {
             return Err(SoapError::new(
                 701,

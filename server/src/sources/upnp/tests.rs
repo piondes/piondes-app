@@ -216,13 +216,15 @@ async fn machine_detats_set_play_pause_seek_stop() {
     let status = manager.status().await;
     assert_eq!(status.title.as_deref(), Some("Radio test"));
     assert_eq!(status.transport, "PLAYING");
-    // Pause : PAUSED_PLAYBACK ; pause depuis pause : 701.
+    // Pause : PAUSED_PLAYBACK ; pause depuis pause : idempotent
+    // (des control points renvoient Pause avant que l'événement
+    // d'état arrive — gupnp-av-cp).
     manager.avt_pause().await.unwrap();
     assert_eq!(
         manager.inner.lock().await.transport,
         TransportState::PausedPlayback
     );
-    assert_eq!(manager.avt_pause().await.unwrap_err().code, 701);
+    manager.avt_pause().await.unwrap();
     // Seek REL_TIME.
     let seek_args = HashMap::from([
         (String::from("Unit"), String::from("REL_TIME")),
@@ -594,7 +596,8 @@ type RecordedNotify = Vec<(Option<u64>, String)>;
 
 /// Récepteur NOTIFY local (faux control point) : sert l'URL de
 /// callback sur un port éphémère et enregistre (SEQ, corps).
-async fn notify_sink() -> (std::net::SocketAddr, Arc<std::sync::Mutex<RecordedNotify>>) {
+/// `pub(crate)` : le module `eventing` l'utilise pour ses tests.
+pub(crate) async fn notify_sink() -> (std::net::SocketAddr, Arc<std::sync::Mutex<RecordedNotify>>) {
     let received: Arc<std::sync::Mutex<RecordedNotify>> =
         Arc::new(std::sync::Mutex::new(Vec::new()));
     let received_for_handler = Arc::clone(&received);
@@ -889,6 +892,14 @@ async fn set_plus_play_groupes_en_un_seul_evenement() {
         "un seul NOTIFY pour Set+Play groupés : {sink:?}"
     );
     assert_eq!(sink[0].0, Some(1), "SEQ croît d'un cran par notification");
+    assert!(
+        sink[0].1.starts_with("<?xml"),
+        "corps NOTIFY bien formé : {sink:?}"
+    );
+    assert!(
+        sink[0].1.contains("<LastChange>"),
+        "enveloppe propertyset : {sink:?}"
+    );
     assert!(
         sink[0].1.contains("PLAYING"),
         "le dernier état gagne : {sink:?}"

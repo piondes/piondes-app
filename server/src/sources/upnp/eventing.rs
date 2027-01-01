@@ -173,15 +173,17 @@ impl Eventing {
         });
     }
 
-    /// Publication : la valeur est un instantané complet — le dernier
-    /// gagne ; livraison groupée `COALESCE_WINDOW` après la première.
-    pub(crate) async fn publish(&self, service: Service, body: String) {
+    /// Publication : la valeur est un `LastChange` (événement
+    /// échappé) — le corps NOTIFY (`<e:propertyset>` complet, ce que
+    /// le pair parse) est construit ici ; livraison groupée
+    /// `COALESCE_WINDOW` après la première, le dernier gagne.
+    pub(crate) async fn publish(&self, service: Service, lastchange: String) {
         let mut pending = self.inner.pending.lock().await;
         let entry = pending.entry(service).or_insert(Pending {
             lastchange: None,
             flush_scheduled: false,
         });
-        entry.lastchange = Some(body);
+        entry.lastchange = Some(propertyset(&lastchange));
         if !entry.flush_scheduled {
             entry.flush_scheduled = true;
             let inner = Arc::clone(&self.inner);
@@ -327,8 +329,9 @@ pub(crate) fn parse_timeout(raw: Option<&str>) -> u64 {
 
 /// `LastChange` AVTransport : instantané complet de l'état du
 /// transport. La valeur est un document XML **échappé** pour la
-/// propriété texte `LastChange` (le DIDL l'est deux fois : il vit
-/// dans un attribut du document interne).
+/// propriété texte `LastChange`. `didl` arrive déjà échappé **une
+/// fois** (attribut du document interne — `didl_response`) : il est
+/// inséré tel quel, pas ré-échappé.
 pub(crate) fn lastchange_avt(
     transport: &str,
     status: &str,
@@ -337,9 +340,8 @@ pub(crate) fn lastchange_avt(
     duration: &str,
 ) -> String {
     let event = format!(
-        "<Event xmlns=\"urn:schemas-upnp-org:metadata-1-0/AVT/\"><InstanceID val=\"0\"><TransportState val=\"{transport}\"/><TransportStatus val=\"{status}\"/><CurrentTrackURI val=\"{}\"/><CurrentTrackMetaData val=\"{}\"/><CurrentTrackDuration val=\"{duration}\"/></InstanceID></Event>",
+        "<Event xmlns=\"urn:schemas-upnp-org:metadata-1-0/AVT/\"><InstanceID val=\"0\"><TransportState val=\"{transport}\"/><TransportStatus val=\"{status}\"/><CurrentTrackURI val=\"{}\"/><CurrentTrackMetaData val=\"{didl}\"/><CurrentTrackDuration val=\"{duration}\"/></InstanceID></Event>",
         xml_escape(uri),
-        xml_escape(&xml_escape(didl)),
     );
     xml_escape(&event)
 }
@@ -413,23 +415,25 @@ mod tests {
 
     #[test]
     fn lastchange_avt_est_un_document_echappe_complet() {
+        // `didl` arrive déjà échappé une fois pour l'attribut (sortie
+        // de `didl_response`) : inséré tel quel dans le document.
         let xml = lastchange_avt(
             "PLAYING",
             "OK",
             "http://192.168.1.50/a.mp3",
-            "<DIDL/>",
+            "&lt;DIDL-Lite/&gt;",
             "0:03:21",
         );
         assert!(xml.contains("urn:schemas-upnp-org:metadata-1-0/AVT/"));
         assert!(xml.contains("TransportState val=&quot;PLAYING&quot;"));
         assert!(xml.contains("CurrentTrackURI val=&quot;http://192.168.1.50/a.mp3&quot;"));
-        // Le DIDL interne est échappé deux fois (attribut du document
-        // interne + texte LastChange) : &amp;amp;lt; dans la valeur
-        // finale échappée.
-        assert!(xml.contains("CurrentTrackMetaData val=&quot;&amp;amp;lt;DIDL/&amp;amp;gt;&quot;"));
+        // Le DIDL vit dans un attribut du document interne, puis le
+        // document entier est échappé pour le texte LastChange.
+        assert!(xml.contains("CurrentTrackMetaData val=&quot;&amp;lt;DIDL-Lite/&amp;gt;&quot;"));
         let body = propertyset(&xml);
-        assert!(body.contains("<LastChange>"));
-        assert!(body.contains("xmlns:e=\"urn:schemas-upnp-org:event-1-0\""));
+        assert!(body.starts_with("<?xml"));
+        assert!(body.contains("<LastChange>&lt;Event"));
+        assert!(body.ends_with("</LastChange></e:property></e:propertyset>"));
     }
 
     #[test]
@@ -488,6 +492,43 @@ mod tests {
             eventing.subscriber_count().await,
             0,
             "trois échecs de suite retirent l'abonné"
+        );
+    }
+
+    /// `publish` enveloppe le `LastChange` dans un corps NOTIFY
+    /// complet — régression gupnp-av-cp : le corps partait sans
+    /// enveloppe `propertyset` (« Start tag expected, '<' not found »).
+    #[tokio::test]
+    async fn publish_livre_un_corps_propertyset_complet() {
+        let eventing = Eventing::new();
+        let (addr, received) = crate::sources::upnp::tests::notify_sink().await;
+        eventing
+            .subscribe(
+                Service::AvTransport,
+                format!("http://{addr}/cb"),
+                MIN_TIMEOUT_SECS,
+            )
+            .await
+            .unwrap();
+        eventing
+            .publish(
+                Service::AvTransport,
+                String::from("&lt;Event test=&quot;1&quot;/&gt;"),
+            )
+            .await;
+        tokio::time::sleep(COALESCE_WINDOW + Duration::from_millis(300)).await;
+        let received = received
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert_eq!(received.len(), 1);
+        let body = received[0].1.clone();
+        assert!(
+            body.starts_with("<?xml"),
+            "corps NOTIFY bien formé : {body:?}"
+        );
+        assert!(
+            body.contains("<LastChange>&lt;Event test=&quot;1&quot;/&gt;</LastChange>"),
+            "le LastChange est enveloppé : {body:?}"
         );
     }
 
