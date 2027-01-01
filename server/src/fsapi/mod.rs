@@ -789,23 +789,25 @@ async fn not_found(uri: axum::http::Uri) -> axum::response::Response {
 ///
 /// `MP` (music player) porte ici le Bluetooth : UNDOK affiche le libellé
 /// « Bluetooth » et le mode reste sélectionnable/streamable. Le multiroom
-/// n'est pas un mode UNDOK (c'est du groupage) : il est ignoré. AirPlay
-/// n'existe pas non plus dans les modes Frontier : il est porté par `MP`
-/// (le statut de lecture et les infos piste restent corrects).
+/// n'est pas un mode UNDOK (c'est du groupage) : il est ignoré. Le mode
+/// maison « Streaming » regroupe AirPlay, podcasts, Cast et UPnP (aucun
+/// n'existe dans les modes Frontier) : le statut de lecture et les infos
+/// piste restent corrects.
 fn mode_key(kind: SourceKind) -> u32 {
     match kind {
         SourceKind::Radio => 0,
         SourceKind::Spotify => 1,
         SourceKind::Dab => 2,
         SourceKind::Bluetooth | SourceKind::Multiroom => 3,
-        // Mode maison « FM » (comme AirPlay : UNDOK affiche les modes
-        // que nous annonçons) : la FM a ses favoris dans le menu
+        // Mode maison « FM » (comme « Streaming » : UNDOK affiche les
+        // modes que nous annonçons) : la FM a ses favoris dans le menu
         // Parcourir et son preset — le dongle RTL-SDR partagé avec le
         // DAB+ reste géré par le coordinateur (exclusivité).
         SourceKind::Fm => 5,
-        // Cast est porté par le mode MP, comme AirPlay : UNDOK n'a pas
-        // de mode Cast dédié, mais le statut de lecture et le titre
-        // restent justes via `MP`.
+        // Mode maison « Streaming » : regroupe AirPlay, podcasts, Cast
+        // et UPnP (aucun n'existe dans les modes Frontier). Sélectionner
+        // le mode active AirPlay ; le statut de lecture et le titre de
+        // la piste Cast/UPnP restent corrects sur ce mode.
         SourceKind::Airplay | SourceKind::Podcast | SourceKind::Cast | SourceKind::Upnp => 4,
     }
 }
@@ -1497,12 +1499,14 @@ async fn list_items(state: &FsapiState, node: &str) -> Option<Vec<String>> {
             item(
                 4,
                 &[
-                    // AirPlay : piondes annonce son propre mode (les
-                    // radios Frontier n'en ont pas) — le libellé vient
-                    // de nous, UNDOK l'affiche tel quel.
-                    ("id", NodeValue::C8(String::from("AirPlay"))),
+                    // Mode maison « Streaming » : piondes annonce son
+                    // propre mode (les radios Frontier n'en ont pas)
+                    // — il regroupe AirPlay, podcasts, Cast et UPnP ;
+                    // le libellé vient de nous, UNDOK l'affiche tel
+                    // quel.
+                    ("id", NodeValue::C8(String::from("Streaming"))),
                     ("selectable", NodeValue::U8(1)),
-                    ("label", NodeValue::C8(String::from("AirPlay"))),
+                    ("label", NodeValue::C8(String::from("Streaming"))),
                     ("streamable", NodeValue::U8(1)),
                     ("modetype", NodeValue::U8(1)),
                 ],
@@ -1510,9 +1514,10 @@ async fn list_items(state: &FsapiState, node: &str) -> Option<Vec<String>> {
             item(
                 5,
                 &[
-                    // FM : mode maison (même mécanique qu'AirPlay) —
-                    // la FM a ses favoris dans Parcourir et ses
-                    // presets ; le mode DAB+ reste distinct.
+                    // FM : mode maison (même mécanique que
+                    // « Streaming ») — la FM a ses favoris dans
+                    // Parcourir et ses presets ; le mode DAB+ reste
+                    // distinct.
                     ("id", NodeValue::C8(String::from("FM"))),
                     ("selectable", NodeValue::U8(1)),
                     ("label", NodeValue::C8(String::from("FM"))),
