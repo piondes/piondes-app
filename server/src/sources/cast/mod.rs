@@ -839,10 +839,6 @@ impl CastManager {
         }
     }
 
-    /// Une session de pont : connexion WebSocket au daemon, enregistre
-    /// le joueur audio-only, traite les commandes et rapporte l'état
-    /// chaque seconde. Retourne quand la connexion tombe (reconnexion
-    /// par la boucle `watch`).
     /// Fenêtre maximale d'attente de l'activation d'une URL fraîche sur
     /// son CDN (propagation des jetons googlevideo : ~30–60 s observés).
     const WARM_UP_TIMEOUT: Duration = Duration::from_secs(75);
@@ -958,6 +954,10 @@ impl CastManager {
         }
     }
 
+    /// Une session de pont : connexion WebSocket au daemon, enregistre
+    /// le joueur audio-only, traite les commandes et rapporte l'état
+    /// chaque seconde. Retourne quand la connexion tombe (reconnexion
+    /// par la boucle `watch`).
     async fn bridge_session(self: &Arc<Self>) {
         let port = self.config.read().await.cast_player_port;
         let name = self.announced_name().await;

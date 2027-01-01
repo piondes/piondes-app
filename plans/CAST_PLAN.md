@@ -1023,8 +1023,12 @@ les scénarios OK** —
 
 F4.1 matrice terrain : PASSÉE. F4.3/F4.4 (release) : non déclenchées —
 accord du mainteneur requis. La série v2 thématique (F5.4) est dans
-`install/vibecast/patches-v2/` (PR #163) — la production reste sur
-`patches/`.
+`install/vibecast/patches-v2/` (PR #163). **Bascule du 29e0dd4** : le
+workflow `vibecast.yml` applique désormais `patches-v2/` — la
+première release construite avec elle est vibecast 0.2.2-dmr15
+(publiée, build piondes 0.7.21, PR #164) ; `patches/` est l'archive
+des releases ≤ dmr14, plus vérifiée en CI (décision mainteneur,
+F6.3.2).
 
 ## §30. Revue F6 — constats G1-G8 et correctifs (F6.0 + F6.1)
 
@@ -1136,3 +1140,29 @@ Tests : `update_decision_couvre_tous_les_cas`,
 `fake_executable`, aucun accès au vrai `~/.local/bin`),
 `put_config_trimme_les_ids_dmr`, `cast_settings_trimme_les_ids_dmr`,
 `volume_applique_immediatement_persiste_plus_tard`.
+
+## §30ter. Sprint F6.3 — documentation (G5)
+
+- **G5a** : `install/vibecast/README.md` — la vérification (snippet +
+  workflow) porte sur `patches-v2/`, la série de production ;
+  `patches/` est l'archive des releases ≤ dmr14, **plus vérifiée en
+  CI** (décision mainteneur F6.3.2).
+- **G5b** : en-tête de `.github/workflows/vibecast-series.yml` corrigé
+  (`patches-v2/`, archive non vérifiée).
+- **G5c** : `patches-v2/README.md` — dmr15 **est publié** (build
+  piondes 0.7.21, workflow `vibecast.yml`) ; précision honnête : la
+  validation terrain de CAST_PLAN §29 a porté sur la build dmr14 de
+  l'ancienne série, la conclusion vaut par l'arbre identique à
+  l'octet près.
+- **G5d** : §29 corrigé — la bascule vers `patches-v2/` (commit
+  `29e0dd4`) y est consignée avec la release dmr15.
+- **G5e** : sans objet — CAST_PLAN citait déjà `PUT /api/cast`, qui
+  est la route réelle (`api/cast.rs` : `PUT /api/cast` =
+  `cast_settings`) ; le constat G5e du plan F6 reposait sur une
+  route erronée (`POST /api/cast/settings`).
+- **G5g** : le bloc de doc « Une session de pont » orphelin au-dessus
+  de `WARM_UP_TIMEOUT` est retourné à `bridge_session` (sa cible
+  réelle).
+- **F6.3.6** : `plans/CAST_REVIEW_FIXES_PLAN.md` — cases F0-F5
+  cochées, F2.7 « refusé (décision mainteneur) », F5.5 « en attente
+  d'accord », renvoi vers `plans/CAST_F6_PLAN.md` et cette section.
