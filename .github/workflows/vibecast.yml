@@ -123,6 +123,11 @@ jobs:
       # C (ring, aws-lc-sys de rustls) : compilées pour la cible par
       # les build scripts (headers libc installés plus haut).
       - name: cargo build --release
+        # La version de build est cuite dans le binaire : le drapeau
+        # --version la révèle et permet aux superviseurs (piondes) de
+        # comparer la release attendue avec l'installée.
+        env:
+          VIBECAST_BUILD_VERSION: ${{ inputs.version || '0.2.2-dmr14' }}
         working-directory: /tmp/vibecast
         run: cargo build --release -p vibecast-cli --target ${{ matrix.target }}
 
