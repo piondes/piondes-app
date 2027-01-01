@@ -9,6 +9,7 @@ pub mod cast;
 pub mod coordinator;
 pub mod dab;
 pub mod fm;
+pub mod mpv_ipc;
 pub mod podcast;
 pub mod radio;
 pub mod snapcast;
