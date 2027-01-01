@@ -182,6 +182,56 @@ pub async fn apply_configured_volume_at_startup(
     });
 }
 
+/// Consomme un flux de réglages de volume (pourcentage, muet) :
+/// chaque valeur est **appliquée** immédiatement et dans l'ordre,
+/// mais la **persistance** (config.toml sur la carte SD) est
+/// regroupée — au plus une écriture `debounce` après la dernière
+/// valeur d'une rafale (R11/F3.3 : le slider du sender Cast émet en
+/// rafale ; écrire la config 10×/s use la carte). Un seul worker
+/// séquentiel : l'ordre des applications est garanti, contrairement
+/// à un `tokio::spawn` par valeur.
+pub async fn debounced_volume_worker<F, Fut, P, PFut>(
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<(u8, bool)>,
+    debounce: std::time::Duration,
+    mut apply: F,
+    mut persist: P,
+) where
+    F: FnMut(u8, bool) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+    P: FnMut(u8) -> PFut,
+    PFut: std::future::Future<Output = ()>,
+{
+    let mut pending: Option<u8> = None;
+    let sleep = tokio::time::sleep(debounce);
+    tokio::pin!(sleep);
+    loop {
+        tokio::select! {
+            // Échéance du regroupement : persister la dernière valeur.
+            _ = &mut sleep, if pending.is_some() => {
+                if let Some(percent) = pending.take() {
+                    persist(percent).await;
+                }
+            }
+            maybe = rx.recv() => {
+                match maybe {
+                    None => {
+                        // Canal fermé (arrêt du serveur) : ne rien perdre.
+                        if let Some(percent) = pending.take() {
+                            persist(percent).await;
+                        }
+                        return;
+                    }
+                    Some((percent, muted)) => {
+                        apply(percent, muted).await;
+                        pending = Some(percent);
+                        sleep.as_mut().reset(tokio::time::Instant::now() + debounce);
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::parse_sink_volume;
@@ -204,5 +254,66 @@ mod tests {
     fn refuse_une_reponse_illisible() {
         assert_eq!(parse_sink_volume("n'importe quoi"), None);
         assert_eq!(parse_sink_volume(""), None);
+    }
+
+    /// R11/F3.3 : une rafale de 50 valeurs → toutes appliquées dans
+    /// l'ordre, au plus 2 écritures de config, la dernière valeur
+    /// persistée.
+    #[tokio::test]
+    async fn rafale_de_volume_applique_tout_et_persiste_peu() {
+        use super::debounced_volume_worker;
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<(u8, bool)>();
+        let applied = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(u8, bool)>::new()));
+        let persisted = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let applied_hook = std::sync::Arc::clone(&applied);
+        let persist_hook = std::sync::Arc::clone(&persisted);
+        let worker = tokio::spawn(debounced_volume_worker(
+            rx,
+            std::time::Duration::from_millis(80),
+            move |percent, muted| {
+                let hook = std::sync::Arc::clone(&applied_hook);
+                async move {
+                    hook.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push((percent, muted));
+                }
+            },
+            move |percent| {
+                let hook = std::sync::Arc::clone(&persist_hook);
+                async move {
+                    hook.lock().unwrap_or_else(|e| e.into_inner()).push(percent);
+                }
+            },
+        ));
+        // Rafale de 50 valeurs en moins du debounce.
+        for percent in 1..=50u8 {
+            tx.send((percent, false)).expect("canal ouvert");
+        }
+        // Laisser le debounce expirer.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let applied_snapshot = applied.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert_eq!(applied_snapshot.len(), 50);
+        // Ordre garanti : la première et la dernière appliquées.
+        assert_eq!(applied_snapshot.first().map(|(p, _)| *p), Some(1));
+        assert_eq!(applied_snapshot.last().map(|(p, _)| *p), Some(50));
+        let persisted_snapshot = persisted.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert!(
+            persisted_snapshot.len() <= 2,
+            "au plus 2 écritures, obtenu {persisted_snapshot:?}"
+        );
+        assert_eq!(
+            persisted_snapshot.last(),
+            Some(&50),
+            "la dernière valeur persistée"
+        );
+        // Fermeture du canal : flush de ce qui reste.
+        drop(tx);
+        let _ = worker.await;
+        let final_snapshot = persisted.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert_eq!(
+            final_snapshot.len(),
+            1,
+            "une seule écriture au final : {final_snapshot:?}"
+        );
     }
 }

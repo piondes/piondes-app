@@ -325,37 +325,67 @@ async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         let dsp = state.dsp.clone();
         let multiroom = state.multiroom.clone();
         let events = state.events.clone();
+        // Worker unique et séquentiel (R11/F3.3) : chaque valeur du
+        // slider est appliquée immédiatement et dans l'ordre, mais la
+        // persistance de la config sur la carte SD est regroupée
+        // (2 s après la dernière valeur d'une rafale) — l'ancien
+        // `tokio::spawn` par valeur écrivait config.toml + .bak
+        // jusqu'à 10×/s pendant un glissement, sans garantie d'ordre.
+        let (volume_tx, volume_rx) = tokio::sync::mpsc::unbounded_channel::<(u8, bool)>();
+        {
+            let config = config.clone();
+            let config_path = config_path.clone();
+            let dsp = dsp.clone();
+            let multiroom = multiroom.clone();
+            let events_apply = events.clone();
+            let events_persist = events.clone();
+            tokio::spawn(crate::audio::debounced_volume_worker(
+                volume_rx,
+                std::time::Duration::from_secs(2),
+                move |percent, muted| {
+                    let dsp = dsp.clone();
+                    let multiroom = multiroom.clone();
+                    let events = events_apply.clone();
+                    async move {
+                        // Cible = DAC : même résolution que FSAPI/MCP (le
+                        // sink par défaut peut être virtuel en mode partage
+                        // ou le sink DSP si actif).
+                        let sink = dsp.volume_sink().await.or(multiroom.output_sink().await);
+                        if let Err(err) =
+                            crate::audio::set_global_volume(percent, sink.as_deref()).await
+                        {
+                            tracing::warn!(error = %err, "Cast : volume non appliqué (pactl ?)");
+                        }
+                        if let Err(err) = crate::audio::set_mute(muted, sink.as_deref()).await {
+                            tracing::warn!(error = %err, "Cast : muet non appliqué");
+                        }
+                        let _ = events.send(crate::api::ws::Event::VolumeChanged);
+                    }
+                },
+                move |percent| {
+                    let config = config.clone();
+                    let config_path = config_path.clone();
+                    let events = events_persist.clone();
+                    async move {
+                        {
+                            let mut config = config.write().await;
+                            config.volume = percent;
+                            if let Err(err) = config.save(&config_path) {
+                                tracing::warn!(error = %err, "Cast : volume non sauvegardé");
+                            }
+                        }
+                        let _ = events.send(crate::api::ws::Event::ConfigChanged);
+                    }
+                },
+            ));
+        }
         state
             .cast
             .set_volume_hook(Arc::new(move |percent, muted| {
-                let config = config.clone();
-                let config_path = config_path.clone();
-                let dsp = dsp.clone();
-                let multiroom = multiroom.clone();
-                let events = events.clone();
-                tokio::spawn(async move {
-                    {
-                        let mut config = config.write().await;
-                        config.volume = percent;
-                        if let Err(err) = config.save(&config_path) {
-                            tracing::warn!(error = %err, "Cast : volume non sauvegardé");
-                        }
-                    }
-                    // Cible = DAC : même résolution que FSAPI/MCP (le
-                    // sink par défaut peut être virtuel en mode partage
-                    // ou le sink DSP si actif).
-                    let sink = dsp.volume_sink().await.or(multiroom.output_sink().await);
-                    if let Err(err) =
-                        crate::audio::set_global_volume(percent, sink.as_deref()).await
-                    {
-                        tracing::warn!(error = %err, "Cast : volume non appliqué (pactl ?)");
-                    }
-                    if let Err(err) = crate::audio::set_mute(muted, sink.as_deref()).await {
-                        tracing::warn!(error = %err, "Cast : muet non appliqué");
-                    }
-                    let _ = events.send(crate::api::ws::Event::ConfigChanged);
-                    let _ = events.send(crate::api::ws::Event::VolumeChanged);
-                });
+                // Ordre garanti par le canal ; la rafale est déjà
+                // regroupée à 10 Hz côté pont, le worker la regroupe
+                // encore côté persistance.
+                let _ = volume_tx.send((percent, muted));
             }))
             .await;
     }

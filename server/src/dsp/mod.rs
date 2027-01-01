@@ -51,6 +51,38 @@ pub const CAMILLA_TARGET_AUTO: &str = "auto";
 /// Attente du sink matériel au démarrage avant d'activer camillaDSP.
 pub const CAMILLA_TARGET_WAIT_SECS: u64 = 30;
 
+/// Rattrapage de l'activation camillaDSP au démarrage quand le DAC
+/// n'est pas apparu dans le délai : essais toutes les 30 s (R9/F3.5).
+pub const CAMILLA_STARTUP_RETRY_PERIOD_SECS: u64 = 30;
+/// Nombre maximal d'essais de rattrapage avant d'abandonner (2,5 min).
+pub const CAMILLA_STARTUP_RETRIES: u32 = 5;
+
+/// Boucle d'attente d'une cible camillaDSP (R9/F3.5) : résolution et
+/// oubli injectés — testable avec l'horloge virtuelle de tokio
+/// (succès au Nième essai, échéance atteinte).
+async fn wait_camilla_target_with<R, RFut, G, GFut>(
+    mut resolve: R,
+    mut forget: G,
+    deadline: tokio::time::Instant,
+) -> String
+where
+    R: FnMut() -> RFut,
+    RFut: std::future::Future<Output = String>,
+    G: FnMut() -> GFut,
+    GFut: std::future::Future<Output = ()>,
+{
+    loop {
+        let target = resolve().await;
+        if target != CAMILLA_TARGET_AUTO || tokio::time::Instant::now() >= deadline {
+            return target;
+        }
+        // Une cible mémorisée périmée ne doit pas masquer la
+        // résolution du vrai DAC à l'essai suivant.
+        forget().await;
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
+}
+
 /// Type d'une bande d'égaliseur. Les libellés PipeWire correspondants :
 /// `bq_peaking` (cloche), `bq_lowshelf`/`bq_highshelf` (rampes),
 /// `bq_lowpass`/`bq_highpass` (coupures, Q de pente ; le gain est
@@ -623,6 +655,45 @@ impl DspManager {
                 if let Err(err) = self.resolve_and_activate_camilla().await {
                     tracing::error!(error = %err, "activation de camillaDSP impossible");
                     *self.detail.lock().await = Some(err.to_string());
+                    // R9/F3.5 : rattrapage borné — le DAC peut
+                    // n'apparaître que bien après le boot (profil
+                    // renégocié) ; sans lui camillaDSP resterait
+                    // inactif alors que l'IHM le croit activé.
+                    let manager = Arc::clone(self);
+                    tokio::spawn(async move {
+                        for attempt in 1..=CAMILLA_STARTUP_RETRIES {
+                            tokio::time::sleep(std::time::Duration::from_secs(
+                                CAMILLA_STARTUP_RETRY_PERIOD_SECS,
+                            ))
+                            .await;
+                            let (enabled, engine) = {
+                                let config = manager.config.read().await;
+                                (config.dsp_enabled, config.dsp_engine.clone())
+                            };
+                            if !enabled || engine != "camilladsp" {
+                                return;
+                            }
+                            match manager.resolve_and_activate_camilla().await {
+                                Ok(()) => {
+                                    tracing::info!(attempt, "camillaDSP : rattrapage réussi");
+                                    *manager.detail.lock().await = None;
+                                    let _ = manager.events.send(crate::api::ws::Event::DspChanged);
+                                    return;
+                                }
+                                Err(err) => {
+                                    tracing::warn!(
+                                        attempt,
+                                        error = %err,
+                                        "camillaDSP : rattrapage échoué"
+                                    );
+                                    *manager.detail.lock().await = Some(err.to_string());
+                                }
+                            }
+                        }
+                        tracing::error!(
+                            "camillaDSP : abandon du rattrapage après {CAMILLA_STARTUP_RETRIES} essais"
+                        );
+                    });
                 }
             } else if self.fragment_path().exists() {
                 let _ = std::fs::remove_file(self.fragment_path());
@@ -881,14 +952,12 @@ impl DspManager {
     async fn wait_camilla_target(&self) -> String {
         let deadline =
             tokio::time::Instant::now() + std::time::Duration::from_secs(CAMILLA_TARGET_WAIT_SECS);
-        loop {
-            let target = self.resolve_camilla_target().await;
-            if target != CAMILLA_TARGET_AUTO || tokio::time::Instant::now() >= deadline {
-                return target;
-            }
-            self.forget_target().await;
-            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-        }
+        wait_camilla_target_with(
+            || async { self.resolve_camilla_target().await },
+            || async { self.forget_target().await },
+            deadline,
+        )
+        .await
     }
 
     /// Cible de sortie du filtrage camillaDSP : le sink multiroom en
@@ -1551,6 +1620,71 @@ async fn wait_for_sink(sink: &str, timeout: std::time::Duration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R9/F3.5 : la cible se résout au 3e essai — la boucle attend
+    /// (horloge virtuelle) sans abandonner.
+    #[tokio::test(start_paused = true)]
+    async fn wait_camilla_target_reussit_au_troisieme_essai() {
+        let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let attempts_hook = std::sync::Arc::clone(&attempts);
+        let forgets = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let forgets_hook = std::sync::Arc::clone(&forgets);
+        let deadline =
+            tokio::time::Instant::now() + std::time::Duration::from_secs(CAMILLA_TARGET_WAIT_SECS);
+        let target = wait_camilla_target_with(
+            move || {
+                let hook = std::sync::Arc::clone(&attempts_hook);
+                async move {
+                    let n = hook.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    // Deux premiers essais : DAC pas encore exposé.
+                    if n < 2 {
+                        String::from(CAMILLA_TARGET_AUTO)
+                    } else {
+                        String::from("alsa_output.usb-dac")
+                    }
+                }
+            },
+            move || {
+                let hook = std::sync::Arc::clone(&forgets_hook);
+                async move {
+                    hook.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            },
+            deadline,
+        )
+        .await;
+        assert_eq!(target, "alsa_output.usb-dac");
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::Relaxed), 3);
+        // Deux échecs → deux oublis de la cible périmée.
+        assert_eq!(forgets.load(std::sync::atomic::Ordering::Relaxed), 2);
+    }
+
+    /// R9/F3.5 : le DAC n'arrive jamais — l'échéance borne la boucle
+    /// (le retour AUTO devient NoHardwareSink chez l'appelant).
+    #[tokio::test(start_paused = true)]
+    async fn wait_camilla_target_borne_par_l_echeance() {
+        let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let attempts_hook = std::sync::Arc::clone(&attempts);
+        // Échéance courte : la boucle doit s'arrêter d'elle-même.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(6);
+        let started = tokio::time::Instant::now();
+        let target = wait_camilla_target_with(
+            move || {
+                let hook = std::sync::Arc::clone(&attempts_hook);
+                async move {
+                    hook.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    String::from(CAMILLA_TARGET_AUTO)
+                }
+            },
+            || async {},
+            deadline,
+        )
+        .await;
+        assert_eq!(target, CAMILLA_TARGET_AUTO);
+        // Essais à t=0, 2, 4 puis abandon à l'échéance (t=6).
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::Relaxed), 4);
+        assert!(started.elapsed() >= std::time::Duration::from_secs(6));
+    }
 
     fn band(kind: DspBandKind, frequency: f32, gain: f32, q: f32) -> DspBand {
         DspBand {
