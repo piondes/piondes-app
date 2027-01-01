@@ -435,6 +435,7 @@ async fn playback_status(state: &AppState) -> Result<Value, (i64, String)> {
         SourceKind::Airplay => serde_json::to_value(state.airplay.status().await),
         SourceKind::Podcast => serde_json::to_value(state.podcasts.playback_status().await),
         SourceKind::Cast => serde_json::to_value(state.cast.status().await),
+        SourceKind::Upnp => serde_json::to_value(state.upnp.status().await),
     }
     .map_err(|err| tool_error(err.to_string()))?;
     Ok(json!({

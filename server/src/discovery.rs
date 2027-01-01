@@ -1,7 +1,7 @@
 //! Découverte multi-Pi : énumère les autres piondes du réseau local.
 //!
 //! Chaque piondes s'annonce déjà en SSDP pour UNDOK (NOTIFY alive +
-//! réponses M-SEARCH, cf. `fsapi::ssdp`), avec des headers
+//! réponses M-SEARCH, cf. `crate::ssdp`), avec des headers
 //! propriétaires `SPEAKER-NAME`, `PIODES-LOCATION` et `PIODES-WEBPORT`.
 //! Le présent module émet un M-SEARCH sur le groupe multicast, écoute
 //! les réponses unicast quelques secondes et expose la liste au front
@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use crate::fsapi::ssdp::DISCOVERY_ST;
+use crate::ssdp::fsapi::DISCOVERY_ST;
 
 /// Fenêtre d'écoute des réponses M-SEARCH (MX annoncé aux appareils).
 const SCAN_WINDOW: Duration = Duration::from_secs(2);

@@ -156,6 +156,20 @@ pub struct Config {
     /// enceintes.
     #[serde(default = "default_true_fn")]
     pub cast_alias_enabled: bool,
+    /// Source UPnP/DLNA (renderer MediaRenderer:1 — control points du
+    /// LAN : BubbleUPnP, Windows, gupnp-av-cp). Désactivée par défaut.
+    #[serde(default)]
+    pub upnp_enabled: bool,
+    /// Nom annoncé du renderer (vide = hostname du Pi).
+    #[serde(default)]
+    pub upnp_device_name: String,
+    /// Port HTTP du renderer (description, contrôle SOAP).
+    #[serde(default = "default_upnp_port")]
+    pub upnp_port: u16,
+    /// UUID de l'appareil UPnP, généré au premier lancement et
+    /// persisté (distinct du dmruuid FSAPI — même principe).
+    #[serde(default)]
+    pub upnp_uuid: String,
     /// Égaliseur DSP (module-filter-chain PipeWire, biquads natifs).
     /// Désactivé par défaut : l'activation redémarre la session PipeWire
     /// (~3 s de coupure audio) et route les sources par un sink virtuel.
@@ -237,6 +251,11 @@ pub struct Config {
 }
 
 /// Défaut serde de `podcast_speed` (1x).
+/// Port HTTP par défaut du renderer UPnP.
+fn default_upnp_port() -> u16 {
+    8030
+}
+
 fn default_podcast_speed() -> f32 {
     1.0
 }
@@ -322,6 +341,10 @@ impl Default for Config {
             cast_media_grace_secs: default_cast_media_grace_secs(),
             cast_dmr_app_ids: Vec::new(),
             cast_alias_enabled: true,
+            upnp_enabled: false,
+            upnp_device_name: String::new(),
+            upnp_port: 8030,
+            upnp_uuid: String::new(),
             dsp_enabled: false,
             dsp_preamp: 0.0,
             dsp_bands: Vec::new(),
@@ -401,6 +424,10 @@ impl Config {
                 // R5 : une config existante invalide ne doit pas
                 // empêcher le démarrage — corriger en avertissant.
                 config.sanitize_cast_settings();
+                if config.upnp_port == 0 {
+                    tracing::warn!("config : upnp_port nul — défaut restauré à la lecture");
+                    config.upnp_port = 8030;
+                }
                 config
             }
             Err(err) => {
@@ -476,6 +503,26 @@ impl Config {
         for id in &self.cast_dmr_app_ids {
             if !seen.insert(id.trim()) {
                 return Err(format!("id d'app Cast en double : {id:?}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Réglages du renderer UPnP : port non nul et distinct des
+    /// autres serveurs du process (http/fsapi/cast). Le nom peut être
+    /// vide (défaut = hostname). Refusée par `validate()` (écriture
+    /// via l'API) ; à la lecture, `sanitize` restaure le défaut.
+    pub fn validate_upnp_settings(&self) -> Result<(), String> {
+        if self.upnp_port == 0 {
+            return Err(String::from("upnp_port doit être différent de zéro"));
+        }
+        for (label, port) in [
+            ("http_port", self.http_port),
+            ("fsapi_port", self.fsapi_port),
+            ("cast_player_port", self.cast_player_port),
+        ] {
+            if self.upnp_port == port {
+                return Err(format!("upnp_port doit être différent de {label}"));
             }
         }
         Ok(())
@@ -655,6 +702,7 @@ impl Config {
     /// Validation métier avant application d'une configuration soumise par l'API.
     pub fn validate(&self) -> Result<(), String> {
         self.validate_cast_settings()?;
+        self.validate_upnp_settings()?;
         if self.http_port == 0 {
             return Err(String::from("http_port doit être différent de zéro"));
         }
@@ -1040,6 +1088,52 @@ mod tests {
         let config = Config::load(&path).expect("chargement tolérant");
         assert_eq!(config.volume, 33);
         assert_eq!(config.http_port, 8080);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// U2.1 : un fichier antérieur au renderer UPnP (sans `upnp_*`) se
+    /// relit avec les défauts ; le port 8030 ne heurte aucun autre
+    /// serveur ; la validation refuse les collisions.
+    #[test]
+    fn upnp_settings_default_and_validation() {
+        let path = temp_config_path("upnp-defaults");
+        std::fs::write(&path, "http_port = 8080\nfsapi_port = 80\n").expect("écriture");
+        let config = Config::load(&path).expect("config sans upnp_*");
+        assert!(!config.upnp_enabled);
+        assert_eq!(config.upnp_device_name, "");
+        assert_eq!(config.upnp_port, 8030);
+        assert_eq!(config.upnp_uuid, "");
+        config.validate().expect("défauts valides");
+        let _ = std::fs::remove_file(&path);
+
+        let mut config = Config {
+            upnp_port: 8080,
+            ..Config::default()
+        };
+        assert!(
+            config.validate_upnp_settings().is_err(),
+            "collision http_port"
+        );
+        config.upnp_port = 80;
+        assert!(
+            config.validate_upnp_settings().is_err(),
+            "collision fsapi_port"
+        );
+        config.upnp_port = 8010;
+        assert!(
+            config.validate_upnp_settings().is_err(),
+            "collision cast_player_port"
+        );
+        config.upnp_port = 0;
+        assert!(config.validate_upnp_settings().is_err(), "port nul");
+        config.upnp_port = 8030;
+        config.validate_upnp_settings().expect("8030 valide");
+        // Port nul : restauré silencieusement à la lecture (jamais un
+        // démarrage bloqué par une config écrite à la main).
+        let path = temp_config_path("upnp-port-nul");
+        std::fs::write(&path, "http_port = 8080\nupnp_port = 0\n").expect("écriture");
+        let config = Config::load_or_default(&path);
+        assert_eq!(config.upnp_port, 8030);
         let _ = std::fs::remove_file(&path);
     }
 

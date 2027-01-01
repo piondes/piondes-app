@@ -47,6 +47,7 @@ function selectSource(kind: SourceKind) {
   if (kind === 'multiroom') void router.push('/multiroom')
   if (kind === 'airplay') void router.push('/airplay')
   if (kind === 'cast') void router.push('/cast')
+  if (kind === 'upnp') void router.push('/upnp')
 }
 </script>
 
