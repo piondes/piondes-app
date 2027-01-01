@@ -1561,6 +1561,17 @@ async fn list_items(state: &FsapiState, node: &str) -> Option<Vec<String>> {
                         .map(|station| station.name.clone())
                         .collect()
                 }
+                // Vue tuner du mode FM d'UNDOK : l'app liste les presets
+                // via `nav.presets` (pas le menu Parcourir) et les joue
+                // via `nav.action.selectPreset`.
+                SourceKind::Fm => state
+                    .app
+                    .fm
+                    .presets()
+                    .await
+                    .iter()
+                    .map(|preset| preset.name.clone())
+                    .collect(),
                 _ => Vec::new(),
             };
             Some(
@@ -1905,6 +1916,12 @@ mod tests {
         assert_eq!(favorites.len(), 2);
         assert!(favorites[0].contains("FIP"));
         assert!(favorites[1].contains("France Musique"));
+        // Vue tuner d'UNDOK : le mode FM liste les presets via
+        // `nav.presets` (liste vide = rien à jouer dans l'app).
+        let presets = list_items(&state, "netRemote.nav.presets").await.unwrap();
+        assert_eq!(presets.len(), 2, "presets FM exposés : {presets:?}");
+        assert!(presets[0].contains("FIP"));
+        assert!(presets[1].contains("France Musique"));
     }
 
     #[tokio::test]
