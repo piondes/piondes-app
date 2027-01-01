@@ -862,3 +862,30 @@ fantôme (slider 0, touches mortes). Validé : volume YTM sur les deux
 profils, Radio France liste toujours l'alias (ca=463365), Chrome garde
 les deux entrées. Limite documentée : un client qui dédupliquerait par
 id fusionnerait les deux profils — accepté.
+
+## §27. vibecast --version et mise à jour automatique (1er janv., 0.7.20, dmr14)
+
+Trois changements (PR #158) :
+
+1. **Patch 0018** : vibecast expose `--version` (version de build
+   injectée par le workflow via `VIBECAST_BUILD_VERSION`). Le serveur
+   lit la version installée par ce drapeau ; une build sans le
+   drapeau (binaire local de dev) est traitée comme « obsolète ».
+2. **Auto-update au démarrage** : `CastManager::watch()` appelle
+   `ensure_current_vibecast()` avant tout lancement — si la version
+   installée diffère de `VIBECAST_VERSION`, la release épinglée
+   (empreintes SHA-256, build dmr14 avec `--version`) est
+   téléchargée/installée, `vibecast_path` persisté, événement
+   SourceChanged. Échec réseau : `warn`, l'ancien binaire continue.
+   Le bouton « Installer » de la vue Cast reste le chemin explicite
+   quand le binaire est absent.
+3. **Badge version + i18n** : `CastStatus` expose
+   `installed_version`/`expected_version` ; la vue Cast affiche un
+   badge (ambre si obsolète). Les clés manquantes fr/en de la vue
+   (disabled, devices.*, advanced.*, version.*) sont ajoutées — elles
+   manquaient symétriquement, le garde-fou `satisfies typeof fr` ne
+   les voyait pas.
+
+Piège test : le faux vibecast des tests compte ses lancements ; la
+sonde `--version` doit répondre la version attendue et sortir sans
+compter, sinon « watch sans certs » voit un spawn fantôme.
