@@ -1,5 +1,11 @@
 # Plan F6 — correctifs issus de la revue du travail F0–F5 (Cast)
 
+> **État : terminé.** F6.0+F6.1 → PR #165, F6.2 → PR #166,
+> F6.3 → cette PR. Conclusions consignées dans `plans/CAST_PLAN.md`
+> §30-§30ter. Décisions mainteneur : verrou dans `CastPlayer::play` +
+> re-test de génération ; `LOAD_FAILED` explicite ; `update_note`
+> dédié ; seams `#[cfg(test)]` ; CI = `patches-v2/` seule.
+
 Destinataire : un agent de développement **sans** le contexte de la
 conversation. Ce plan fait suite à `plans/CAST_REVIEW_FIXES_PLAN.md`
 (sprints F0–F5, fusionnés dans `main` : PR #159 à #163 et commit
@@ -68,8 +74,8 @@ F6.3 ne touche aucun Rust.
 
 ## Sprint F6.0 — Base et reproduction
 
-- [ ] **F6.0.1** Branche depuis `origin/main`. `cd web && npm ci && npm run build`. Base : `cargo +stable test` (attendu : 353 OK), `fmt`, `clippy`.
-- [ ] **F6.0.2 (G1)** Ajouter le test ci-dessous dans `mod.rs` (module `tests`, à côté de `stop_pendant_prechauffage_ne_lance_rien`) et **vérifier qu'il échoue** avant tout correctif :
+- [x] **F6.0.1** Branche depuis `origin/main`. `cd web && npm ci && npm run build`. Base : `cargo +stable test` (attendu : 353 OK), `fmt`, `clippy`.
+- [x] **F6.0.2 (G1)** Ajouter le test ci-dessous dans `mod.rs` (module `tests`, à côté de `stop_pendant_prechauffage_ne_lance_rien`) et **vérifier qu'il échoue** avant tout correctif :
 
   ```rust
   /// G1 : stop_playback (exclusivité) pendant un préchauffage ne doit
@@ -90,7 +96,7 @@ F6.3 ne touche aucun Rust.
       assert_eq!(manager.pending_load_generation.load(Ordering::Relaxed), 0);
   }
   ```
-- [ ] **F6.0.3 (G2)** Écrire un test qui **échoue** pour la course de `play()` (voir F6.1.3) ; à défaut de pouvoir le rendre déterministe avec un vrai mpv, le faire avec un faux lecteur (voir F6.1.3). Consigner dans `plans/CAST_PLAN.md` (§30) le résultat de la reproduction.
+- [x] **F6.0.3 (G2)** Écrire un test qui **échoue** pour la course de `play()` (voir F6.1.3) ; à défaut de pouvoir le rendre déterministe avec un vrai mpv, le faire avec un faux lecteur (voir F6.1.3). Consigner dans `plans/CAST_PLAN.md` (§30) le résultat de la reproduction.
 
 **Critère de fin F6.0 :** base verte ; les tests G1 et G2 échouent pour la bonne raison.
 
@@ -98,12 +104,12 @@ F6.3 ne touche aucun Rust.
 
 ## Sprint F6.1 — Cycle de vie du lancement (G1, G2, G3) — PRIORITAIRE
 
-- [ ] **F6.1.1 (G1)** Introduire un helper unique, par exemple `fn invalidate_pending_loads(&self)` : `load_generation.fetch_add(1)` + `pending_load_generation.store(0)` + vidage de `session.pending`. L'appeler depuis **`clear_session` ET `stop_playback`** (et tout autre chemin qui vide la session : `apply()`, désactivation de la source, chute du pont dans `bridge_session`). Vérifier par `grep` que **tous** les endroits qui font `session_id = None` / `session.public = None` passent par ce helper.
-- [ ] **F6.1.2 (G1)** Tests : le test F6.0.2 passe ; ajouter un cas « `apply()` / désactivation pendant préchauffage ne lance rien » et un cas « chute du pont pendant préchauffage ne lance rien ».
-- [ ] **F6.1.3 (G2)** Sérialiser le lancement : un `tokio::sync::Mutex<()>` de lancement (dans `CastPlayer` autour de `play`, ou dans `CastManager` autour de la séquence garde + `play`). Après avoir pris le verrou, **re-tester la génération** : une tâche périmée qui obtient le verrou en dernier ne lance rien. Tenir le verrou pendant tout `play()` (y compris l'attente de la socket, ≤ 5 s) est acceptable ; ne **pas** le tenir pendant le préchauffage HTTP.
-- [ ] **F6.1.4 (G2)** Branche d'erreur de la tâche : n'appeler `clear_session()` **que si la génération est encore la sienne** ; sinon journaliser en `debug` et sortir sans toucher à l'état.
-- [ ] **F6.1.5 (G2)** Test de la course **sans mpv** : rendre le lancement injectable d'un cran plus bas que `play_recorder` — p. ex. un trait/closure `Launcher` que `CastPlayer::play` appelle, avec un faux qui (a) dort 300 ms puis échoue pour le 1er `load`, (b) réussit pour le 2ᵉ. Attendu : la session du 2ᵉ `load` survit ; un seul lancement actif ; aucune erreur visible du sender.
-- [ ] **F6.1.6 (G3)** Échec de lancement : dans la branche d'erreur (génération courante), **rapporter au sender** : poser `pending_idle` avec la session **avant** de vider (comme `stop_playback`) et/ou envoyer `send_error(... "LOAD_FAILED" ...)` au prochain tick ; le sender doit voir `IDLE`/erreur, pas « PLAYING » éternel. Test : faux lanceur qui échoue → le `RecordingSink` reçoit un IDLE ou une erreur pour le bon `sessionId`.
+- [x] **F6.1.1 (G1)** Introduire un helper unique, par exemple `fn invalidate_pending_loads(&self)` : `load_generation.fetch_add(1)` + `pending_load_generation.store(0)` + vidage de `session.pending`. L'appeler depuis **`clear_session` ET `stop_playback`** (et tout autre chemin qui vide la session : `apply()`, désactivation de la source, chute du pont dans `bridge_session`). Vérifier par `grep` que **tous** les endroits qui font `session_id = None` / `session.public = None` passent par ce helper.
+- [x] **F6.1.2 (G1)** Tests : le test F6.0.2 passe ; ajouter un cas « `apply()` / désactivation pendant préchauffage ne lance rien » et un cas « chute du pont pendant préchauffage ne lance rien ».
+- [x] **F6.1.3 (G2)** Sérialiser le lancement : un `tokio::sync::Mutex<()>` de lancement (dans `CastPlayer` autour de `play`, ou dans `CastManager` autour de la séquence garde + `play`). Après avoir pris le verrou, **re-tester la génération** : une tâche périmée qui obtient le verrou en dernier ne lance rien. Tenir le verrou pendant tout `play()` (y compris l'attente de la socket, ≤ 5 s) est acceptable ; ne **pas** le tenir pendant le préchauffage HTTP.
+- [x] **F6.1.4 (G2)** Branche d'erreur de la tâche : n'appeler `clear_session()` **que si la génération est encore la sienne** ; sinon journaliser en `debug` et sortir sans toucher à l'état.
+- [x] **F6.1.5 (G2)** Test de la course **sans mpv** : rendre le lancement injectable d'un cran plus bas que `play_recorder` — p. ex. un trait/closure `Launcher` que `CastPlayer::play` appelle, avec un faux qui (a) dort 300 ms puis échoue pour le 1er `load`, (b) réussit pour le 2ᵉ. Attendu : la session du 2ᵉ `load` survit ; un seul lancement actif ; aucune erreur visible du sender.
+- [x] **F6.1.6 (G3)** Échec de lancement : dans la branche d'erreur (génération courante), **rapporter au sender** : poser `pending_idle` avec la session **avant** de vider (comme `stop_playback`) et/ou envoyer `send_error(... "LOAD_FAILED" ...)` au prochain tick ; le sender doit voir `IDLE`/erreur, pas « PLAYING » éternel. Test : faux lanceur qui échoue → le `RecordingSink` reçoit un IDLE ou une erreur pour le bon `sessionId`.
 
 **Critère de fin F6.1 :** aucun lancement après `stop_playback`/`apply()`/chute du pont ; une tâche périmée ne peut plus effacer l'état d'une plus récente ; un échec de mpv est visible côté sender ; tests verts ; clippy propre.
 
@@ -111,12 +117,12 @@ F6.3 ne touche aucun Rust.
 
 ## Sprint F6.2 — Auto-update, config, volume, seams (G4, G6, G7, G8)
 
-- [ ] **F6.2.1 (G4)** Rendre `ensure_current_vibecast` testable : remplacer `block_in_place` par `tokio::task::spawn_blocking(...).await` (ou un appel `tokio::fs::canonicalize`) ; extraire la décision en fonction pure `update_decision(binary, managed_path, installed_version, expected) -> UpdateDecision { Skip(reason) | Install }` testée seule (chemin personnalisé, plus récent, identique, plus ancien, illisible, binaire absent). Le téléchargement lui-même reste derrière une couture (client/URL injectables) pour tester : timeout respecté, une seule tentative, anti-boucle.
-- [ ] **F6.2.2 (G4)** Conserver le message d'écart de version : champ dédié (`update_note` dans le statut, ou ne pas écraser `last_error` tant que la cause persiste) au lieu de `last_error`, effacé au lancement suivant. Exposer dans `GET /api/cast` ; chaînes fr+en si l'IHM l'affiche.
-- [ ] **F6.2.3 (G4)** Nom nu `vibecast` (défaut de `vibecast_path`) : le résoudre via le PATH avant de décider « chemin géré ou personnalisé » ; documenter le comportement dans `CLAUDE.md` (section vibecast).
-- [ ] **F6.2.4 (G6)** Normaliser les ids DMR **à l'écriture** (trim) dans `validate`/`put_config` (ou une fonction `normalize_cast_settings` appelée au même endroit que `normalize_cast_graces`) et dans `sanitize_cast_settings` (stocker la valeur trimmée). Test : `PUT /api/config` avec `" ABCDEF12"` → stocké `"ABCDEF12"`.
-- [ ] **F6.2.5 (G7)** Volume : mettre à jour **immédiatement** `config.volume` en mémoire (sans écriture disque) à chaque valeur, et ne différer que `save()` ; envoyer `ConfigChanged` tout de suite. Ainsi la boucle de réapplication au boot et l'IHM voient la valeur courante. Test : pendant la fenêtre de debounce, `config.volume` vaut déjà la dernière valeur et aucune écriture n'a eu lieu.
-- [ ] **F6.2.6 (G8)** Isoler les seams : `#[cfg(test)]` sur `warm_up_release` et `play_recorder` (champs, initialisation et branches), ou les remplacer par un objet `LoadDeps` injecté au constructeur. Aucune régression des tests F1.4.
+- [x] **F6.2.1 (G4)** Rendre `ensure_current_vibecast` testable : remplacer `block_in_place` par `tokio::task::spawn_blocking(...).await` (ou un appel `tokio::fs::canonicalize`) ; extraire la décision en fonction pure `update_decision(binary, managed_path, installed_version, expected) -> UpdateDecision { Skip(reason) | Install }` testée seule (chemin personnalisé, plus récent, identique, plus ancien, illisible, binaire absent). Le téléchargement lui-même reste derrière une couture (client/URL injectables) pour tester : timeout respecté, une seule tentative, anti-boucle.
+- [x] **F6.2.2 (G4)** Conserver le message d'écart de version : champ dédié (`update_note` dans le statut, ou ne pas écraser `last_error` tant que la cause persiste) au lieu de `last_error`, effacé au lancement suivant. Exposer dans `GET /api/cast` ; chaînes fr+en si l'IHM l'affiche.
+- [x] **F6.2.3 (G4)** Nom nu `vibecast` (défaut de `vibecast_path`) : le résoudre via le PATH avant de décider « chemin géré ou personnalisé » ; documenter le comportement dans `CLAUDE.md` (section vibecast).
+- [x] **F6.2.4 (G6)** Normaliser les ids DMR **à l'écriture** (trim) dans `validate`/`put_config` (ou une fonction `normalize_cast_settings` appelée au même endroit que `normalize_cast_graces`) et dans `sanitize_cast_settings` (stocker la valeur trimmée). Test : `PUT /api/config` avec `" ABCDEF12"` → stocké `"ABCDEF12"`.
+- [x] **F6.2.5 (G7)** Volume : mettre à jour **immédiatement** `config.volume` en mémoire (sans écriture disque) à chaque valeur, et ne différer que `save()` ; envoyer `ConfigChanged` tout de suite. Ainsi la boucle de réapplication au boot et l'IHM voient la valeur courante. Test : pendant la fenêtre de debounce, `config.volume` vaut déjà la dernière valeur et aucune écriture n'a eu lieu.
+- [x] **F6.2.6 (G8)** Isoler les seams : `#[cfg(test)]` sur `warm_up_release` et `play_recorder` (champs, initialisation et branches), ou les remplacer par un objet `LoadDeps` injecté au constructeur. Aucune régression des tests F1.4.
 
 **Critère de fin F6.2 :** `ensure_current_vibecast` couvert par des tests sans `block_in_place` ; plus de `Mutex` de test verrouillé en production à chaque `load` ; tests verts.
 
@@ -124,12 +130,12 @@ F6.3 ne touche aucun Rust.
 
 ## Sprint F6.3 — Documentation (G5) — indépendant
 
-- [ ] **F6.3.1** `install/vibecast/README.md` : remplacer le paragraphe « la série `patches/` est la source de vérité unique » par « la série `patches-v2/` est la source de vérité ; `patches/` est l'archive des releases ≤ dmr14 ».
-- [ ] **F6.3.2** `.github/workflows/vibecast-series.yml` : corriger l'en-tête (`patches-v2/`), et préciser que l'ancienne série n'est plus vérifiée (ou la vérifier aussi tant qu'elle est en archive, au choix du mainteneur).
-- [ ] **F6.3.3** `install/vibecast/patches-v2/README.md` : remplacer « production depuis 0.2.2-dmr15 » par « série appliquée par `vibecast.yml` ; première release construite avec elle : à publier (`VIBECAST_VERSION` reste `0.2.2-dmr14`, construit depuis `patches/`, **arbre identique** `a89081a…`) ». Ne pas affirmer de validation terrain propre à la série v2.
-- [ ] **F6.3.4** `plans/CAST_PLAN.md` : corriger §29 (« la production reste sur `patches/` » → ajouter la bascule du commit `29e0dd4`), remplacer `PUT /api/cast` par `POST /api/cast/settings`, ajouter la section §30 « Revue F6 » (constats G1–G8, résultat de la reproduction, correctifs, décisions).
-- [ ] **F6.3.5** `mod.rs` : supprimer le bloc de doc dupliqué sur `needs_warm_up`.
-- [ ] **F6.3.6** `plans/CAST_REVIEW_FIXES_PLAN.md` : cocher F0–F5 réellement faits, marquer F2.7 « refusé (décision mainteneur) », F5.5 « en attente d'accord », et renvoyer vers ce plan.
+- [x] **F6.3.1** `install/vibecast/README.md` : remplacer le paragraphe « la série `patches/` est la source de vérité unique » par « la série `patches-v2/` est la source de vérité ; `patches/` est l'archive des releases ≤ dmr14 ».
+- [x] **F6.3.2** `.github/workflows/vibecast-series.yml` : corriger l'en-tête (`patches-v2/`), et préciser que l'ancienne série n'est plus vérifiée (ou la vérifier aussi tant qu'elle est en archive, au choix du mainteneur).
+- [x] **F6.3.3** `install/vibecast/patches-v2/README.md` : remplacer « production depuis 0.2.2-dmr15 » par « série appliquée par `vibecast.yml` ; première release construite avec elle : à publier (`VIBECAST_VERSION` reste `0.2.2-dmr14`, construit depuis `patches/`, **arbre identique** `a89081a…`) ». Ne pas affirmer de validation terrain propre à la série v2.
+- [x] **F6.3.4** `plans/CAST_PLAN.md` : corriger §29 (« la production reste sur `patches/` » → ajouter la bascule du commit `29e0dd4`), remplacer `PUT /api/cast` par `POST /api/cast/settings`, ajouter la section §30 « Revue F6 » (constats G1–G8, résultat de la reproduction, correctifs, décisions).
+- [x] **F6.3.5** `mod.rs` : supprimer le bloc de doc dupliqué sur `needs_warm_up`.
+- [x] **F6.3.6** `plans/CAST_REVIEW_FIXES_PLAN.md` : cocher F0–F5 réellement faits, marquer F2.7 « refusé (décision mainteneur) », F5.5 « en attente d'accord », et renvoyer vers ce plan.
 
 ---
 

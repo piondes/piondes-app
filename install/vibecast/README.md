@@ -47,23 +47,26 @@ est scindé en deux hunks recalculés (volume d'abord, grâce ensuite).
 
 ## Vérification de la série
 
-La série doit s'appliquer **dans l'ordre lexical** sur un clone vierge
-du tag amont — vérifiée automatiquement par le workflow
-`vibecast-series.yml` à chaque modification de `install/vibecast/`
-(sans compiler) :
+La série **de production** `patches-v2/` doit s'appliquer **dans
+l'ordre lexical** sur un clone vierge du tag amont — vérifiée
+automiquement par le workflow `vibecast-series.yml` à chaque
+modification de `install/vibecast/` (sans compiler). Décision
+mainteneur (F6.3.2) : l'archive `patches/` n'est **plus vérifiée**
+en CI — elle est conservée pour la seule lecture historique des
+releases dmr14 et antérieures :
 
 ```sh
 git clone --branch v0.2.2 --depth 1 \
   https://github.com/emilsvennesson/vibecast.git /tmp/vibecast-series
-for p in install/vibecast/patches/*.patch; do
+for p in install/vibecast/patches-v2/*.patch; do
   git -C /tmp/vibecast-series apply "$p" || exit 1
 done
 ```
 
 L'ancien `vibecast-dmr.patch` monolithique a été **supprimé** (décision
-mainteneur, F5.1) : la série `patches/` est la source de vérité unique —
-il datait d'avant les correctifs 0013-0018 et ne pouvait plus servir
-d'arbre de référence.
+mainteneur, F5.1) — il datait d'avant les correctifs 0013-0018 et ne
+pouvait plus servir d'arbre de référence. Source de vérité :
+`patches-v2/` ; `patches/` est l'archive des releases ≤ dmr14.
 
 ## Régénérer / modifier la série
 

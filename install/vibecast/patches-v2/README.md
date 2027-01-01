@@ -3,9 +3,16 @@
 Cette série est le redécoupage thématique de l'ancienne `../patches/`
 préparé pour une remontée amont (emilsvennesson/vibecast) : le lot
 `0012-dmr11` (y compris ses extensions 0013-0018) y est éclaté en
-patchs thématiques. **Elle est la série de production depuis
-vibecast 0.2.2-dmr15** (validation terrain passée, PR #163) —
+patchs thématiques. **Elle est la série appliquée par le workflow
+`vibecast.yml`** : la première release construite avec elle est
+**vibecast 0.2.2-dmr15** (publiée, build piondes 0.7.21) —
 `../patches/` est l'archive des releases dmr14 et antérieures.
+
+Précision honnête : la validation terrain (CAST_PLAN §29, Cuisine
+.38) a été menée sur la build dmr14 de l'ancienne série — la
+conclusion vaut pour cette série parce que l'arbre final est
+identique à l'octet près (cf. ci-dessous), pas par une validation
+propre à la série v2.
 
 ## Vérification (1er janv.)
 
